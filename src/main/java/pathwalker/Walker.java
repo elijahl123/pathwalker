@@ -1,0 +1,643 @@
+package pathwalker;
+
+import java.util.ArrayList;
+import java.util.List;
+import net.minecraft.ChatFormatting;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.Options;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.network.chat.Component;
+import net.minecraft.util.Mth;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.item.FallingBlockEntity;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.LadderBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+import pathwalker.core.Cell;
+import pathwalker.core.Goal;
+import pathwalker.core.Move;
+import pathwalker.core.Path;
+import pathwalker.core.Pos;
+import pathwalker.core.Search;
+import pathwalker.core.Step;
+
+/**
+ * Follows paths by pressing the same movement and attack keys the player would. Runs at the start of each client
+ * tick, before the game reads the keys.
+ */
+final class Walker {
+    private static final long SEARCH_NANOS = 12_000_000;
+    private static final int MAX_NODES = 150_000;
+    private static final int STUCK_TICKS = 60;
+    private static final int MAX_FAILURES = 6;
+    private static final float TURN = 35;
+    private static final float LOW_HEALTH = 6;
+    /** Air is counted in ticks, from 300 when full. */
+    private static final int LOW_AIR = 100;
+    private static final int SPARE_AIR = 160;
+
+    private final Config config;
+
+    private Target target;
+    private Goal goal;
+    private ClientLevel level;
+    private WorldView view;
+    private Search search;
+    private Path path;
+    private int index;
+    private int idleTicks;
+    private int aimFailures;
+    private int doorCooldown;
+    private BlockPos miningPos;
+    private int miningTicks;
+    private int settleTicks;
+    private int failures;
+    private double bestEstimate;
+    private float lastHealth;
+    private boolean surfacing;
+
+    Walker(Config config) {
+        this.config = config;
+    }
+
+    boolean active() {
+        return target != null;
+    }
+
+    void start(Minecraft client, Target next) {
+        if (active()) {
+            finish(client);
+        }
+        target = next;
+        level = client.level;
+        failures = 0;
+        surfacing = false;
+        bestEstimate = Double.POSITIVE_INFINITY;
+        lastHealth = client.player.getHealth();
+        if (client.player.getAbilities().flying) {
+            client.player.getAbilities().flying = false;
+            client.player.onUpdateAbilities();
+        }
+        plan(client);
+    }
+
+    void stop(Minecraft client, String message) {
+        finish(client);
+        say(client, message, ChatFormatting.YELLOW);
+    }
+
+    /** Plans again with the current settings. */
+    void replan(Minecraft client) {
+        if (active()) {
+            plan(client);
+        }
+    }
+
+    private void finish(Minecraft client) {
+        target = null;
+        goal = null;
+        view = null;
+        search = null;
+        path = null;
+        level = null;
+        release(client);
+    }
+
+    private static void say(Minecraft client, String message, ChatFormatting color) {
+        if (client.player != null) {
+            client.player.sendSystemMessage(Component.literal(message).withStyle(color));
+        }
+    }
+
+    void tick(Minecraft client) {
+        if (!active()) {
+            return;
+        }
+        LocalPlayer player = client.player;
+        if (player == null || client.level != level || !player.isAlive()) {
+            finish(client);
+            return;
+        }
+        float health = player.getHealth();
+        if (health < lastHealth) {
+            var damage = player.getLastDamageSource();
+            PathwalkerClient.LOGGER.info("Hurt at {}, now {} health, cause {}, on step {}", player.position(), health,
+                    damage == null ? "unknown" : damage.getMsgId(),
+                    path == null ? "none" : path.steps().subList(index, Math.min(index + 3, path.steps().size())));
+        }
+        if (health < lastHealth && health <= LOW_HEALTH) {
+            stop(client, "Stopped: your health is low. You have control.");
+            return;
+        }
+        lastHealth = health;
+        if (client.isPaused()) {
+            return;
+        }
+        if (client.gui.screen() != null) {
+            release(client);
+            return;
+        }
+        if (surface(client, player)) {
+            return;
+        }
+        doorCooldown = Math.max(0, doorCooldown - 1);
+        if (target.moved()) {
+            plan(client);
+            if (!active()) {
+                return;
+            }
+        }
+        if (path == null) {
+            release(client);
+            think(client, player);
+        } else {
+            follow(client, player);
+        }
+    }
+
+    private static boolean breathesWater(LocalPlayer player) {
+        return player.getAbilities().invulnerable || player.hasEffect(MobEffects.WATER_BREATHING)
+                || player.hasEffect(MobEffects.CONDUIT_POWER);
+    }
+
+    /** How long the next path may keep the player's head under water. */
+    private static double air(LocalPlayer player) {
+        return breathesWater(player) ? Double.POSITIVE_INFINITY : Math.max(0, player.getMaxAirSupply() - SPARE_AIR);
+    }
+
+    /** Drops everything to swim up when air runs low. True while that is going on. */
+    private boolean surface(Minecraft client, LocalPlayer player) {
+        if (breathesWater(player)) {
+            surfacing = false;
+            return false;
+        }
+        if (!surfacing && player.isUnderWater() && player.getAirSupply() < LOW_AIR) {
+            surfacing = true;
+        }
+        if (!surfacing) {
+            return false;
+        }
+        release(client);
+        if (player.getAirSupply() <= 0) {
+            stop(client, "Stopped: you are out of air and I can't reach the surface. You have control.");
+        } else if (player.getAirSupply() >= player.getMaxAirSupply()) {
+            surfacing = false;
+            failures++;
+            path = null;
+            search = null;
+        } else {
+            press(client.options.keyJump, player.isInWater());
+        }
+        return true;
+    }
+
+    private void plan(Minecraft client) {
+        path = null;
+        search = null;
+        goal = target.locate(client.player);
+        if (goal == null) {
+            stop(client, "Couldn't find " + target.name() + " within " + config.range + " blocks.");
+        }
+    }
+
+    private void think(Minecraft client, LocalPlayer player) {
+        if (search == null) {
+            if (!player.onGround() && !player.isInWater() && !player.onClimbable()) {
+                return;
+            }
+            view = new WorldView(player, config, target.keep());
+            search = new Search(view, startOf(player), goal, config.maxFall, MAX_NODES, air(player));
+        }
+        if (search.advance(SEARCH_NANOS) == Search.Status.RUNNING) {
+            return;
+        }
+        Path found = search.path();
+        int expanded = search.expanded();
+        search = null;
+        if (found == null) {
+            if (target.skip()) {
+                plan(client);
+            } else {
+                stop(client, "Couldn't find a way to " + target.name() + ".");
+            }
+            return;
+        }
+        Pos end = found.end();
+        double estimate = goal.estimate(end.x(), end.y(), end.z());
+        if (!found.complete()) {
+            if (estimate >= bestEstimate - 1) {
+                failures++;
+            }
+            bestEstimate = Math.min(bestEstimate, estimate);
+        }
+        if (failures > MAX_FAILURES) {
+            stop(client, "Gave up: I keep getting stuck on the way to " + target.name() + ".");
+            return;
+        }
+        PathwalkerClient.LOGGER.info("Path to {}: {} steps, ends at {}, complete: {}, {} positions searched",
+                target.name(), found.steps().size(), end, found.complete(), expanded);
+        path = found;
+        index = 0;
+        idleTicks = 0;
+        aimFailures = 0;
+    }
+
+    private void retry(LocalPlayer player) {
+        PathwalkerClient.LOGGER.info("Planning again at {} after trouble with step {} of {}: {}", player.position(),
+                index + 1, path.steps().size(), path.steps().subList(index, Math.min(index + 2, path.steps().size())));
+        failures++;
+        path = null;
+        search = null;
+    }
+
+    private void follow(Minecraft client, LocalPlayer player) {
+        List<Step> steps = path.steps();
+        advance(player, steps);
+        if (index == steps.size() - 1) {
+            release(client);
+            if (path.complete()) {
+                arrive(client, player);
+            } else {
+                path = null;
+            }
+            return;
+        }
+        Pos from = steps.get(index).pos();
+        Step next = steps.get(index + 1);
+        if (lost(player, from, next.pos()) || ++idleTicks > STUCK_TICKS) {
+            release(client);
+            retry(player);
+            if (failures > MAX_FAILURES) {
+                stop(client, "Gave up: I keep getting stuck on the way to " + target.name() + ".");
+            }
+            return;
+        }
+        for (Pos p : next.clearance(from)) {
+            Cell cell = view.now(p);
+            if (cell.door()) {
+                if (!passDoor(client, player, from, next.pos(), p)) {
+                    return;
+                }
+            } else if (!cell.passable()) {
+                if (cell.breakTicks() == Cell.NEVER) {
+                    release(client);
+                    retry(player);
+                } else {
+                    mine(client, player, p, cell, from);
+                }
+                return;
+            }
+        }
+        if (view.now(from).door() && !passDoor(client, player, from, next.pos(), from)) {
+            return;
+        }
+        aimFailures = 0;
+        press(client.options.keyAttack, false);
+        if (settling(player, next.pos())) {
+            halt(client);
+            return;
+        }
+        move(client, player, from, next, steps);
+    }
+
+    /** True for as long as sand or gravel may still be coming down into a space that was just dug out. */
+    private boolean settling(LocalPlayer player, Pos to) {
+        AABB column = new AABB(to.x(), to.y(), to.z(), to.x() + 1, to.y() + 12, to.z() + 1);
+        if (!level.getEntitiesOfClass(FallingBlockEntity.class, column).isEmpty()) {
+            return true;
+        }
+        if (settleTicks > 0) {
+            settleTicks--;
+            return view.now(to.x(), to.y() + 2, to.z()).falling();
+        }
+        return false;
+    }
+
+    private void arrive(Minecraft client, LocalPlayer player) {
+        Vec3 look = target.lookAt(player);
+        if (look != null) {
+            float[] angles = angles(player.getEyePosition(), look);
+            player.setYRot(player.getYRot() + Mth.wrapDegrees(angles[0] - player.getYRot()));
+            player.setXRot(angles[1]);
+        }
+        String name = target.name();
+        finish(client);
+        say(client, "Arrived at " + name + ".", ChatFormatting.GREEN);
+    }
+
+    /** Moves the index forward to the furthest nearby step the player is standing on. */
+    private void advance(LocalPlayer player, List<Step> steps) {
+        Pos feet = feet(player);
+        for (int i = Math.min(index + 3, steps.size() - 1); i > index; i--) {
+            Pos p = steps.get(i).pos();
+            boolean settled = player.onGround() || player.isInWater() || player.onClimbable()
+                    || steps.get(i).move() == Move.CLIMB_UP && player.getY() >= p.y();
+            double reach = i == steps.size() - 1 ? 0.3 : 0.4;
+            if (settled && p.equals(feet) && flatDistance(player, p) < reach) {
+                index = i;
+                idleTicks = 0;
+                aimFailures = 0;
+                return;
+            }
+        }
+    }
+
+    private static boolean lost(LocalPlayer player, Pos a, Pos b) {
+        double ax = a.x() + 0.5, az = a.z() + 0.5, dx = b.x() - a.x(), dz = b.z() - a.z();
+        double px = player.getX() - ax, pz = player.getZ() - az;
+        double length = dx * dx + dz * dz;
+        double t = length == 0 ? 0 : Math.clamp((px * dx + pz * dz) / length, 0, 1);
+        double off = Math.hypot(px - t * dx, pz - t * dz);
+        double low = Math.min(a.y(), b.y());
+        return off > 1.3 || player.getY() < low - 1.2 || player.getY() > Math.max(a.y(), b.y()) + 2;
+    }
+
+    private void move(Minecraft client, LocalPlayer player, Pos from, Step next, List<Step> steps) {
+        Options keys = client.options;
+        Pos to = next.pos();
+        double x = to.x() + 0.5, z = to.z() + 0.5;
+        BlockState landing = level.getBlockState(new BlockPos(to.x(), to.y(), to.z()));
+        if (to.y() < from.y() && landing.getBlock() instanceof LadderBlock) {
+            // Keep clear of the ladder's top edge, which is just wide enough to stand on.
+            x += landing.getValue(LadderBlock.FACING).getStepX() * 0.15;
+            z += landing.getValue(LadderBlock.FACING).getStepZ() * 0.15;
+        }
+        double distance = flatDistance(player, to);
+        boolean water = player.isInWater();
+        boolean ground = player.onGround();
+        boolean jump = false, sneak = false, sprint = false, careful = false;
+
+        switch (next.move()) {
+            case WALK, DIAGONAL -> {
+                sprint = config.sprint && !water && straightAhead(steps);
+                jump = water ? player.getY() < to.y() + 0.3 : ground && player.horizontalCollision;
+            }
+            case UP -> jump = water || ground && distance < 1.35 && facing(player, x, z) < 25;
+            case LEAP -> {
+                double done = Math.hypot(player.getX() - from.x() - 0.5, player.getZ() - from.z() - 0.5);
+                jump = ground && done > 0.45 && distance > 1;
+                careful = !ground && distance < 0.6;
+            }
+            case DROP -> careful = distance < 0.7 || !ground;
+            case DIG_DOWN, CLIMB_DOWN -> careful = true;
+            case SWIM_DOWN -> {
+                careful = true;
+                sneak = player.getY() > to.y() + 0.2;
+            }
+            case SWIM_UP, CLIMB_UP -> {
+                careful = true;
+                jump = true;
+            }
+            case START -> { }
+        }
+
+        if (careful) {
+            steer(keys, player, x, z);
+        } else {
+            float[] angles = angles(player.position(), new Vec3(x, player.getY(), z));
+            turn(player, angles[0], 12);
+            boolean forward = facing(player, x, z) < 30;
+            press(keys.keyUp, forward);
+            press(keys.keyDown, false);
+            press(keys.keyLeft, false);
+            press(keys.keyRight, false);
+        }
+        press(keys.keyJump, jump);
+        press(keys.keyShift, sneak);
+        press(keys.keySprint, sprint);
+        if (!sprint && player.isSprinting()) {
+            player.setSprinting(false);
+        }
+    }
+
+    /** Small corrections with all four movement keys, without turning, allowing for the speed already built up. */
+    private static void steer(Options keys, LocalPlayer player, double x, double z) {
+        Vec3 speed = player.getDeltaMovement();
+        double dx = x - player.getX() - speed.x * 3, dz = z - player.getZ() - speed.z * 3;
+        double yaw = Math.toRadians(player.getYRot());
+        double ahead = -dx * Math.sin(yaw) + dz * Math.cos(yaw);
+        double left = dx * Math.cos(yaw) + dz * Math.sin(yaw);
+        press(keys.keyUp, ahead > 0.08);
+        press(keys.keyDown, ahead < -0.08);
+        press(keys.keyLeft, left > 0.08);
+        press(keys.keyRight, left < -0.08);
+    }
+
+    /** True when the next few steps carry on in the same direction with nothing to clear. */
+    private boolean straightAhead(List<Step> steps) {
+        Pos a = steps.get(index).pos(), b = steps.get(index + 1).pos();
+        int last = Math.min(index + 3, steps.size() - 1);
+        if (last < index + 2) {
+            return false;
+        }
+        for (int i = index + 2; i <= last; i++) {
+            Step s = steps.get(i);
+            Pos before = steps.get(i - 1).pos();
+            if (s.move() != Move.WALK && s.move() != Move.DIAGONAL
+                    || s.pos().x() - before.x() != b.x() - a.x() || s.pos().z() - before.z() != b.z() - a.z()) {
+                return false;
+            }
+            for (Pos p : s.clearance(before)) {
+                if (!view.now(p).passable()) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** Opens or closes a door so that it is out of the way. True when it already is. */
+    private boolean passDoor(Minecraft client, LocalPlayer player, Pos from, Pos to, Pos door) {
+        BlockPos pos = new BlockPos(door.x(), door.y(), door.z());
+        BlockState state = level.getBlockState(pos);
+        boolean clear;
+        if (state.getBlock() instanceof DoorBlock) {
+            Direction.Axis travel = from.x() != to.x() ? Direction.Axis.X : Direction.Axis.Z;
+            boolean along = state.getValue(DoorBlock.FACING).getAxis() == travel;
+            clear = state.getValue(DoorBlock.OPEN) == along;
+        } else {
+            clear = state.getValue(FenceGateBlock.OPEN);
+        }
+        if (clear) {
+            return true;
+        }
+        halt(client);
+        if (doorCooldown == 0) {
+            BlockHitResult hit = aim(player, pos, false);
+            if (hit != null) {
+                face(player, hit.getLocation());
+                client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+                doorCooldown = 10;
+            }
+        }
+        return false;
+    }
+
+    private void mine(Minecraft client, LocalPlayer player, Pos p, Cell cell, Pos from) {
+        BlockPos pos = new BlockPos(p.x(), p.y(), p.z());
+        BlockHitResult hit = aim(player, pos, true);
+        if (hit == null) {
+            press(client.options.keyAttack, false);
+            aimFailures++;
+            press(client.options.keyJump, player.isInWater());
+            press(client.options.keyShift, false);
+            steer(client.options, player, from.x() + 0.5, from.z() + 0.5);
+            if (aimFailures > 40) {
+                release(client);
+                retry(player);
+            }
+            return;
+        }
+        halt(client);
+        press(client.options.keyJump, player.isInWater());
+        face(player, hit.getLocation());
+        boolean ready = player.raycastHitResult(1, player) instanceof BlockHitResult now
+                && now.getType() == HitResult.Type.BLOCK && now.getBlockPos().equals(hit.getBlockPos());
+        if (ready) {
+            settleTicks = 8;
+            Tools.equip(client, level.getBlockState(hit.getBlockPos()));
+            if (!hit.getBlockPos().equals(miningPos)) {
+                miningPos = hit.getBlockPos();
+                miningTicks = 0;
+            }
+            // Mining counts as progress, but not for ever: a server may refuse to let this block break.
+            if (++miningTicks < 100 + 6 * cell.breakTicks()) {
+                idleTicks = 0;
+            }
+        }
+        press(client.options.keyAttack, ready);
+    }
+
+    /**
+     * Finds a point on a block that the player can see and reach. When {@code clearing}, a plant in the way that
+     * breaks instantly may be returned instead, unless it is protected.
+     */
+    private BlockHitResult aim(LocalPlayer player, BlockPos pos, boolean clearing) {
+        BlockState state = level.getBlockState(pos);
+        var shape = state.getShape(level, pos);
+        if (shape.isEmpty()) {
+            return null;
+        }
+        AABB box = shape.bounds().move(pos);
+        Vec3 center = box.getCenter();
+        List<Vec3> points = new ArrayList<>();
+        points.add(center);
+        for (Direction d : Direction.values()) {
+            points.add(center.add(d.getStepX() * box.getXsize() * 0.45, d.getStepY() * box.getYsize() * 0.45,
+                    d.getStepZ() * box.getZsize() * 0.45));
+        }
+        Vec3 eye = player.getEyePosition();
+        double range = player.blockInteractionRange();
+        BlockHitResult plant = null;
+        for (Vec3 point : points) {
+            Vec3 end = eye.add(point.subtract(eye).normalize().scale(range));
+            BlockHitResult hit = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+            if (hit.getType() != HitResult.Type.BLOCK) {
+                continue;
+            }
+            if (hit.getBlockPos().equals(pos)) {
+                return hit;
+            }
+            BlockState other = level.getBlockState(hit.getBlockPos());
+            if (clearing && plant == null && other.getDestroySpeed(level, hit.getBlockPos()) == 0
+                    && other.getCollisionShape(level, hit.getBlockPos()).isEmpty() && !view.isProtected(other)) {
+                plant = hit;
+            }
+        }
+        return plant;
+    }
+
+    private static float[] angles(Vec3 eye, Vec3 point) {
+        double dx = point.x - eye.x, dy = point.y - eye.y, dz = point.z - eye.z;
+        return new float[] {
+            (float) Math.toDegrees(Math.atan2(-dx, dz)),
+            (float) -Math.toDegrees(Math.atan2(dy, Math.hypot(dx, dz)))
+        };
+    }
+
+    private static void face(LocalPlayer player, Vec3 point) {
+        float[] a = angles(player.getEyePosition(), point);
+        player.setYRot(player.getYRot() + Mth.wrapDegrees(a[0] - player.getYRot()));
+        player.setXRot(a[1]);
+    }
+
+    private static void turn(LocalPlayer player, float yaw, float pitch) {
+        player.setYRot(player.getYRot() + Math.clamp(Mth.wrapDegrees(yaw - player.getYRot()), -TURN, TURN));
+        player.setXRot(player.getXRot() + Math.clamp(pitch - player.getXRot(), -10, 10));
+    }
+
+    private static float facing(LocalPlayer player, double x, double z) {
+        float yaw = angles(player.position(), new Vec3(x, player.getY(), z))[0];
+        return Math.abs(Mth.wrapDegrees(yaw - player.getYRot()));
+    }
+
+    private static double flatDistance(LocalPlayer player, Pos p) {
+        return Math.hypot(player.getX() - p.x() - 0.5, player.getZ() - p.z() - 0.5);
+    }
+
+    /** The path position for where the player stands. Slabs and similar count as the block above them. */
+    private static Pos feet(LocalPlayer player) {
+        boolean floating = player.isInWater() || player.onClimbable();
+        double y = floating && !player.onGround() ? player.getY() : player.getY() + 0.65;
+        return new Pos(Mth.floor(player.getX()), Mth.floor(y), Mth.floor(player.getZ()));
+    }
+
+    /** Like {@link #feet}, but when standing on a block's edge with the centre over a drop, uses that block. */
+    private Pos startOf(LocalPlayer player) {
+        Pos feet = feet(player);
+        if (!player.onGround() || view.now(feet).water() || view.now(feet).climbable()
+                || view.now(feet.x(), feet.y() - 1, feet.z()).top() > 0) {
+            return feet;
+        }
+        Pos best = feet;
+        double nearest = 1;
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                Pos p = new Pos(feet.x() + dx, feet.y(), feet.z() + dz);
+                double d = flatDistance(player, p);
+                if (d < nearest && view.now(p).passable() && view.now(p.x(), p.y() - 1, p.z()).top() > 0) {
+                    nearest = d;
+                    best = p;
+                }
+            }
+        }
+        return best;
+    }
+
+    private static void halt(Minecraft client) {
+        Options keys = client.options;
+        press(keys.keyUp, false);
+        press(keys.keyDown, false);
+        press(keys.keyLeft, false);
+        press(keys.keyRight, false);
+        press(keys.keyJump, false);
+        press(keys.keyShift, false);
+        press(keys.keySprint, false);
+    }
+
+    private static void release(Minecraft client) {
+        halt(client);
+        press(client.options.keyAttack, false);
+    }
+
+    /** Sets a key, including the ones the player has switched to toggle mode, where setting it down flips it. */
+    private static void press(KeyMapping key, boolean down) {
+        if (key.isDown() != down) {
+            key.setDown(down);
+            if (key.isDown() != down) {
+                key.setDown(true);
+            }
+        }
+    }
+}

@@ -1,0 +1,29 @@
+package pathwalker.core;
+
+/**
+ * What the path search needs to know about one block.
+ *
+ * @param passable   the player's body fits through it (air, plants, water, thin carpets)
+ * @param top        height of the surface a player can stand on, 0 when there is none
+ * @param water      the player swims in it
+ * @param danger     touching or standing on it hurts or traps the player
+ * @param climbable  ladder, vine and similar
+ * @param falling    sand, gravel and similar, which drop when the block below is removed
+ * @param door       can be opened by hand
+ * @param loaded     false when the chunk is not available
+ * @param breakTicks time to break it with the best available tool, infinite when it must not be broken
+ */
+public record Cell(boolean passable, double top, boolean water, boolean danger, boolean climbable,
+                   boolean falling, boolean door, boolean loaded, double breakTicks) {
+    public static final double NEVER = Double.POSITIVE_INFINITY;
+    public static final Cell AIR = new Cell(true, 0, false, false, false, false, false, true, NEVER);
+    public static final Cell WATER = new Cell(true, 0, true, false, false, false, false, true, NEVER);
+    public static final Cell LAVA = new Cell(true, 0, false, true, false, false, false, true, NEVER);
+    public static final Cell LADDER = new Cell(true, 0, false, false, true, false, false, true, NEVER);
+    public static final Cell DOOR = new Cell(false, 0, false, false, false, false, true, true, NEVER);
+    public static final Cell UNLOADED = new Cell(false, 0, false, false, false, false, false, false, NEVER);
+
+    public static Cell solid(double breakTicks) {
+        return new Cell(false, 1, false, false, false, false, false, true, breakTicks);
+    }
+}

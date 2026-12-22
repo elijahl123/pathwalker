@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "pathwalker-test",
+  "version": "1.0.0",
+  "name": "Pathwalker in-game tests",
+  "environment": "client",
+  "entrypoints": {
+    "fabric-client-gametest": ["pathwalker.WalkerGameTest"]
+  }
+}

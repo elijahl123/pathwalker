@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "pathwalker",
+  "version": "${version}",
+  "name": "Pathwalker",
+  "description": "Type /goto and your player travels to a block, mob or coordinates.",
+  "authors": ["Elijah"],
+  "license": "All-Rights-Reserved",
+  "environment": "client",
+  "entrypoints": {
+    "client": ["pathwalker.PathwalkerClient"]
+  },
+  "depends": {
+    "fabricloader": ">=${loader}",
+    "minecraft": "~26.4",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}

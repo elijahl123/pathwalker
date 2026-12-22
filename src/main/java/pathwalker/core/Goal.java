@@ -1,0 +1,91 @@
+package pathwalker.core;
+
+import java.util.List;
+
+public interface Goal {
+    boolean reached(int x, int y, int z);
+
+    /** Estimated ticks still needed from this position. */
+    double estimate(int x, int y, int z);
+
+    /** Whether the player must be able to breathe on arrival. */
+    default boolean needsAir() {
+        return false;
+    }
+
+    static double travel(double dx, double dy, double dz) {
+        double ax = Math.abs(dx), az = Math.abs(dz);
+        double flat = Math.max(ax, az) + (Math.sqrt(2) - 1) * Math.min(ax, az);
+        return flat * Costs.WALK + (dy > 0 ? dy * Costs.JUMP : -dy * Costs.FALL);
+    }
+
+    /** Feet in exactly this block. */
+    record At(Pos target) implements Goal {
+        public boolean reached(int x, int y, int z) {
+            return x == target.x() && y == target.y() && z == target.z();
+        }
+
+        public double estimate(int x, int y, int z) {
+            return travel(target.x() - x, target.y() - y, target.z() - z);
+        }
+    }
+
+    /** Any height at this column where the player can breathe. */
+    record Column(int tx, int tz) implements Goal {
+        public boolean reached(int x, int y, int z) {
+            return x == tx && z == tz;
+        }
+
+        public boolean needsAir() {
+            return true;
+        }
+
+        public double estimate(int x, int y, int z) {
+            return travel(tx - x, 0, tz - z);
+        }
+    }
+
+    /** Within a radius of a position, for mobs and players. */
+    record Near(Pos target, double radius) implements Goal {
+        public boolean reached(int x, int y, int z) {
+            double dx = x - target.x(), dy = y - target.y(), dz = z - target.z();
+            return Math.abs(dy) <= 1 && dx * dx + dz * dz <= radius * radius;
+        }
+
+        public double estimate(int x, int y, int z) {
+            return Math.max(0, travel(target.x() - x, target.y() - y, target.z() - z) - radius * Costs.WALK);
+        }
+    }
+
+    /** Body touching any one of these blocks: beside it, on top of it, below it or inside it. */
+    record Touching(List<Pos> targets) implements Goal {
+        public Touching {
+            targets = List.copyOf(targets);
+            if (targets.isEmpty()) {
+                throw new IllegalArgumentException("no targets");
+            }
+        }
+
+        public boolean reached(int x, int y, int z) {
+            for (Pos t : targets) {
+                int side = Math.abs(t.x() - x) + Math.abs(t.z() - z);
+                int dy = t.y() - y;
+                if (side == 0 && dy >= -1 && dy <= 2 || side == 1 && (dy == 0 || dy == 1)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public double estimate(int x, int y, int z) {
+            double best = Double.POSITIVE_INFINITY;
+            for (Pos t : targets) {
+                int dx = Math.max(0, Math.abs(t.x() - x) - 1), dz = Math.max(0, Math.abs(t.z() - z) - 1);
+                int dy = t.y() - y;
+                int rest = dy > 2 ? dy - 2 : Math.min(dy + 1, 0);
+                best = Math.min(best, travel(dx, rest, dz));
+            }
+            return best;
+        }
+    }
+}

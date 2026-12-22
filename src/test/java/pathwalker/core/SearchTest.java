@@ -1,0 +1,350 @@
+package pathwalker.core;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+import org.junit.jupiter.api.Test;
+
+class SearchTest {
+    static final Cell STONE = Cell.solid(20);
+    static final Cell BEDROCK = Cell.solid(Cell.NEVER);
+    static final Cell SLAB = new Cell(false, 0.5, false, false, false, false, false, true, Cell.NEVER);
+    static final Cell SAND = new Cell(false, 1, false, false, false, true, false, true, 10);
+
+    /** Unbreakable floor at y=0 and air above it, unless set otherwise. */
+    static class Grid implements CellSource {
+        final Map<Pos, Cell> cells = new HashMap<>();
+        Cell floor = BEDROCK;
+        int limit = 1000;
+
+        public Cell get(int x, int y, int z) {
+            if (Math.abs(x) > limit || Math.abs(z) > limit) {
+                return Cell.UNLOADED;
+            }
+            Cell c = cells.get(new Pos(x, y, z));
+            return c != null ? c : y == 0 ? floor : y < 0 ? BEDROCK : Cell.AIR;
+        }
+
+        Grid fill(int x1, int y1, int z1, int x2, int y2, int z2, Cell c) {
+            for (int x = x1; x <= x2; x++) {
+                for (int y = y1; y <= y2; y++) {
+                    for (int z = z1; z <= z2; z++) {
+                        cells.put(new Pos(x, y, z), c);
+                    }
+                }
+            }
+            return this;
+        }
+
+        /** A closed unbreakable corridor along x, one wide, open from y=1 to y=height. */
+        Grid corridor(int length, int height) {
+            fill(-1, -6, -1, length + 1, height + 1, 1, BEDROCK);
+            return fill(0, 1, 0, length, height, 0, Cell.AIR);
+        }
+    }
+
+    static Search run(CellSource w, Pos from, Goal goal) {
+        Search s = new Search(w, from, goal, 3, 200_000, 180);
+        while (s.advance(Long.MAX_VALUE) == Search.Status.RUNNING) { }
+        return s;
+    }
+
+    static Path find(CellSource w, Pos from, Goal goal) {
+        Search s = run(w, from, goal);
+        assertEquals(Search.Status.FOUND, s.status());
+        return s.path();
+    }
+
+    static void none(CellSource w, Pos from, Goal goal) {
+        Search s = run(w, from, goal);
+        assertEquals(Search.Status.NO_PATH, s.status());
+        assertNull(s.path());
+    }
+
+    static boolean uses(Path p, Move m) {
+        return p.steps().stream().anyMatch(s -> s.move() == m);
+    }
+
+    static List<Pos> broken(CellSource w, Path p) {
+        List<Pos> out = new ArrayList<>();
+        for (int i = 1; i < p.steps().size(); i++) {
+            for (Pos c : p.steps().get(i).clearance(p.steps().get(i - 1).pos())) {
+                Cell cell = w.get(c.x(), c.y(), c.z());
+                if (!cell.passable() && !cell.door()) {
+                    out.add(c);
+                }
+            }
+        }
+        return out;
+    }
+
+    /** No step may stand on a block that an earlier step dug out. */
+    static void assertFloorsRemain(CellSource w, Path p, String message) {
+        List<Pos> gone = new ArrayList<>();
+        for (int i = 1; i < p.steps().size(); i++) {
+            Pos b = p.steps().get(i).pos();
+            for (Pos c : p.steps().get(i).clearance(p.steps().get(i - 1).pos())) {
+                if (!w.get(c.x(), c.y(), c.z()).passable()) {
+                    gone.add(c);
+                }
+            }
+            assertFalse(gone.contains(new Pos(b.x(), b.y() - 1, b.z())), message + ", dug floor under step " + i);
+        }
+    }
+
+    @Test void neverStandsOnBlockItDugOut() {
+        Grid w = new Grid().fill(-12, -9, -12, 12, 0, 12, STONE).fill(3, -6, 0, 3, 0, 0, Cell.AIR);
+        assertFloorsRemain(w, find(w, new Pos(3, -6, 0), new Goal.At(new Pos(8, 1, 0))), "dig up");
+    }
+
+    static final Pos A = new Pos(0, 1, 0);
+
+    @Test void packsNegativePositions() {
+        for (Pos p : List.of(new Pos(-1, -64, -1), new Pos(29_999_999, 319, -29_999_999), new Pos(0, 0, 0))) {
+            assertEquals(p, Pos.unpack(Pos.pack(p.x(), p.y(), p.z())));
+        }
+    }
+
+    @Test void walksStraight() {
+        Path p = find(new Grid(), A, new Goal.At(new Pos(10, 1, 0)));
+        assertEquals(11, p.steps().size());
+        assertTrue(p.complete());
+    }
+
+    @Test void cutsCorners() {
+        assertEquals(9, find(new Grid(), A, new Goal.At(new Pos(8, 1, 8))).steps().size());
+    }
+
+    @Test void goesAroundUnbreakableWall() {
+        Grid w = new Grid().fill(3, 1, -4, 3, 5, 4, BEDROCK);
+        Path p = find(w, A, new Goal.At(new Pos(6, 1, 0)));
+        assertTrue(broken(w, p).isEmpty());
+        assertTrue(p.steps().stream().anyMatch(s -> Math.abs(s.pos().z()) == 5));
+    }
+
+    @Test void digsThroughWhenDetourIsLong() {
+        Grid w = new Grid().fill(3, 1, -60, 3, 60, 60, STONE);
+        Path p = find(w, A, new Goal.At(new Pos(6, 1, 0)));
+        assertEquals(List.of(new Pos(3, 2, 0), new Pos(3, 1, 0)), broken(w, p));
+    }
+
+    @Test void walksAroundWhenDetourIsShort() {
+        Grid w = new Grid().fill(3, 1, -1, 3, 5, 1, STONE);
+        assertTrue(broken(w, find(w, A, new Goal.At(new Pos(6, 1, 0)))).isEmpty());
+    }
+
+    @Test void protectedBlocksAreNeverBroken() {
+        Grid w = new Grid().fill(3, 1, -60, 3, 60, 60, STONE);
+        w.fill(3, 1, -10, 3, 60, 10, BEDROCK);
+        Path p = find(w, A, new Goal.At(new Pos(6, 1, 0)));
+        assertFalse(broken(w, p).isEmpty());
+        assertTrue(broken(w, p).stream().allMatch(b -> Math.abs(b.z()) > 10));
+    }
+
+    @Test void sealedByProtectedBlocksFails() {
+        none(new Grid().corridor(10, 2).fill(5, 1, 0, 5, 2, 0, BEDROCK), A, new Goal.At(new Pos(10, 1, 0)));
+    }
+
+    @Test void climbsOneBlockButNotTwo() {
+        Path p = find(new Grid().corridor(10, 4).fill(5, 1, 0, 10, 1, 0, BEDROCK), A, new Goal.At(new Pos(10, 2, 0)));
+        assertTrue(uses(p, Move.UP));
+        none(new Grid().corridor(10, 5).fill(5, 1, 0, 10, 2, 0, BEDROCK), A, new Goal.At(new Pos(10, 3, 0)));
+    }
+
+    @Test void cannotJumpFromSlabOntoBlockAboveIt() {
+        Grid w = new Grid().corridor(3, 5).fill(0, 1, 0, 0, 1, 0, SLAB).fill(1, 1, 0, 3, 2, 0, BEDROCK);
+        none(w, new Pos(0, 2, 0), new Goal.At(new Pos(3, 3, 0)));
+    }
+
+    @Test void slabStaircaseIsWalkable() {
+        Grid w = new Grid().corridor(6, 5).fill(2, 1, 0, 2, 1, 0, SLAB).fill(3, 1, 0, 6, 1, 0, BEDROCK);
+        find(w, A, new Goal.At(new Pos(6, 2, 0)));
+    }
+
+    @Test void respectsMaxFall() {
+        Grid ok = new Grid().corridor(4, 7).fill(0, 1, 0, 1, 3, 0, BEDROCK);
+        assertTrue(uses(find(ok, new Pos(0, 4, 0), new Goal.At(new Pos(4, 1, 0))), Move.DROP));
+        Grid high = new Grid().corridor(4, 8).fill(0, 1, 0, 1, 4, 0, BEDROCK);
+        none(high, new Pos(0, 5, 0), new Goal.At(new Pos(4, 1, 0)));
+    }
+
+    @Test void longFallIntoWaterIsAllowed() {
+        Grid w = new Grid().corridor(4, 14).fill(0, 1, 0, 1, 10, 0, BEDROCK).fill(2, 1, 0, 4, 1, 0, Cell.WATER);
+        find(w, new Pos(0, 11, 0), new Goal.At(new Pos(4, 1, 0)));
+    }
+
+    @Test void leapsOneWideGapButNotTwo() {
+        Grid one = new Grid().corridor(8, 4).fill(4, -5, 0, 4, 0, 0, Cell.AIR);
+        assertTrue(uses(find(one, A, new Goal.At(new Pos(8, 1, 0))), Move.LEAP));
+        none(new Grid().corridor(8, 4).fill(4, -5, 0, 5, 0, 0, Cell.AIR), A, new Goal.At(new Pos(8, 1, 0)));
+    }
+
+    @Test void swimsAcrossAndClimbsOut() {
+        Grid w = new Grid().corridor(10, 4).fill(3, -3, 0, 7, 0, 0, Cell.WATER);
+        Path p = find(w, A, new Goal.At(new Pos(10, 1, 0)));
+        assertTrue(p.steps().stream().anyMatch(s -> w.get(s.pos().x(), s.pos().y(), s.pos().z()).water()));
+        assertTrue(uses(p, Move.UP));
+    }
+
+    @Test void swimsUpAndDown() {
+        Grid w = new Grid().fill(-1, -11, -1, 1, 1, 1, BEDROCK).fill(0, -10, 0, 0, 0, 0, Cell.WATER);
+        w.fill(0, 1, 0, 0, 3, 0, Cell.AIR);
+        assertTrue(uses(find(w, new Pos(0, -10, 0), new Goal.At(new Pos(0, 0, 0))), Move.SWIM_UP));
+        assertTrue(uses(find(w, new Pos(0, 0, 0), new Goal.At(new Pos(0, -10, 0))), Move.SWIM_DOWN));
+    }
+
+    /** A water-filled tunnel, sealed except for air at both ends. */
+    private static Grid floodedTunnel(int length) {
+        Grid w = new Grid().corridor(length + 6, 4).fill(3, 1, 0, length + 3, 4, 0, BEDROCK);
+        w.fill(2, -3, 0, length + 4, 0, 0, Cell.WATER);
+        return w;
+    }
+
+    @Test void divesOnlyAsFarAsAirLasts() {
+        find(floodedTunnel(8), A, new Goal.At(new Pos(14, 1, 0)));
+        none(floodedTunnel(40), A, new Goal.At(new Pos(46, 1, 0)));
+    }
+
+    @Test void prefersDryTunnelToOneThatFloods() {
+        Grid w = new Grid().fill(2, 1, -1, 8, 2, 5, STONE).fill(1, 3, -2, 9, 40, 6, BEDROCK);
+        w.fill(1, 1, -2, 9, 2, -2, BEDROCK).fill(1, 1, 6, 9, 2, 6, BEDROCK);
+        w.fill(3, 1, -1, 7, 1, -1, Cell.WATER);
+        for (int z = -60; z <= 60; z++) {
+            if (z < -1 || z > 5) {
+                w.fill(5, 1, z, 5, 60, z, BEDROCK);
+            }
+        }
+        Path p = find(w, A, new Goal.At(new Pos(10, 1, 0)));
+        assertTrue(broken(w, p).stream().allMatch(b -> b.z() > 0), broken(w, p).toString());
+    }
+
+    @Test void columnInLakeEndsAtTheSurface() {
+        Grid w = new Grid().fill(1, -5, -20, 40, 0, 20, Cell.WATER);
+        assertEquals(new Pos(20, 0, 0), find(w, A, new Goal.Column(20, 0)).end());
+        Path dive = find(w, new Pos(20, -5, 0), new Goal.Column(20, 0));
+        assertEquals(0, dive.end().y());
+    }
+
+    @Test void neverEntersLava() {
+        none(new Grid().corridor(10, 3).fill(5, 1, 0, 5, 1, 0, Cell.LAVA), A, new Goal.At(new Pos(10, 1, 0)));
+        none(new Grid().corridor(10, 3).fill(5, 0, 0, 5, 0, 0, Cell.LAVA), A, new Goal.At(new Pos(10, 1, 0)));
+    }
+
+    @Test void neverDigsIntoBlockHoldingBackLava() {
+        Grid w = new Grid().corridor(10, 2).fill(5, 1, 0, 5, 2, 0, STONE);
+        find(w, A, new Goal.At(new Pos(10, 1, 0)));
+        w.fill(5, 3, 0, 5, 3, 0, Cell.LAVA);
+        none(w, A, new Goal.At(new Pos(10, 1, 0)));
+    }
+
+    @Test void digsDownStepByStep() {
+        Grid w = new Grid().fill(-3, -10, -3, 3, 0, 3, STONE);
+        Path p = find(w, A, new Goal.Touching(List.of(new Pos(0, -6, 0))));
+        assertFalse(broken(w, p).isEmpty());
+        assertFalse(broken(w, p).contains(new Pos(0, -6, 0)));
+    }
+
+    @Test void neverDigsDownIntoDeepShaft() {
+        Grid w = new Grid().fill(-1, -21, -1, 1, 4, 1, BEDROCK).fill(0, 1, 0, 0, 3, 0, Cell.AIR);
+        w.fill(0, 0, 0, 0, 0, 0, STONE).fill(0, -20, 0, 0, -1, 0, Cell.AIR);
+        none(w, A, new Goal.At(new Pos(0, -20, 0)));
+    }
+
+    @Test void digsStaircaseUp() {
+        Grid w = new Grid().fill(1, 1, -8, 12, 12, 8, STONE);
+        Path p = find(w, A, new Goal.Touching(List.of(new Pos(6, 7, 0))));
+        assertTrue(uses(p, Move.UP));
+    }
+
+    @Test void countsSandThatFallsIntoTheTunnel() {
+        Grid w = new Grid().corridor(10, 2).fill(5, 1, 0, 5, 2, 0, STONE);
+        w.fill(5, 3, 0, 5, 4, 0, SAND);
+        find(w, A, new Goal.At(new Pos(10, 1, 0)));
+        w.fill(5, 4, 0, 5, 4, 0, new Cell(false, 1, false, false, false, true, false, true, Cell.NEVER));
+        none(w, A, new Goal.At(new Pos(10, 1, 0)));
+    }
+
+    @Test void usesLadderAndDoor() {
+        Grid w = new Grid().corridor(6, 9).fill(3, 1, 0, 6, 6, 0, BEDROCK).fill(2, 1, 0, 2, 6, 0, Cell.LADDER);
+        assertTrue(uses(find(w, A, new Goal.At(new Pos(6, 7, 0))), Move.CLIMB_UP));
+        assertTrue(uses(find(w, new Pos(6, 7, 0), new Goal.At(A)), Move.CLIMB_DOWN));
+        Grid d = new Grid().corridor(6, 2).fill(3, 1, 0, 3, 2, 0, Cell.DOOR);
+        assertTrue(broken(d, find(d, A, new Goal.At(new Pos(6, 1, 0)))).isEmpty());
+    }
+
+    @Test void picksTheReachableTarget() {
+        Grid w = new Grid().fill(2, 1, -2, 6, 5, 2, BEDROCK);
+        Pos buried = new Pos(4, 2, 0), free = new Pos(-20, 1, 0);
+        Path p = find(w, A, new Goal.Touching(List.of(buried, free)));
+        assertEquals(-19, p.end().x());
+    }
+
+    @Test void stopsShortOfMobAndTouchesBlock() {
+        Path near = find(new Grid(), A, new Goal.Near(new Pos(10, 1, 0), 2));
+        assertEquals(new Pos(8, 1, 0), near.end());
+        assertEquals(new Pos(9, 1, 0), find(new Grid().fill(10, 1, 0, 10, 1, 0, STONE), A,
+                new Goal.Touching(List.of(new Pos(10, 1, 0)))).end());
+    }
+
+    @Test void givesPartialPathAtEdgeOfLoadedWorld() {
+        Grid w = new Grid();
+        w.limit = 20;
+        Search s = run(w, A, new Goal.Column(100, 0));
+        assertEquals(Search.Status.NO_PATH, s.status());
+        assertNotNull(s.path());
+        assertFalse(s.path().complete());
+        assertEquals(20, s.path().end().x());
+    }
+
+    @Test void nodeLimitGivesPartialPath() {
+        Search s = new Search(new Grid(), A, new Goal.At(new Pos(500, 1, 3)), 3, 100, 180);
+        while (s.advance(1_000_000) == Search.Status.RUNNING) { }
+        assertEquals(Search.Status.LIMIT, s.status());
+        assertTrue(s.path().end().x() > 20);
+    }
+
+    /** On random terrain every returned step must be physically possible and must respect protected blocks. */
+    @Test void randomTerrainPathsAreAlwaysValid() {
+        int found = 0;
+        for (int seed = 0; seed < 300; seed++) {
+            Random r = new Random(seed);
+            Grid w = new Grid();
+            for (int x = -10; x <= 10; x++) {
+                for (int z = -10; z <= 10; z++) {
+                    for (int y = -3; y <= 5; y++) {
+                        double v = r.nextDouble();
+                        Cell c = v < .55 - .05 * y ? (r.nextInt(4) == 0 ? BEDROCK : STONE)
+                                : v < .60 ? Cell.WATER : v < .63 ? Cell.LAVA : v < .65 ? SAND : Cell.AIR;
+                        w.cells.put(new Pos(x, y, z), c);
+                    }
+                }
+            }
+            w.limit = 10;
+            w.fill(-10, 6, -10, 10, 6, -10, Cell.AIR);
+            Search s = run(w, new Pos(-8, 7, -8), new Goal.Column(8, 8));
+            if (s.status() != Search.Status.FOUND) {
+                continue;
+            }
+            found++;
+            Path p = s.path();
+            for (int i = 1; i < p.steps().size(); i++) {
+                Pos a = p.steps().get(i - 1).pos(), b = p.steps().get(i).pos();
+                Move m = p.steps().get(i).move();
+                assertTrue(Math.abs(a.x() - b.x()) <= (m == Move.LEAP ? 2 : 1));
+                assertTrue(b.y() - a.y() <= 1);
+                Cell feet = w.get(b.x(), b.y(), b.z());
+                assertFalse(feet.danger() || w.get(b.x(), b.y() + 1, b.z()).danger(), "danger, seed " + seed);
+                assertTrue(feet.water() || a.y() - b.y() <= 3, "fall, seed " + seed);
+            }
+            assertFloorsRemain(w, p, "seed " + seed);
+            for (Pos b : broken(w, p)) {
+                assertTrue(w.get(b.x(), b.y(), b.z()).breakTicks() < Cell.NEVER, "protected, seed " + seed);
+            }
+        }
+        assertTrue(found > 50, "only " + found + " paths");
+    }
+}

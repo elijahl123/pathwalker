@@ -1,0 +1,221 @@
+package pathwalker;
+
+import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.argument;
+import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal;
+
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
+import com.mojang.brigadier.context.CommandContext;
+import com.mojang.brigadier.suggestion.Suggestions;
+import com.mojang.brigadier.suggestion.SuggestionsBuilder;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.BiConsumer;
+import java.util.function.Function;
+import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+import net.minecraft.commands.arguments.BooleanArgument;
+import net.minecraft.commands.arguments.IdentifierArgument;
+import net.minecraft.commands.arguments.IntegerArgument;
+import net.minecraft.commands.arguments.StringArgument;
+import net.minecraft.commands.arguments.coordinates.BlockPosArgument;
+import net.minecraft.commands.arguments.coordinates.ColumnPosArgument;
+import net.minecraft.commands.arguments.coordinates.Coordinates;
+import net.minecraft.commands.arguments.coordinates.WorldCoordinates;
+import net.minecraft.commands.suggestions.SuggestionContext;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.Mth;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.player.Player;
+import pathwalker.core.Goal;
+import pathwalker.core.Pos;
+
+/** The /goto command. */
+final class GotoCommand {
+    private final Config config;
+    private final Walker walker;
+
+    private GotoCommand(Config config, Walker walker) {
+        this.config = config;
+        this.walker = walker;
+    }
+
+    static void register(CommandDispatcher<FabricClientCommandSource> dispatcher, Config config, Walker walker) {
+        dispatcher.register(new GotoCommand(config, walker).build());
+    }
+
+    private LiteralArgumentBuilder<FabricClientCommandSource> build() {
+        return literal("goto")
+                .then(literal("block").then(argument("block", StringArgument.greedyString())
+                        .suggests(GotoCommand::suggestBlocks).executes(this::block)))
+                .then(literal("mob").then(argument("type", IdentifierArgument.id())
+                        .suggests((c, b) -> SuggestionContext.suggestResource(BuiltInRegistries.ENTITY_TYPE.keySet(), b))
+                        .executes(this::mob)))
+                .then(literal("player").then(argument("name", StringArgument.word())
+                        .suggests((c, b) -> SuggestionContext.suggest(c.getSource().onlinePlayerNames(), b))
+                        .executes(this::player)))
+                .then(literal("pos").then(argument("position", BlockPosArgument.blockPos()).executes(this::position)))
+                .then(literal("xz").then(argument("column", ColumnPosArgument.columnPos()).executes(this::column)))
+                .then(literal("stop").executes(this::stop))
+                .then(literal("protect")
+                        .then(literal("add").then(argument("block", StringArgument.greedyString())
+                                .suggests(GotoCommand::suggestBlocks).executes(this::protect)))
+                        .then(literal("remove").then(argument("block", StringArgument.greedyString())
+                                .suggests((c, b) -> SuggestionContext.suggest(config.protectedBlocks, b))
+                                .executes(this::unprotect)))
+                        .then(literal("list").executes(this::listProtected))
+                        .then(literal("clear").executes(this::clearProtected)))
+                .then(literal("set")
+                        .then(toggle("breaking", c -> c.breaking, (c, v) -> c.breaking = v))
+                        .then(toggle("containers", c -> c.protectContainers, (c, v) -> c.protectContainers = v))
+                        .then(toggle("sprint", c -> c.sprint, (c, v) -> c.sprint = v))
+                        .then(number("maxfall", 1, 20, c -> c.maxFall, (c, v) -> c.maxFall = v))
+                        .then(number("range", 16, 512, c -> c.range, (c, v) -> c.range = v)));
+    }
+
+    private int go(CommandContext<FabricClientCommandSource> context, Target target) {
+        FabricClientCommandSource source = context.getSource();
+        if (source.getPlayer().isSpectator() || source.getPlayer().isPassenger()) {
+            return fail(source, "I can't walk while you are spectating or riding something.");
+        }
+        walker.start(source.getClient(), target);
+        if (!walker.active()) {
+            return 0;
+        }
+        return tell(source, "Going to " + target.name() + ". Use /goto stop to take back control.");
+    }
+
+    private int block(CommandContext<FabricClientCommandSource> context) {
+        String text = StringArgument.getString(context, "block").trim();
+        Optional<String> name = BlockMatcher.normalize(text);
+        if (name.isEmpty()) {
+            return fail(context.getSource(), "There is no block or tag called " + text + ".");
+        }
+        return go(context, new Target.Block(name.get(), config.range));
+    }
+
+    private int mob(CommandContext<FabricClientCommandSource> context) {
+        Identifier id = IdentifierArgument.getId(context, "type");
+        Optional<EntityType<?>> type = BuiltInRegistries.ENTITY_TYPE.getOptional(id);
+        if (type.isEmpty()) {
+            return fail(context.getSource(), "There is no mob called " + id + ".");
+        }
+        return go(context, new Target.Creature(id.toString(), e -> e.getType() == type.get(), config.range));
+    }
+
+    private int player(CommandContext<FabricClientCommandSource> context) {
+        String name = StringArgument.getString(context, "name");
+        return go(context, new Target.Creature(name,
+                e -> e instanceof Player p && p.getGameProfile().name().equalsIgnoreCase(name), config.range));
+    }
+
+    private int position(CommandContext<FabricClientCommandSource> context) {
+        if (!(context.getArgument("position", Coordinates.class) instanceof WorldCoordinates at)) {
+            return fail(context.getSource(), "Use plain or ~ coordinates.");
+        }
+        Player player = context.getSource().getPlayer();
+        Pos p = new Pos(Mth.floor(at.x().get(player.getX())), Mth.floor(at.y().get(player.getY())),
+                Mth.floor(at.z().get(player.getZ())));
+        return go(context, new Target.Place(p.x() + " " + p.y() + " " + p.z(), new Goal.At(p)));
+    }
+
+    private int column(CommandContext<FabricClientCommandSource> context) {
+        if (!(context.getArgument("column", Coordinates.class) instanceof WorldCoordinates at)) {
+            return fail(context.getSource(), "Use plain or ~ coordinates.");
+        }
+        Player player = context.getSource().getPlayer();
+        int x = Mth.floor(at.x().get(player.getX())), z = Mth.floor(at.z().get(player.getZ()));
+        return go(context, new Target.Place("x " + x + ", z " + z, new Goal.Column(x, z)));
+    }
+
+    private int stop(CommandContext<FabricClientCommandSource> context) {
+        if (!walker.active()) {
+            return tell(context.getSource(), "I'm not going anywhere.");
+        }
+        walker.stop(context.getSource().getClient(), "Stopped. You have control.");
+        return 1;
+    }
+
+    private int protect(CommandContext<FabricClientCommandSource> context) {
+        String text = StringArgument.getString(context, "block").trim();
+        Optional<String> name = BlockMatcher.normalize(text);
+        if (name.isEmpty()) {
+            return fail(context.getSource(), "There is no block or tag called " + text + ".");
+        }
+        if (!config.protectedBlocks.contains(name.get())) {
+            config.protectedBlocks.add(name.get());
+            changed(context);
+        }
+        return tell(context.getSource(), "I will never break " + name.get() + ".");
+    }
+
+    private int unprotect(CommandContext<FabricClientCommandSource> context) {
+        String text = StringArgument.getString(context, "block").trim();
+        String name = BlockMatcher.normalize(text).orElse(text);
+        if (!config.protectedBlocks.remove(name)) {
+            return fail(context.getSource(), name + " is not on the list.");
+        }
+        changed(context);
+        return tell(context.getSource(), "I may break " + name + " again.");
+    }
+
+    private int listProtected(CommandContext<FabricClientCommandSource> context) {
+        String names = config.protectedBlocks.isEmpty() ? "nothing yet" : String.join(", ", config.protectedBlocks);
+        String extra = config.protectContainers ? " Containers, beds and similar are also safe." : "";
+        return tell(context.getSource(), "Never break: " + names + "." + extra);
+    }
+
+    private int clearProtected(CommandContext<FabricClientCommandSource> context) {
+        config.protectedBlocks.clear();
+        changed(context);
+        return tell(context.getSource(), "The never-break list is empty.");
+    }
+
+    private LiteralArgumentBuilder<FabricClientCommandSource> toggle(String name, Function<Config, Boolean> get,
+                                                                     BiConsumer<Config, Boolean> set) {
+        return literal(name)
+                .executes(c -> tell(c.getSource(), name + " is " + get.apply(config) + "."))
+                .then(argument("value", BooleanArgument.bool()).executes(c -> {
+                    set.accept(config, BooleanArgument.getBool(c, "value"));
+                    changed(c);
+                    return tell(c.getSource(), name + " is now " + get.apply(config) + ".");
+                }));
+    }
+
+    private LiteralArgumentBuilder<FabricClientCommandSource> number(String name, int min, int max,
+                                                                     Function<Config, Integer> get,
+                                                                     BiConsumer<Config, Integer> set) {
+        return literal(name)
+                .executes(c -> tell(c.getSource(), name + " is " + get.apply(config) + "."))
+                .then(argument("value", IntegerArgument.integer(min, max)).executes(c -> {
+                    set.accept(config, IntegerArgument.getInteger(c, "value"));
+                    changed(c);
+                    return tell(c.getSource(), name + " is now " + get.apply(config) + ".");
+                }));
+    }
+
+    private void changed(CommandContext<FabricClientCommandSource> context) {
+        config.save();
+        walker.replan(context.getSource().getClient());
+    }
+
+    private static CompletableFuture<Suggestions> suggestBlocks(CommandContext<FabricClientCommandSource> context,
+                                                                SuggestionsBuilder builder) {
+        if (builder.getRemaining().startsWith("#")) {
+            return SuggestionContext.suggestResource(
+                    BuiltInRegistries.BLOCK.getTags().map(tag -> tag.key().location()), builder, "#");
+        }
+        return SuggestionContext.suggestResource(BuiltInRegistries.BLOCK.keySet(), builder);
+    }
+
+    private static int tell(FabricClientCommandSource source, String message) {
+        source.sendFeedback(Component.literal(message));
+        return 1;
+    }
+
+    private static int fail(FabricClientCommandSource source, String message) {
+        source.sendError(Component.literal(message));
+        return 0;
+    }
+}
