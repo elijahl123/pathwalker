@@ -41,6 +41,8 @@ final class Walker {
     private static final int MAX_NODES = 150_000;
     private static final int STUCK_TICKS = 60;
     private static final int MAX_FAILURES = 6;
+    private static final int EDGE_WAIT = 200;
+    private static final int EDGE_RETRY = 10;
     private static final float TURN = 35;
     private static final float LOW_HEALTH = 6;
     /** Air is counted in ticks, from 300 when full. */
@@ -63,7 +65,7 @@ final class Walker {
     private int miningTicks;
     private int settleTicks;
     private int failures;
-    private double bestEstimate;
+    private int edgeTicks;
     private float lastHealth;
     private boolean surfacing;
 
@@ -83,7 +85,7 @@ final class Walker {
         level = client.level;
         failures = 0;
         surfacing = false;
-        bestEstimate = Double.POSITIVE_INFINITY;
+        edgeTicks = 0;
         lastHealth = client.player.getHealth();
         if (client.player.getAbilities().flying) {
             client.player.getAbilities().flying = false;
@@ -105,6 +107,9 @@ final class Walker {
     }
 
     private void finish(Minecraft client) {
+        if (target != null) {
+            target.close();
+        }
         target = null;
         goal = null;
         view = null;
@@ -121,6 +126,13 @@ final class Walker {
     }
 
     void tick(Minecraft client) {
+        act(client);
+        if (config.showPath && active() && path != null) {
+            PathDrawer.draw(client, view, path, index, target.marker(client.player, path));
+        }
+    }
+
+    private void act(Minecraft client) {
         if (!active()) {
             return;
         }
@@ -152,11 +164,15 @@ final class Walker {
             return;
         }
         doorCooldown = Math.max(0, doorCooldown - 1);
-        if (target.moved()) {
+        if (goal == null || target.moved(player)) {
             plan(client);
             if (!active()) {
                 return;
             }
+        }
+        if (goal == null) {
+            release(client);
+            return;
         }
         if (path == null) {
             release(client);
@@ -206,13 +222,23 @@ final class Walker {
         path = null;
         search = null;
         goal = target.locate(client.player);
-        if (goal == null) {
-            stop(client, "Couldn't find " + target.name() + " within " + config.range + " blocks.");
+        if (goal != null) {
+            return;
         }
+        if (target.lookFurther(client)) {
+            client.gui.hud.setOverlayMessage(Component.literal(target.progress()), false);
+            return;
+        }
+        String where = config.maxRange > 0 ? " within " + config.maxRange + " blocks."
+                : client.hasSingleplayerServer() ? "." : " in the part of the world the server has sent so far.";
+        stop(client, "Couldn't find " + target.name() + where);
     }
 
     private void think(Minecraft client, LocalPlayer player) {
         if (search == null) {
+            if (edgeTicks > 0 && edgeTicks++ % EDGE_RETRY != 0) {
+                return;
+            }
             if (!player.onGround() && !player.isInWater() && !player.onClimbable()) {
                 return;
             }
@@ -224,7 +250,14 @@ final class Walker {
         }
         Path found = search.path();
         int expanded = search.expanded();
+        boolean edge = search.sawUnloaded();
         search = null;
+        if (found == null && edge && edgeTicks < EDGE_WAIT) {
+            // Standing where the loaded area ends: give the next chunks a moment to arrive.
+            edgeTicks = Math.max(1, edgeTicks);
+            return;
+        }
+        edgeTicks = 0;
         if (found == null) {
             if (target.skip()) {
                 plan(client);
@@ -234,13 +267,6 @@ final class Walker {
             return;
         }
         Pos end = found.end();
-        double estimate = goal.estimate(end.x(), end.y(), end.z());
-        if (!found.complete()) {
-            if (estimate >= bestEstimate - 1) {
-                failures++;
-            }
-            bestEstimate = Math.min(bestEstimate, estimate);
-        }
         if (failures > MAX_FAILURES) {
             stop(client, "Gave up: I keep getting stuck on the way to " + target.name() + ".");
             return;
@@ -269,6 +295,8 @@ final class Walker {
             if (path.complete()) {
                 arrive(client, player);
             } else {
+                // Every partial path ends closer to the goal than it began, so this is progress.
+                failures = 0;
                 path = null;
             }
             return;

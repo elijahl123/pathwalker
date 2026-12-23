@@ -18,6 +18,7 @@ public final class Search {
     private static final double MAX_JUMP = 1.2;
     private static final int MAX_WATER_FALL = 40;
     private static final double GREED = 1.2;
+    private static final double MIN_PROGRESS = 3 * Costs.WALK;
     /** How far back to look for a dug block that a later step would need to stand on. */
     private static final int DUG_MEMORY = 24;
 
@@ -45,6 +46,8 @@ public final class Search {
     private double closestEstimate;
     private final double startEstimate;
     private boolean sawUnloaded;
+    private boolean atEdge;
+    private final boolean goalUnloaded;
     private int expanded;
     private Status status = Status.RUNNING;
 
@@ -59,6 +62,8 @@ public final class Search {
         this.maxFall = maxFall;
         this.maxNodes = maxNodes;
         this.maxSubmerged = maxSubmerged;
+        Pos place = goal.place(start);
+        goalUnloaded = !world.get(place.x(), place.y(), place.z()).loaded();
         startEstimate = goal.estimate(start.x(), start.y(), start.z());
         closestEstimate = startEstimate;
         current = -1;
@@ -67,6 +72,11 @@ public final class Search {
 
     public Status status() {
         return status;
+    }
+
+    /** Whether the search came up against chunks that are not loaded. */
+    public boolean sawUnloaded() {
+        return sawUnloaded;
     }
 
     public int expanded() {
@@ -95,7 +105,7 @@ public final class Search {
             return build(current, true);
         }
         boolean usable = status == Status.LIMIT || status == Status.NO_PATH && sawUnloaded;
-        if (usable && startEstimate - closestEstimate >= 3 * Costs.WALK) {
+        if (usable && startEstimate - closestEstimate >= MIN_PROGRESS) {
             return build(closest, false);
         }
         return null;
@@ -132,7 +142,13 @@ public final class Search {
             closestEstimate = estimate;
             closest = current;
         }
+        atEdge = false;
         expand(p.x(), p.y(), p.z());
+        if (atEdge && goalUnloaded && startEstimate - estimate >= MIN_PROGRESS) {
+            // The goal lies beyond the loaded area. This is the best way to its edge, so go there and look again.
+            closest = current;
+            status = Status.LIMIT;
+        }
     }
 
     private void expand(int x, int y, int z) {
@@ -301,7 +317,10 @@ public final class Search {
 
     private Cell cell(int x, int y, int z) {
         Cell c = world.get(x, y, z);
-        sawUnloaded |= !c.loaded();
+        if (!c.loaded()) {
+            sawUnloaded = true;
+            atEdge = true;
+        }
         return c;
     }
 

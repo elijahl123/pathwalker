@@ -70,8 +70,16 @@ final class GotoCommand {
                         .then(toggle("breaking", c -> c.breaking, (c, v) -> c.breaking = v))
                         .then(toggle("containers", c -> c.protectContainers, (c, v) -> c.protectContainers = v))
                         .then(toggle("sprint", c -> c.sprint, (c, v) -> c.sprint = v))
+                        .then(toggle("path", c -> c.showPath, (c, v) -> c.showPath = v))
                         .then(number("maxfall", 1, 20, c -> c.maxFall, (c, v) -> c.maxFall = v))
-                        .then(number("range", 16, 512, c -> c.range, (c, v) -> c.range = v)));
+                        .then(number("range", 16, Integer.MAX_VALUE, c -> c.maxRange, (c, v) -> c.maxRange = v)
+                                .executes(c -> tell(c.getSource(), "range is "
+                                        + (config.maxRange == 0 ? "unlimited" : config.maxRange) + "."))
+                                .then(literal("unlimited").executes(c -> {
+                                    config.maxRange = 0;
+                                    changed(c);
+                                    return tell(c.getSource(), "range is now unlimited.");
+                                }))));
     }
 
     private int go(CommandContext<FabricClientCommandSource> context, Target target) {
@@ -92,7 +100,7 @@ final class GotoCommand {
         if (name.isEmpty()) {
             return fail(context.getSource(), "There is no block or tag called " + text + ".");
         }
-        return go(context, new Target.Block(name.get(), config.range));
+        return go(context, new Target.Block(name.get(), config.maxRange));
     }
 
     private int mob(CommandContext<FabricClientCommandSource> context) {
@@ -101,13 +109,13 @@ final class GotoCommand {
         if (type.isEmpty()) {
             return fail(context.getSource(), "There is no mob called " + id + ".");
         }
-        return go(context, new Target.Creature(id.toString(), e -> e.getType() == type.get(), config.range));
+        return go(context, new Target.Creature(id.toString(), e -> e.getType() == type.get(), config.maxRange));
     }
 
     private int player(CommandContext<FabricClientCommandSource> context) {
         String name = StringArgument.getString(context, "name");
         return go(context, new Target.Creature(name,
-                e -> e instanceof Player p && p.getGameProfile().name().equalsIgnoreCase(name), config.range));
+                e -> e instanceof Player p && p.getGameProfile().name().equalsIgnoreCase(name), config.maxRange));
     }
 
     private int position(CommandContext<FabricClientCommandSource> context) {

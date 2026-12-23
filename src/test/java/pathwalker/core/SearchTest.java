@@ -294,10 +294,45 @@ class SearchTest {
         Grid w = new Grid();
         w.limit = 20;
         Search s = run(w, A, new Goal.Column(100, 0));
-        assertEquals(Search.Status.NO_PATH, s.status());
+        assertEquals(Search.Status.LIMIT, s.status());
+        assertTrue(s.expanded() < 200, "searched " + s.expanded());
         assertNotNull(s.path());
         assertFalse(s.path().complete());
-        assertEquals(20, s.path().end().x());
+        assertTrue(s.path().end().x() >= 17, s.path().end().toString());
+    }
+
+    /** Only the area around the player is loaded, as in the game, and the goal is far outside it. */
+    @Test void longTripIsMadeInStages() {
+        Grid w = new Grid();
+        w.fill(90, 1, -30, 90, 6, 25, BEDROCK).fill(400, 1, -30, 404, 3, 30, STONE);
+        Pos goal = new Pos(1500, 1, 700);
+        Pos at = A;
+        for (int stage = 0; stage < 60; stage++) {
+            Pos here = at;
+            CellSource loaded = (x, y, z) -> Math.abs(x - here.x()) > 80 || Math.abs(z - here.z()) > 80
+                    ? Cell.UNLOADED : w.cells.getOrDefault(new Pos(x, y, z), y <= 0 ? BEDROCK : Cell.AIR);
+            Search s = run(loaded, at, new Goal.Touching(List.of(goal)));
+            assertNotNull(s.path(), "stuck at " + at);
+            at = s.path().end();
+            if (s.path().complete()) {
+                return;
+            }
+        }
+        fail("only got to " + at);
+    }
+
+    @Test void spiralVisitsEveryCellOnceRingByRing() {
+        Spiral spiral = new Spiral();
+        java.util.Set<Pos> seen = new java.util.HashSet<>();
+        int ring = 0;
+        for (int i = 0; i < 21 * 21; i++) {
+            assertTrue(seen.add(new Pos(spiral.x(), 0, spiral.z())));
+            assertEquals(Math.max(Math.abs(spiral.x()), Math.abs(spiral.z())), spiral.ring());
+            assertTrue(spiral.ring() >= ring);
+            ring = spiral.ring();
+            spiral.advance();
+        }
+        assertEquals(10, ring);
     }
 
     @Test void nodeLimitGivesPartialPath() {

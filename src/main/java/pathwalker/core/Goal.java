@@ -8,6 +8,9 @@ public interface Goal {
     /** Estimated ticks still needed from this position. */
     double estimate(int x, int y, int z);
 
+    /** Where the goal is as seen from a position, to tell whether that area is loaded. */
+    Pos place(Pos from);
+
     /** Whether the player must be able to breathe on arrival. */
     default boolean needsAir() {
         return false;
@@ -21,6 +24,10 @@ public interface Goal {
 
     /** Feet in exactly this block. */
     record At(Pos target) implements Goal {
+        public Pos place(Pos from) {
+            return target;
+        }
+
         public boolean reached(int x, int y, int z) {
             return x == target.x() && y == target.y() && z == target.z();
         }
@@ -32,6 +39,10 @@ public interface Goal {
 
     /** Any height at this column where the player can breathe. */
     record Column(int tx, int tz) implements Goal {
+        public Pos place(Pos from) {
+            return new Pos(tx, from.y(), tz);
+        }
+
         public boolean reached(int x, int y, int z) {
             return x == tx && z == tz;
         }
@@ -47,6 +58,10 @@ public interface Goal {
 
     /** Within a radius of a position, for mobs and players. */
     record Near(Pos target, double radius) implements Goal {
+        public Pos place(Pos from) {
+            return target;
+        }
+
         public boolean reached(int x, int y, int z) {
             double dx = x - target.x(), dy = y - target.y(), dz = z - target.z();
             return Math.abs(dy) <= 1 && dx * dx + dz * dz <= radius * radius;
@@ -57,13 +72,20 @@ public interface Goal {
         }
     }
 
-    /** Body touching any one of these blocks: beside it, on top of it, below it or inside it. */
+    /**
+     * Body touching any one of these blocks: beside it, on top of it, below it or inside it. The closest target
+     * comes first.
+     */
     record Touching(List<Pos> targets) implements Goal {
         public Touching {
             targets = List.copyOf(targets);
             if (targets.isEmpty()) {
                 throw new IllegalArgumentException("no targets");
             }
+        }
+
+        public Pos place(Pos from) {
+            return targets.get(0);
         }
 
         public boolean reached(int x, int y, int z) {

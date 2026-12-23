@@ -21,8 +21,11 @@ public final class Config {
     public boolean protectContainers = true;
     public boolean breaking = true;
     public boolean sprint = true;
+    /** Draw the route in the world while travelling. */
+    public boolean showPath = true;
     public int maxFall = 3;
-    public int range = 128;
+    /** How far to look for blocks and mobs, or 0 for no limit. */
+    public int maxRange = 0;
 
     public static Config load() {
         if (Files.exists(FILE)) {

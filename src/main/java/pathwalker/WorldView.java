@@ -17,6 +17,7 @@ import net.minecraft.world.level.block.Fallable;
 import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import pathwalker.core.Cell;
 import pathwalker.core.CellSource;
@@ -71,10 +72,12 @@ final class WorldView implements CellSource {
         if (y > level.getMaxY()) {
             return Cell.AIR;
         }
-        if (!level.hasChunk(x >> 4, z >> 4)) {
+        // Not hasChunk: on the client that is always true, even where nothing is loaded.
+        LevelChunk chunk = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
+        if (chunk == null) {
             return Cell.UNLOADED;
         }
-        BlockState state = level.getBlockState(cursor.set(x, y, z));
+        BlockState state = chunk.getBlockState(cursor.set(x, y, z));
         Cell cell = byState.get(state);
         if (cell == null) {
             cell = describe(state, cursor);

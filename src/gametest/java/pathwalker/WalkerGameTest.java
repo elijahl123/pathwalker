@@ -1,7 +1,11 @@
 package pathwalker;
 
+import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.List;
+import javax.imageio.ImageIO;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
@@ -35,7 +39,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             server("difficulty peaceful");
             scenarios();
         }
-        if ("terrain".contains(ONLY)) {
+        if ("far terrain".contains(ONLY)) {
             runTerrain();
         }
         PathwalkerClient.LOGGER.info("SCENARIOS {} passed, {} failed {}", passed, failures.size(), failures);
@@ -50,7 +54,12 @@ public class WalkerGameTest implements FabricClientGameTest {
             world = singleplayer;
             singleplayer.getConnection().waitForChunksRender();
             server("difficulty peaceful");
-            terrain();
+            if ("terrain".contains(ONLY)) {
+                terrain();
+            }
+            if ("far terrain".contains(ONLY)) {
+                farTerrain();
+            }
         }
     }
 
@@ -181,6 +190,51 @@ public class WalkerGameTest implements FabricClientGameTest {
             at("dig through falling sand", 9, Y + 1, 0);
         });
 
+        scenario("path on screen", () -> {
+            fill(4, 1, -14, 4, 1, 14, "stone");
+            fill(7, 1, -14, 7, 6, 14, "stone");
+            fill(11, 1, 3, 11, 1, 3, "diamond_ore");
+            server("item replace entity @p hotbar.3 with minecraft:diamond_pickaxe");
+            server("tp @p -5.5 101 0.5 -90 12");
+            context.waitTicks(10);
+            command("goto block diamond_ore");
+            context.waitTicks(8);
+            check("path is drawn", drawn() > 0);
+            context.takeScreenshot("path-first-person");
+            command("goto set path false");
+            context.waitTicks(3);
+            check("path is hidden", drawn() == 0);
+            command("goto set path true");
+            context.waitTicks(3);
+            check("path is drawn again", drawn() > 0);
+            command("goto stop");
+            context.waitTicks(3);
+            check("path goes away on stop", drawn() == 0);
+            server("tp @p -5.5 101 0.5 -90 12");
+            go("path on screen", "goto block diamond_ore", 300);
+            context.waitTicks(3);
+            check("path goes away on arrival", drawn() == 0);
+        });
+
+        scenario("far target", () -> {
+            context.runOnClient(c -> c.options.renderDistance().set(6));
+            server("tp @p 0.5 -60 40.5");
+            server("forceload add 700 40");
+            context.waitTicks(100);
+            server("setblock 700 -60 40 minecraft:diamond_ore");
+            context.waitTicks(20);
+            server("forceload remove all");
+            context.waitTicks(20);
+            command("goto set range 128");
+            go("far target with a limit", "goto block diamond_ore", 200);
+            check("not found within 128", context.computeOnClient(c -> c.player.getX() < 2));
+            command("goto set range unlimited");
+            go("far target", "goto block diamond_ore", 4000);
+            check("reached the far ore", context.computeOnClient(c -> c.player.getX() > 698));
+            go("far coordinates", "goto pos 400 -60 -200", 4000);
+            at("far coordinates", 400, -60, -200);
+        });
+
         scenario("stop", () -> {
             command("goto pos 12 101 0");
             context.waitTicks(12);
@@ -230,17 +284,43 @@ public class WalkerGameTest implements FabricClientGameTest {
         }
         for (String block : new String[] {"#minecraft:logs", "coal_ore", "iron_ore"}) {
             go("terrain to " + block, "goto block " + block, 1600);
-            check("touching " + block, context.computeOnClient(c -> {
-                BlockPos feet = c.player.blockPosition();
-                String full = block.contains(":") ? block : "minecraft:" + block;
-                return BlockPos.betweenClosedStream(feet.offset(-1, -1, -1), feet.offset(1, 2, 1))
-                        .anyMatch(p -> BlockMatcher.matcher(full).test(c.level.getBlockState(p)));
-            }));
+            checkTouching(block.contains(":") ? block : "minecraft:" + block);
         }
         go("terrain back to the surface", "goto pos " + x + " " + world.getServer().computeOnServer(s ->
                 s.overworld().getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z)) + " " + z, 2000);
         check("back at the start", context.computeOnClient(c -> c.player.getBlockX() == x && c.player.getBlockZ() == z));
         context.takeScreenshot("terrain-end");
+    }
+
+    /** Targets far beyond the loaded area of an ordinary generated world. */
+    private void farTerrain() {
+        server("gamemode survival @p");
+        server("give @p minecraft:iron_pickaxe");
+        context.waitTicks(100);
+        context.runOnClient(c -> c.options.renderDistance().set(5));
+        // Generated from the seed a few hundred blocks away, with nothing nearer.
+        go("seed search", "goto block pumpkin", 6000);
+        checkTouching("minecraft:pumpkin");
+        context.takeScreenshot("terrain-seed-search");
+        int x = context.computeOnClient(c -> c.player.getBlockX()) + 250;
+        int z = context.computeOnClient(c -> c.player.getBlockZ());
+        go("far trip", "goto xz " + x + " " + z, 6000);
+        check("far trip arrived", context.computeOnClient(c ->
+                c.player.getBlockX() == x && c.player.getBlockZ() == z));
+        command("goto block minecraft:dragon_egg");
+        context.waitTicks(200);
+        check("still searching", context.computeOnClient(c -> PathwalkerClient.walker.active()));
+        command("goto stop");
+        check("search can be stopped", context.computeOnClient(c -> !PathwalkerClient.walker.active()));
+        context.waitTicks(60);
+    }
+
+    private void checkTouching(String block) {
+        check("touching " + block, context.computeOnClient(c -> {
+            BlockPos feet = c.player.blockPosition();
+            return BlockPos.betweenClosedStream(feet.offset(-1, -1, -1), feet.offset(1, 2, 1))
+                    .anyMatch(p -> BlockMatcher.matcher(block).test(c.level.getBlockState(p)));
+        }));
     }
 
     /** A clean floating platform with the player at its start, so that no scenario affects the next. */
@@ -272,6 +352,26 @@ public class WalkerGameTest implements FabricClientGameTest {
         context.waitTick();
     }
 
+    /** Pixels in the exact colour of the path line, away from the hotbar. */
+    private int drawn() {
+        try {
+            BufferedImage image = ImageIO.read(context.takeScreenshot("path-check").toFile());
+            int count = 0;
+            for (int y = image.getHeight() / 5; y < image.getHeight() * 2 / 3; y++) {
+                for (int x = image.getWidth() / 10; x < image.getWidth() * 2 / 3; x++) {
+                    int c = image.getRGB(x, y), r = c >> 16 & 255, g = c >> 8 & 255, b = c & 255;
+                    if (Math.abs(r - 0x33) < 12 && Math.abs(g - 0xCC) < 12 && b > 243) {
+                        count++;
+                    }
+                }
+            }
+            PathwalkerClient.LOGGER.info("SCENARIO {} path pixels", count);
+            return count;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
     private void go(String name, String command, int limit) {
         context.waitTicks(5);
         command(command);
@@ -280,6 +380,9 @@ public class WalkerGameTest implements FabricClientGameTest {
         lowestAir = 300;
         while (context.computeOnClient(c -> PathwalkerClient.walker.active()) && ticks++ < limit) {
             context.waitTick();
+            if (ticks == 60 && name.startsWith("terrain")) {
+                context.takeScreenshot(name.replaceAll("[^a-z0-9-]+", "-"));
+            }
             context.runOnClient(c -> {
                 lowestHealth = Math.min(lowestHealth, c.player.getHealth());
                 lowestAir = Math.min(lowestAir, c.player.getAirSupply());
