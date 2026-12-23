@@ -2,6 +2,7 @@ package pathwalker;
 
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
+import java.util.List;
 import java.util.function.Predicate;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
@@ -29,24 +30,33 @@ final class WorldView implements CellSource {
 
     private final Level level;
     private final LocalPlayer player;
-    private final Config config;
     private final Predicate<BlockState> keep;
+    private final List<Waypoints.Waypoint> areas;
     private final boolean canBreak;
     private final Long2ObjectOpenHashMap<Cell> byPosition = new Long2ObjectOpenHashMap<>();
     private final Reference2ObjectOpenHashMap<BlockState, Cell> byState = new Reference2ObjectOpenHashMap<>();
     private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
 
-    /** @param target blocks being walked to, which must not be dug through on the way */
-    WorldView(LocalPlayer player, Config config, Predicate<BlockState> target) {
+    /**
+     * @param areas  waypoints around which nothing may be broken
+     * @param target blocks being walked to, which must not be dug through on the way
+     */
+    WorldView(LocalPlayer player, Config config, List<Waypoints.Waypoint> areas, Predicate<BlockState> target) {
         this.level = player.level();
         this.player = player;
-        this.config = config;
         this.canBreak = config.breaking && player.mayBuild();
-        Predicate<BlockState> rule = target;
+        this.areas = areas;
+        this.keep = target.or(protection(config));
+    }
+
+    /** Everything the settings say must never be broken. */
+    static Predicate<BlockState> protection(Config config) {
+        Predicate<BlockState> rule = state -> config.protectContainers
+                && (state.hasBlockEntity() || state.is(BlockTags.BEDS));
         for (String name : config.protectedBlocks) {
             rule = rule.or(BlockMatcher.matcher(name));
         }
-        this.keep = rule;
+        return rule;
     }
 
     @Override
@@ -83,12 +93,21 @@ final class WorldView implements CellSource {
             cell = describe(state, cursor);
             byState.put(state, cell);
         }
-        return cell;
+        return isInArea(x, z) ? cell.unbreakable() : cell;
     }
 
-    boolean isProtected(BlockState state) {
-        return keep.test(state)
-                || config.protectContainers && (state.hasBlockEntity() || state.is(BlockTags.BEDS));
+    /** Whether the settings or a protected area forbid breaking this block. */
+    boolean isProtected(BlockState state, BlockPos pos) {
+        return keep.test(state) || isInArea(pos.getX(), pos.getZ());
+    }
+
+    private boolean isInArea(int x, int z) {
+        for (Waypoints.Waypoint area : areas) {
+            if (area.protects(x, z)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Cell describe(BlockState state, BlockPos pos) {
@@ -122,7 +141,7 @@ final class WorldView implements CellSource {
         }
         float hardness = state.getDestroySpeed(level, pos);
         boolean breakable = canBreak && hardness >= 0 && !trapdoor && !(state.getBlock() instanceof DoorBlock)
-                && !isProtected(state);
+                && !keep.test(state);
         return new Cell(false, top, false, danger, false, state.getBlock() instanceof Fallable, false, true,
                 breakable ? Tools.breakTicks(player, state, hardness) : Cell.NEVER);
     }

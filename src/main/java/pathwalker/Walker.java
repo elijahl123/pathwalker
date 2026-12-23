@@ -2,6 +2,7 @@ package pathwalker;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -50,7 +51,9 @@ final class Walker {
     private static final int SPARE_AIR = 160;
 
     private final Config config;
+    private final Waypoints waypoints;
 
+    private Job job;
     private Target target;
     private Goal goal;
     private ClientLevel level;
@@ -69,29 +72,71 @@ final class Walker {
     private float lastHealth;
     private boolean surfacing;
 
-    Walker(Config config) {
+    Walker(Config config, Waypoints waypoints) {
         this.config = config;
+        this.waypoints = waypoints;
     }
 
     boolean active() {
-        return target != null;
+        return target != null || job != null;
     }
 
+    /** Makes a single journey. */
     void start(Minecraft client, Target next) {
+        prepare(client);
+        travel(client, next);
+    }
+
+    void start(Minecraft client, Job next) {
+        prepare(client);
+        job = next;
+        view = look(client.player);
+    }
+
+    private void prepare(Minecraft client) {
         if (active()) {
             finish(client);
         }
-        target = next;
         level = client.level;
-        failures = 0;
         surfacing = false;
-        edgeTicks = 0;
         lastHealth = client.player.getHealth();
         if (client.player.getAbilities().flying) {
             client.player.getAbilities().flying = false;
             client.player.onUpdateAbilities();
         }
+    }
+
+    /** Sets off to a target, as part of the current job if there is one. */
+    void travel(Minecraft client, Target next) {
+        target = next;
+        failures = 0;
+        edgeTicks = 0;
         plan(client);
+    }
+
+    /** Ends everything after success. */
+    void done(Minecraft client, String message) {
+        finish(client);
+        say(client, message, ChatFormatting.GREEN);
+    }
+
+    /** The journey can't go on. A job may carry on with something else. */
+    private void fail(Minecraft client, String message) {
+        if (job == null) {
+            stop(client, message);
+        } else {
+            endTrip(client);
+            job.failed(message);
+        }
+    }
+
+    private void endTrip(Minecraft client) {
+        target = null;
+        goal = null;
+        search = null;
+        path = null;
+        release(client);
+        view = look(client.player);
     }
 
     void stop(Minecraft client, String message) {
@@ -101,8 +146,10 @@ final class Walker {
 
     /** Plans again with the current settings. */
     void replan(Minecraft client) {
-        if (active()) {
+        if (target != null) {
             plan(client);
+        } else if (job != null) {
+            view = look(client.player);
         }
     }
 
@@ -110,6 +157,10 @@ final class Walker {
         if (target != null) {
             target.close();
         }
+        if (job != null) {
+            job.close();
+        }
+        job = null;
         target = null;
         goal = null;
         view = null;
@@ -119,7 +170,11 @@ final class Walker {
         release(client);
     }
 
-    private static void say(Minecraft client, String message, ChatFormatting color) {
+    static void say(Minecraft client, String message) {
+        say(client, message, ChatFormatting.WHITE);
+    }
+
+    static void say(Minecraft client, String message, ChatFormatting color) {
         if (client.player != null) {
             client.player.sendSystemMessage(Component.literal(message).withStyle(color));
         }
@@ -156,7 +211,7 @@ final class Walker {
         if (client.isPaused()) {
             return;
         }
-        if (client.gui.screen() != null) {
+        if (client.gui.screen() != null && (job == null || !job.isUsing(client.gui.screen()))) {
             release(client);
             return;
         }
@@ -164,9 +219,13 @@ final class Walker {
             return;
         }
         doorCooldown = Math.max(0, doorCooldown - 1);
+        if (target == null) {
+            job.work(client, player);
+            return;
+        }
         if (goal == null || target.moved(player)) {
             plan(client);
-            if (!active()) {
+            if (target == null) {
                 return;
             }
         }
@@ -231,7 +290,7 @@ final class Walker {
         }
         String where = config.maxRange > 0 ? " within " + config.maxRange + " blocks."
                 : client.hasSingleplayerServer() ? "." : " in the part of the world the server has sent so far.";
-        stop(client, "Couldn't find " + target.name() + where);
+        fail(client, "Couldn't find " + target.name() + where);
     }
 
     private void think(Minecraft client, LocalPlayer player) {
@@ -242,7 +301,7 @@ final class Walker {
             if (!player.onGround() && !player.isInWater() && !player.onClimbable()) {
                 return;
             }
-            view = new WorldView(player, config, target.keep());
+            view = look(player, target.keep());
             search = new Search(view, startOf(player), goal, config.maxFall, MAX_NODES, air(player));
         }
         if (search.advance(SEARCH_NANOS) == Search.Status.RUNNING) {
@@ -262,13 +321,13 @@ final class Walker {
             if (target.skip()) {
                 plan(client);
             } else {
-                stop(client, "Couldn't find a way to " + target.name() + ".");
+                fail(client, "Couldn't find a way to " + target.name() + "." + areaNote(client, player));
             }
             return;
         }
         Pos end = found.end();
         if (failures > MAX_FAILURES) {
-            stop(client, "Gave up: I keep getting stuck on the way to " + target.name() + ".");
+            fail(client, "Gave up: I keep getting stuck on the way to " + target.name() + ".");
             return;
         }
         PathwalkerClient.LOGGER.info("Path to {}: {} steps, ends at {}, complete: {}, {} positions searched",
@@ -277,6 +336,15 @@ final class Walker {
         index = 0;
         idleTicks = 0;
         aimFailures = 0;
+    }
+
+    /** Points out a protected area at either end of the journey, since that may be why there is no way. */
+    private String areaNote(Minecraft client, LocalPlayer player) {
+        Pos from = feet(player), to = goal.place(from);
+        return waypoints.here(client).entrySet().stream()
+                .filter(e -> e.getValue().isHere(client)
+                        && (e.getValue().protects(from.x(), from.z()) || e.getValue().protects(to.x(), to.z())))
+                .findFirst().map(e -> " I can't dig in the protected area around " + e.getKey() + ".").orElse("");
     }
 
     private void retry(LocalPlayer player) {
@@ -307,7 +375,7 @@ final class Walker {
             release(client);
             retry(player);
             if (failures > MAX_FAILURES) {
-                stop(client, "Gave up: I keep getting stuck on the way to " + target.name() + ".");
+                fail(client, "Gave up: I keep getting stuck on the way to " + target.name() + ".");
             }
             return;
         }
@@ -353,6 +421,10 @@ final class Walker {
     }
 
     private void arrive(Minecraft client, LocalPlayer player) {
+        if (job != null) {
+            endTrip(client);
+            return;
+        }
         Vec3 look = target.lookAt(player);
         if (look != null) {
             float[] angles = angles(player.getEyePosition(), look);
@@ -360,8 +432,7 @@ final class Walker {
             player.setXRot(angles[1]);
         }
         String name = target.name();
-        finish(client);
-        say(client, "Arrived at " + name + ".", ChatFormatting.GREEN);
+        done(client, "Arrived at " + name + ".");
     }
 
     /** Moves the index forward to the furthest nearby step the player is standing on. */
@@ -514,9 +585,7 @@ final class Walker {
 
     private void mine(Minecraft client, LocalPlayer player, Pos p, Cell cell, Pos from) {
         BlockPos pos = new BlockPos(p.x(), p.y(), p.z());
-        BlockHitResult hit = aim(player, pos, true);
-        if (hit == null) {
-            press(client.options.keyAttack, false);
+        if (!dig(client, player, pos, false)) {
             aimFailures++;
             press(client.options.keyJump, player.isInWater());
             press(client.options.keyShift, false);
@@ -527,16 +596,10 @@ final class Walker {
             }
             return;
         }
-        halt(client);
-        press(client.options.keyJump, player.isInWater());
-        face(player, hit.getLocation());
-        boolean ready = player.raycastHitResult(1, player) instanceof BlockHitResult now
-                && now.getType() == HitResult.Type.BLOCK && now.getBlockPos().equals(hit.getBlockPos());
-        if (ready) {
+        if (client.options.keyAttack.isDown()) {
             settleTicks = 8;
-            Tools.equip(client, level.getBlockState(hit.getBlockPos()));
-            if (!hit.getBlockPos().equals(miningPos)) {
-                miningPos = hit.getBlockPos();
+            if (!pos.equals(miningPos)) {
+                miningPos = pos;
                 miningTicks = 0;
             }
             // Mining counts as progress, but not for ever: a server may refuse to let this block break.
@@ -544,7 +607,85 @@ final class Walker {
                 idleTicks = 0;
             }
         }
+    }
+
+    /** Works on a block for one tick. False when it is out of sight or reach. */
+    boolean dig(Minecraft client, LocalPlayer player, BlockPos pos) {
+        return dig(client, player, pos, true);
+    }
+
+    private boolean dig(Minecraft client, LocalPlayer player, BlockPos pos, boolean drops) {
+        BlockHitResult hit = aim(player, pos, true);
+        if (hit == null) {
+            press(client.options.keyAttack, false);
+            return false;
+        }
+        halt(client);
+        press(client.options.keyJump, player.isInWater());
+        face(player, hit.getLocation());
+        boolean ready = player.raycastHitResult(1, player) instanceof BlockHitResult now
+                && now.getType() == HitResult.Type.BLOCK && now.getBlockPos().equals(hit.getBlockPos());
+        if (ready) {
+            Tools.equip(client, level.getBlockState(hit.getBlockPos()), drops);
+        }
         press(client.options.keyAttack, ready);
+        return true;
+    }
+
+    boolean canAim(LocalPlayer player, BlockPos pos) {
+        return aim(player, pos, true) != null;
+    }
+
+    /** Whether the player can see and reach a block, with nothing in between. */
+    boolean canUse(LocalPlayer player, BlockPos pos) {
+        return aim(player, pos, false) != null;
+    }
+
+    /** Right-clicks a block. */
+    void use(Minecraft client, LocalPlayer player, BlockPos pos) {
+        BlockHitResult hit = aim(player, pos, false);
+        if (hit != null) {
+            face(player, hit.getLocation());
+            client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+        }
+    }
+
+    boolean canPlaceOn(LocalPlayer player, BlockPos support) {
+        return aimAtTop(player, support) != null;
+    }
+
+    /** Places the block in the player's hand on top of another. */
+    void placeOn(Minecraft client, LocalPlayer player, BlockPos support) {
+        BlockHitResult hit = aimAtTop(player, support);
+        if (hit != null) {
+            face(player, hit.getLocation());
+            client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+        }
+    }
+
+    /** A click on the top of a block, or on grass or similar standing there that would be replaced. */
+    private BlockHitResult aimAtTop(LocalPlayer player, BlockPos support) {
+        Vec3 eye = player.getEyePosition();
+        Vec3 top = Vec3.atBottomCenterOf(support.above());
+        Vec3 end = eye.add(top.subtract(eye).normalize().scale(player.blockInteractionRange()));
+        BlockHitResult hit = level.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+        boolean onTop = hit.getBlockPos().equals(support) && hit.getDirection() == Direction.UP;
+        return hit.getType() == HitResult.Type.BLOCK && (onTop || hit.getBlockPos().equals(support.above())) ? hit : null;
+    }
+
+    /** The world as it is now, with nothing kept from earlier. */
+    WorldView look(LocalPlayer player) {
+        return look(player, state -> false);
+    }
+
+    private WorldView look(LocalPlayer player, Predicate<BlockState> keep) {
+        return new WorldView(player, config, waypoints.protecting(Minecraft.getInstance()), keep);
+    }
+
+    /** Lets go of every key, staying afloat in water. */
+    void rest(Minecraft client) {
+        release(client);
+        press(client.options.keyJump, client.player.isInWater());
     }
 
     /**
@@ -579,7 +720,7 @@ final class Walker {
             }
             BlockState other = level.getBlockState(hit.getBlockPos());
             if (clearing && plant == null && other.getDestroySpeed(level, hit.getBlockPos()) == 0
-                    && other.getCollisionShape(level, hit.getBlockPos()).isEmpty() && !view.isProtected(other)) {
+                    && other.getCollisionShape(level, hit.getBlockPos()).isEmpty() && !view.isProtected(other, hit.getBlockPos())) {
                 plant = hit;
             }
         }
@@ -615,7 +756,7 @@ final class Walker {
     }
 
     /** The path position for where the player stands. Slabs and similar count as the block above them. */
-    private static Pos feet(LocalPlayer player) {
+    static Pos feet(LocalPlayer player) {
         boolean floating = player.isInWater() || player.onClimbable();
         double y = floating && !player.onGround() ? player.getY() : player.getY() + 0.65;
         return new Pos(Mth.floor(player.getX()), Mth.floor(y), Mth.floor(player.getZ()));

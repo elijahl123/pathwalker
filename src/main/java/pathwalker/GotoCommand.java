@@ -35,14 +35,17 @@ import pathwalker.core.Pos;
 final class GotoCommand {
     private final Config config;
     private final Walker walker;
+    private final Waypoints waypoints;
 
-    private GotoCommand(Config config, Walker walker) {
+    private GotoCommand(Config config, Walker walker, Waypoints waypoints) {
         this.config = config;
         this.walker = walker;
+        this.waypoints = waypoints;
     }
 
-    static void register(CommandDispatcher<FabricClientCommandSource> dispatcher, Config config, Walker walker) {
-        dispatcher.register(new GotoCommand(config, walker).build());
+    static void register(CommandDispatcher<FabricClientCommandSource> dispatcher, Config config, Walker walker,
+                         Waypoints waypoints) {
+        dispatcher.register(new GotoCommand(config, walker, waypoints).build());
     }
 
     private LiteralArgumentBuilder<FabricClientCommandSource> build() {
@@ -57,7 +60,8 @@ final class GotoCommand {
                         .executes(this::player)))
                 .then(literal("pos").then(argument("position", BlockPosArgument.blockPos()).executes(this::position)))
                 .then(literal("xz").then(argument("column", ColumnPosArgument.columnPos()).executes(this::column)))
-                .then(literal("stop").executes(this::stop))
+                .then(literal("waypoint").then(WaypointCommand.name(waypoints).executes(this::waypoint)))
+                .then(literal("stop").executes(c -> stop(c, walker)))
                 .then(literal("protect")
                         .then(literal("add").then(argument("block", StringArgument.greedyString())
                                 .suggests(GotoCommand::suggestBlocks).executes(this::protect)))
@@ -100,7 +104,8 @@ final class GotoCommand {
         if (name.isEmpty()) {
             return fail(context.getSource(), "There is no block or tag called " + text + ".");
         }
-        return go(context, new Target.Block(name.get(), config.maxRange));
+        return go(context, new Target.Block(name.get(), BlockMatcher.matcher(name.get()), p -> true,
+                config.maxRange));
     }
 
     private int mob(CommandContext<FabricClientCommandSource> context) {
@@ -119,13 +124,24 @@ final class GotoCommand {
     }
 
     private int position(CommandContext<FabricClientCommandSource> context) {
+        Pos p = readPosition(context);
+        return p == null ? 0 : go(context, new Target.Place(p.x() + " " + p.y() + " " + p.z(), new Goal.At(p)));
+    }
+
+    /** Reads the argument called "position". Tells the player and returns null when it is relative to a view. */
+    static Pos readPosition(CommandContext<FabricClientCommandSource> context) {
         if (!(context.getArgument("position", Coordinates.class) instanceof WorldCoordinates at)) {
-            return fail(context.getSource(), "Use plain or ~ coordinates.");
+            fail(context.getSource(), "Use plain or ~ coordinates.");
+            return null;
         }
         Player player = context.getSource().getPlayer();
-        Pos p = new Pos(Mth.floor(at.x().get(player.getX())), Mth.floor(at.y().get(player.getY())),
+        return new Pos(Mth.floor(at.x().get(player.getX())), Mth.floor(at.y().get(player.getY())),
                 Mth.floor(at.z().get(player.getZ())));
-        return go(context, new Target.Place(p.x() + " " + p.y() + " " + p.z(), new Goal.At(p)));
+    }
+
+    private int waypoint(CommandContext<FabricClientCommandSource> context) {
+        Waypoints.Waypoint waypoint = WaypointCommand.find(context, waypoints);
+        return waypoint == null ? 0 : go(context, waypoint.target(StringArgument.getString(context, "name")));
     }
 
     private int column(CommandContext<FabricClientCommandSource> context) {
@@ -137,7 +153,7 @@ final class GotoCommand {
         return go(context, new Target.Place("x " + x + ", z " + z, new Goal.Column(x, z)));
     }
 
-    private int stop(CommandContext<FabricClientCommandSource> context) {
+    static int stop(CommandContext<FabricClientCommandSource> context, Walker walker) {
         if (!walker.active()) {
             return tell(context.getSource(), "I'm not going anywhere.");
         }
@@ -208,8 +224,8 @@ final class GotoCommand {
         walker.replan(context.getSource().getClient());
     }
 
-    private static CompletableFuture<Suggestions> suggestBlocks(CommandContext<FabricClientCommandSource> context,
-                                                                SuggestionsBuilder builder) {
+    static CompletableFuture<Suggestions> suggestBlocks(CommandContext<FabricClientCommandSource> context,
+                                                        SuggestionsBuilder builder) {
         if (builder.getRemaining().startsWith("#")) {
             return SuggestionContext.suggestResource(
                     BuiltInRegistries.BLOCK.getTags().map(tag -> tag.key().location()), builder, "#");
@@ -217,12 +233,12 @@ final class GotoCommand {
         return SuggestionContext.suggestResource(BuiltInRegistries.BLOCK.keySet(), builder);
     }
 
-    private static int tell(FabricClientCommandSource source, String message) {
+    static int tell(FabricClientCommandSource source, String message) {
         source.sendFeedback(Component.literal(message));
         return 1;
     }
 
-    private static int fail(FabricClientCommandSource source, String message) {
+    static int fail(FabricClientCommandSource source, String message) {
         source.sendError(Component.literal(message));
         return 0;
     }

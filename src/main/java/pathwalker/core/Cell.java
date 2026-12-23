@@ -23,6 +23,12 @@ public record Cell(boolean passable, double top, boolean water, boolean danger, 
     public static final Cell DOOR = new Cell(false, 0, false, false, false, false, true, true, NEVER);
     public static final Cell UNLOADED = new Cell(false, 0, false, false, false, false, false, false, NEVER);
 
+    /** The same block, but one that must not be broken. */
+    public Cell unbreakable() {
+        return breakTicks == NEVER ? this
+                : new Cell(passable, top, water, danger, climbable, falling, door, loaded, NEVER);
+    }
+
     public static Cell solid(double breakTicks) {
         return new Cell(false, 1, false, false, false, false, false, true, breakTicks);
     }

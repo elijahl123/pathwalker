@@ -11,6 +11,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.AABB;
@@ -83,6 +84,7 @@ interface Target {
         private static final int CHECK_TICKS = 20;
         private final String name;
         private final Predicate<BlockState> matcher;
+        private final Predicate<Pos> usable;
         private final int range;
         private final Set<Pos> unreachable = new HashSet<>();
         /** Matches outside the loaded area. */
@@ -93,10 +95,14 @@ interface Target {
         private int skips;
         private int ticks;
 
-        /** @param range how far to look in blocks, or 0 for no limit */
-        Block(String name, int range) {
+        /**
+         * @param usable which positions count
+         * @param range  how far to look in blocks, or 0 for no limit
+         */
+        Block(String name, Predicate<BlockState> matcher, Predicate<Pos> usable, int range) {
+            this.usable = usable;
             this.name = name;
-            this.matcher = BlockMatcher.matcher(name);
+            this.matcher = matcher;
             this.range = range;
         }
 
@@ -115,7 +121,7 @@ interface Target {
             BlockPos from = player.blockPosition();
             found = nearest(findLoaded((ClientLevel) player.level(), from), from);
             if (found.isEmpty()) {
-                far.removeIf(p -> unreachable.contains(p) || isGone(player, p));
+                far.removeIf(p -> unreachable.contains(p) || !usable.test(p) || isGone(player, p));
                 found = nearest(far, from);
             }
             return found.isEmpty() ? null : new Goal.Touching(found);
@@ -136,7 +142,7 @@ interface Target {
             boolean more = !seedSearch.exhausted();
             BlockPos from = client.player.blockPosition();
             for (Pos p : seedSearch.takeFound()) {
-                if (range == 0 || distance(p, from) <= (double) range * range) {
+                if (usable.test(p) && (range == 0 || distance(p, from) <= (double) range * range)) {
                     far.add(p);
                     more = true;
                 }
@@ -154,6 +160,16 @@ interface Target {
             }
             unreachable.addAll(found);
             return true;
+        }
+
+        /** Leaves this block out from now on. */
+        void reject(Pos p) {
+            unreachable.add(p);
+        }
+
+        /** Something was found and used, so failing to reach others may start counting again. */
+        void progressed() {
+            skips = 0;
         }
 
         public boolean moved(LocalPlayer player) {
@@ -208,7 +224,8 @@ interface Target {
                         (from.getX() >> 4) + spiral.x(), (from.getZ() >> 4) + spiral.z());
                 if (chunk != null) {
                     BlockScan.scan(chunk, matcher, p -> {
-                        if (!unreachable.contains(p) && (range == 0 || distance(p, from) <= (double) range * range)) {
+                        if (!unreachable.contains(p) && usable.test(p)
+                                && (range == 0 || distance(p, from) <= (double) range * range)) {
                             matches.add(p);
                         }
                     });
@@ -220,6 +237,39 @@ interface Target {
         private static double distance(Pos p, BlockPos from) {
             double dx = p.x() - from.getX(), dy = p.y() - from.getY(), dz = p.z() - from.getZ();
             return dx * dx + dy * dy + dz * dz;
+        }
+    }
+
+    /** An item on the ground. */
+    final class Drop implements Target {
+        private final ItemEntity item;
+        private final boolean exact;
+        private Pos plannedAt;
+
+        /** @param exact stand right on it rather than next to it */
+        Drop(ItemEntity item, boolean exact) {
+            this.item = item;
+            this.exact = exact;
+        }
+
+        public String name() {
+            return "the dropped item";
+        }
+
+        public Goal locate(LocalPlayer player) {
+            if (!item.isAlive()) {
+                return null;
+            }
+            plannedAt = Creature.at(item);
+            return exact ? new Goal.At(plannedAt) : new Goal.PickUp(plannedAt);
+        }
+
+        public boolean moved(LocalPlayer player) {
+            return !item.isAlive() || !Creature.at(item).equals(plannedAt) && item.onGround();
+        }
+
+        public AABB marker(LocalPlayer player, Path path) {
+            return item.getBoundingBox();
         }
     }
 

@@ -72,6 +72,23 @@ public interface Goal {
         }
     }
 
+    /** Close enough to pick up an item that lies here. */
+    record PickUp(Pos item) implements Goal {
+        public Pos place(Pos from) {
+            return item;
+        }
+
+        public boolean reached(int x, int y, int z) {
+            int dy = item.y() - y;
+            return Math.abs(item.x() - x) + Math.abs(item.z() - z) <= 1 && dy >= 0 && dy <= 1;
+        }
+
+        public double estimate(int x, int y, int z) {
+            int dy = item.y() - y;
+            return Math.max(0, travel(item.x() - x, dy > 0 ? dy - 1 : dy, item.z() - z) - Costs.WALK);
+        }
+    }
+
     /**
      * Body touching any one of these blocks: beside it, on top of it, below it or inside it. The closest target
      * comes first.

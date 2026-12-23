@@ -11,13 +11,20 @@ public final class PathwalkerClient implements ClientModInitializer {
 
     static Config config;
     static Walker walker;
+    static Waypoints waypoints;
 
     @Override
     public void onInitializeClient() {
         config = Config.load();
-        walker = new Walker(config);
+        waypoints = Waypoints.load();
+        walker = new Walker(config, waypoints);
         ClientCommandRegistrationCallback.EVENT.register(
-                (dispatcher, context) -> GotoCommand.register(dispatcher, config, walker));
+                (dispatcher, context) -> {
+                    GotoCommand.register(dispatcher, config, walker, waypoints);
+                    MineCommand.register(dispatcher, config, walker, waypoints);
+                    CraftCommand.register(dispatcher, config, walker, waypoints);
+                    WaypointCommand.register(dispatcher, walker, waypoints);
+                });
         ClientTickEvents.START_CLIENT_TICK.register(walker::tick);
     }
 }

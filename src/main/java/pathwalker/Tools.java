@@ -36,16 +36,34 @@ final class Tools {
             int level = EnchantmentHelper.getItemEnchantmentLevel(efficiency, stack);
             speed += level > 0 ? level * level + 1 : 0;
         }
-        boolean correct = !state.requiresCorrectToolForDrops() || stack.isCorrectToolForDrops(state);
-        return speed / (correct ? 30 : 100);
+        return speed / (dropsFrom(stack, state) ? 30 : 100);
     }
 
-    private static int bestSlot(LocalPlayer player, BlockState state) {
+    private static boolean dropsFrom(ItemStack stack, BlockState state) {
+        return !state.requiresCorrectToolForDrops() || stack.isCorrectToolForDrops(state);
+    }
+
+    /** Whether the player carries something that makes this block drop its items. Always true in creative mode. */
+    static boolean canHarvest(LocalPlayer player, BlockState state) {
+        if (player.getAbilities().instabuild) {
+            return true;
+        }
+        for (int slot = 0; slot < STORAGE_SLOTS; slot++) {
+            ItemStack stack = player.getInventory().getItem(slot);
+            if (dropsFrom(stack, state) && speed(player, stack, state) > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** The slot with the fastest tool. With {@code drops}, one that gets the block's items is always preferred. */
+    private static int bestSlot(LocalPlayer player, BlockState state, boolean drops) {
         Inventory inventory = player.getInventory();
         int best = inventory.getSelectedSlot();
-        double bestSpeed = speed(player, inventory.getItem(best), state);
+        double bestSpeed = score(player, inventory.getItem(best), state, drops);
         for (int slot = 0; slot < STORAGE_SLOTS; slot++) {
-            double speed = speed(player, inventory.getItem(slot), state);
+            double speed = score(player, inventory.getItem(slot), state, drops);
             if (speed > bestSpeed + 1e-6) {
                 best = slot;
                 bestSpeed = speed;
@@ -54,19 +72,28 @@ final class Tools {
         return best;
     }
 
+    private static double score(LocalPlayer player, ItemStack stack, BlockState state, boolean drops) {
+        double speed = speed(player, stack, state);
+        return drops && dropsFrom(stack, state) ? speed * 1000 : speed;
+    }
+
     static double breakTicks(LocalPlayer player, BlockState state, double hardness) {
         if (player.getAbilities().instabuild || hardness == 0) {
             return 1;
         }
-        double speed = speed(player, player.getInventory().getItem(bestSlot(player, state)), state);
+        double speed = speed(player, player.getInventory().getItem(bestSlot(player, state, false)), state);
         return speed <= 0 ? Double.POSITIVE_INFINITY : Math.ceil(hardness / speed);
     }
 
     /** Puts the best tool in the player's hand, moving it into the hotbar when it is stored elsewhere. */
-    static void equip(Minecraft client, BlockState state) {
+    static void equip(Minecraft client, BlockState state, boolean drops) {
+        hold(client, bestSlot(client.player, state, drops));
+    }
+
+    /** Puts what is in an inventory slot in the player's hand. */
+    static void hold(Minecraft client, int slot) {
         LocalPlayer player = client.player;
         Inventory inventory = player.getInventory();
-        int slot = bestSlot(player, state);
         if (slot == inventory.getSelectedSlot()) {
             return;
         }

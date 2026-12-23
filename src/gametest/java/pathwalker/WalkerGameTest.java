@@ -1,16 +1,24 @@
 package pathwalker;
 
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.suggestion.Suggestion;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import javax.imageio.ImageIO;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
@@ -32,14 +40,15 @@ public class WalkerGameTest implements FabricClientGameTest {
     @Override
     public void runTest(ClientGameTestContext context) {
         this.context = context;
-        try (TestSingleplayerContext singleplayer = context.worldBuilder().create()) {
+        try (TestSingleplayerContext singleplayer = context.worldBuilder()
+                .adjustSettings(s -> s.setAllowCommands(true)).create()) {
             world = singleplayer;
             singleplayer.getConnection().waitForChunksRender();
             server("gamerule minecraft:advance_time false");
             server("difficulty peaceful");
             scenarios();
         }
-        if ("far terrain".contains(ONLY)) {
+        if (selected("far terrain") || selected("craft terrain") || selected("mine terrain")) {
             runTerrain();
         }
         PathwalkerClient.LOGGER.info("SCENARIOS {} passed, {} failed {}", passed, failures.size(), failures);
@@ -54,11 +63,17 @@ public class WalkerGameTest implements FabricClientGameTest {
             world = singleplayer;
             singleplayer.getConnection().waitForChunksRender();
             server("difficulty peaceful");
-            if ("terrain".contains(ONLY)) {
+            if (selected("terrain")) {
                 terrain();
             }
-            if ("far terrain".contains(ONLY)) {
+            if (selected("far terrain")) {
                 farTerrain();
+            }
+            if (selected("craft terrain")) {
+                craftTerrain();
+            }
+            if (selected("mine terrain")) {
+                mineTerrain();
             }
         }
     }
@@ -235,6 +250,246 @@ public class WalkerGameTest implements FabricClientGameTest {
             at("far coordinates", 400, -60, -200);
         });
 
+        scenario("mine a vein and return", () -> {
+            server("tp @p -8.5 101 0.5");
+            context.waitTicks(10);
+            command("wp add home");
+            fill(6, 1, 0, 7, 2, 1, "diamond_ore");
+            fill(9, 1, -6, 9, 1, -6, "deepslate_diamond_ore");
+            fill(12, 1, 6, 12, 1, 6, "diamond_ore");
+            server("give @p minecraft:golden_pickaxe");
+            server("item replace entity @p inventory.13 with minecraft:iron_pickaxe");
+            go("mine 9", "mine diamond_ore 9 return home", 1200);
+            check("nine diamonds picked up", carried("diamond") == 9);
+            at("back home", -9, Y + 1, 0);
+        });
+
+        scenario("mine stops at the amount", () -> {
+            fill(3, 1, -3, 6, 1, 3, "stone");
+            server("give @p minecraft:iron_pickaxe");
+            go("mine 5 of 28", "mine stone 5", 600);
+            check("five picked up", carried("cobblestone") == 5);
+            check("the rest stand", blocks("stone", 3, 1, -3, 6, 1, 3) == 23);
+        });
+
+        scenario("mine what there is", () -> {
+            command("goto set range 40");
+            fill(4, 1, 0, 4, 1, 0, "emerald_ore");
+            server("give @p minecraft:iron_pickaxe");
+            command("wp add home -6 101 -6");
+            go("mine more than there is", "mine emerald_ore 3 return home", 600);
+            check("one emerald", carried("emerald") == 1);
+            at("back home early", -6, Y + 1, -6);
+            command("goto set range unlimited");
+        });
+
+        scenario("mine needs a tool", () -> {
+            fill(4, 1, 0, 4, 1, 0, "diamond_ore");
+            server("give @p minecraft:stone_pickaxe");
+            go("mine without iron", "mine diamond_ore 1", 100);
+            block("ore stands without iron", 4, 1, 0, "diamond_ore");
+            server("give @p minecraft:iron_pickaxe");
+            command("goto protect add diamond_ore");
+            go("mine protected", "mine diamond_ore 1", 100);
+            block("protected ore stands", 4, 1, 0, "diamond_ore");
+            command("goto protect clear");
+        });
+
+        scenario("mine leaves ore by lava", () -> {
+            command("goto set range 40");
+            fill(5, 0, 0, 5, 0, 0, "lava");
+            fill(5, 1, 0, 5, 1, 0, "diamond_ore");
+            fill(-5, 0, 0, -5, 0, 0, "diamond_ore");
+            server("give @p minecraft:iron_pickaxe");
+            go("mine by lava", "mine diamond_ore 2", 600);
+            block("ore above lava stands", 5, 1, 0, "diamond_ore");
+            check("the safe one is picked up", carried("diamond") == 1);
+            command("goto set range unlimited");
+        });
+
+        scenario("mine sand", () -> {
+            fill(4, 1, 0, 4, 8, 0, "sand");
+            server("give @p minecraft:iron_shovel");
+            go("mine sand", "mine sand 8", 900);
+            check("eight sand, got " + carried("sand"), carried("sand") == 8);
+        });
+
+        scenario("mine with a full inventory", () -> {
+            fill(4, 1, -2, 4, 1, 2, "diamond_ore");
+            server("give @p minecraft:iron_pickaxe");
+            server("give @p minecraft:dirt 2240");
+            go("mine when full", "mine diamond_ore 5", 400);
+            check("stopped when full", blocks("diamond_ore", 4, 1, -2, 4, 1, 2) > 0 && carried("diamond") == 0);
+        });
+
+        scenario("craft at a table", () -> {
+            fill(8, 1, 3, 8, 1, 3, "crafting_table");
+            server("give @p minecraft:stick 21");
+            go("craft at a table", "craft ladder 7", 600);
+            check("nine ladders from three batches, got " + carried("ladder"), carried("ladder") == 9);
+            check("all sticks used", carried("stick") == 0);
+            check("screen is closed", context.computeOnClient(c -> c.gui.screen() == null));
+            check("no second table", blocks("crafting_table", -14, 1, -14, 14, 5, 14) == 1);
+        });
+
+        scenario("craft without a table", () -> {
+            server("give @p minecraft:oak_log 2");
+            server("give @p minecraft:cobblestone 3");
+            go("craft and make a table", "craft stone_pickaxe", 600);
+            check("a stone pickaxe", carried("stone_pickaxe") == 1);
+            check("placed one table", blocks("crafting_table", -14, 1, -14, 14, 5, 14) == 1);
+            check("nothing lost, " + carried("oak_planks") + " planks and " + carried("stick") + " sticks left",
+                    carried("oak_planks") == 2 && carried("stick") == 2);
+        });
+
+        scenario("craft in the inventory", () -> {
+            server("give @p minecraft:birch_planks 4");
+            go("craft in the inventory", "craft stick 8", 200);
+            check("eight sticks", carried("stick") == 8 && carried("birch_planks") == 0);
+            check("no table needed", blocks("crafting_table", -14, 1, -14, 14, 5, 14) == 0);
+        });
+
+        scenario("craft lists what is missing", () -> {
+            server("give @p minecraft:stick");
+            server("give @p minecraft:diamond[custom_name=\"Keepsake\"] 3");
+            context.waitTicks(5);
+            String problem = craftProblem("diamond_pickaxe");
+            check(problem, problem.endsWith("you are missing: 3 Diamond, 1 Stick."));
+            String table = craftProblem("crafting_table");
+            check(table, table.endsWith("you are missing: 4 any planks."));
+            String none = craftProblem("bedrock");
+            check(none, none.startsWith("There is no crafting recipe"));
+            go("craft with things missing", "craft diamond_pickaxe", 100);
+            check("nothing was used", carried("diamond") == 3 && carried("stick") == 1);
+        });
+
+        scenario("craft gets wood from a tree", () -> {
+            fill(3, 1, 3, 3, 3, 6, "oak_log");
+            fill(9, 0, -9, 9, 0, -9, "dirt");
+            server("place feature minecraft:oak 9 " + (Y + 1) + " -9");
+            server("give @p minecraft:cobblestone 8");
+            go("craft gets wood", "craft furnace", 1500);
+            check("a furnace", carried("furnace") == 1);
+            check("placed a table", blocks("crafting_table", -14, 1, -14, 14, 5, 14) == 1);
+            check("the log wall stands", blocks("oak_log", 3, 1, 3, 3, 3, 6) == 12);
+        });
+
+        scenario("craft can be stopped", () -> {
+            fill(2, 1, 0, 2, 1, 0, "crafting_table");
+            server("give @p minecraft:stick 64");
+            context.waitTicks(5);
+            command("craft ladder 27");
+            context.waitFor(c -> c.gui.screen() != null, 200);
+            context.waitTicks(20);
+            context.takeScreenshot("crafting");
+            context.runOnClient(c -> c.player.closeContainer());
+            context.waitTicks(10);
+            check("closing the table stops it", context.computeOnClient(c -> !PathwalkerClient.walker.active()));
+            int ladders = carried("ladder"), sticks = carried("stick");
+            check("nothing lost, " + ladders + " ladders and " + sticks + " sticks",
+                    ladders > 0 && ladders < 27 && ladders / 3 * 7 + sticks == 64);
+        });
+
+        scenario("craft with a full inventory", () -> {
+            fill(2, 1, 0, 2, 1, 0, "crafting_table");
+            server("give @p minecraft:stick 8");
+            server("give @p minecraft:dirt 2240");
+            go("craft with a full inventory", "craft ladder", 300);
+            context.waitTicks(10);
+            check("sticks are back, " + carried("stick") + " and " + carried("ladder") + " ladders",
+                    carried("ladder") == 0 && carried("stick") == 8);
+        });
+
+        scenario("craft recipes for servers", () -> {
+            int[] sizes = context.computeOnClient(c -> new int[] {Recipes.builtIn(c.level).size(),
+                    c.getSingleplayerServer().getRecipeManager().getRecipes().size()});
+            check("read " + sizes[0] + " of " + sizes[1] + " recipes from the game", sizes[0] > 1000 && sizes[0] == sizes[1]);
+        });
+
+        // A name that Minecraft uses too would run, but only show the game's own arguments.
+        scenario("suggested commands", () -> {
+            // With cheats on, the game offers all of its own commands as well.
+            check("cheats are on", !suggestions("gamemode ").isEmpty());
+            CommandDispatcher<CommandSourceStack> game = new CommandDispatcher<>();
+            Commands.registerVanillaCommands(game, Commands.CommandSelection.ALL, Commands.createValidationContext());
+            List<String> builtIn = game.getRoot().getChildren().stream().map(node -> node.getName()).toList();
+            check("none of the " + builtIn.size() + " built-in commands has the same name",
+                    builtIn.contains("waypoint") && List.of("goto", "mine", "wp", "craft").stream().noneMatch(builtIn::contains));
+            for (String[] c : new String[][] {{"goto", "block", "waypoint"}, {"goto protect", "add"},
+                    {"mine", "stop", "minecraft:stone"}, {"craft", "stop", "minecraft:ladder"}, {"wp", "add", "remove", "list", "protect"}}) {
+                List<String> offered = suggestions(c[0] + " ");
+                check(c[0] + " offers its arguments " + offered.stream().limit(9).toList(),
+                        offered.containsAll(List.of(c).subList(1, c.length)));
+            }
+            command("wp add camp 8 101 -8");
+            check("protect offers waypoints", suggestions("wp protect ").contains("camp")
+                    && suggestions("wp protect camp ").contains("off"));
+            check("mine offers waypoints", suggestions("mine stone 3 return ").contains("camp"));
+            command("wp remove camp");
+        });
+
+        scenario("protected area", () -> {
+            server("give @p minecraft:diamond_pickaxe");
+            command("wp add house 5 101 0");
+            command("wp protect house 2 4");
+            wall("stone");
+            go("dig around the area", "goto pos 9 101 0", 600);
+            at("dug around the area", 9, Y + 1, 0);
+            check("the wall in the area stands", blocks("stone", 5, 1, -4, 5, 14, 4) == 9 * 14);
+            check("the wall was dug outside it", blocks("stone", 5, 1, -14, 5, 14, 14) < 29 * 14);
+            check("saved", context.computeOnClient(c -> Waypoints.load().here(c).get("house").protects(3, -4)
+                    && !Waypoints.load().here(c).get("house").protects(2, 0)));
+
+            command("wp protect house 40");
+            wall("stone");
+            go("walled in by the area", "goto pos 0 101 0", 300);
+            check("a whole wall stands", blocks("stone", 5, 1, -14, 5, 14, 14) == 29 * 14
+                    && context.computeOnClient(c -> c.player.getX() > 5));
+            command("wp protect house off");
+            go("dig with the area off", "goto pos 0 101 0", 300);
+            at("dug with the area off", 0, Y + 1, 0);
+            command("wp remove house");
+        });
+
+        scenario("mine around a protected area", () -> {
+            command("goto set range 40");
+            server("give @p minecraft:diamond_pickaxe");
+            fill(3, 1, 0, 6, 1, 0, "diamond_ore");
+            fill(-6, 1, 5, -6, 1, 5, "diamond_ore");
+            command("wp add house 4 101 0");
+            command("wp protect house 1 3");
+            context.waitTicks(5);
+            go("mine 5 with 2 outside", "mine diamond_ore 5 return house", 900);
+            check("only the two outside are mined", carried("diamond") == 2);
+            check("ore in the area stands", blocks("diamond_ore", 3, 1, 0, 5, 1, 0) == 3);
+            command("wp remove house");
+            command("goto set range unlimited");
+        });
+
+        scenario("waypoints", () -> {
+            command("wp add camp 8 101 -8");
+            go("to a waypoint", "goto waypoint camp", 300);
+            at("at the waypoint", 8, Y + 1, -8);
+            command("wp add camp");
+            check("saved with the world", context.computeOnClient(c ->
+                    Waypoints.load().here(c).get("camp").toString().equals("8 101 -8")));
+            command("wp remove camp");
+            check("removed", context.computeOnClient(c -> !Waypoints.load().here(c).containsKey("camp")));
+        });
+
+        scenario("stop mining", () -> {
+            fill(8, 1, -8, 12, 3, 8, "obsidian");
+            server("give @p minecraft:diamond_pickaxe");
+            context.waitTicks(5);
+            command("mine obsidian 5");
+            context.waitTicks(80);
+            check("is mining", context.computeOnClient(c -> PathwalkerClient.walker.active()));
+            command("mine stop");
+            context.waitTicks(3);
+            check("mining stops", context.computeOnClient(c -> !PathwalkerClient.walker.active()
+                    && !c.options.keyAttack.isDown()));
+        });
+
         scenario("stop", () -> {
             command("goto pos 12 101 0");
             context.waitTicks(12);
@@ -249,9 +504,14 @@ public class WalkerGameTest implements FabricClientGameTest {
         });
     }
 
-    /** Runs one scenario on a clean arena. Use -Pscenario=name to run only those whose name contains it. */
+    /** Use -Pscenario=name to run only the scenarios whose name contains it, or !name for all others. */
+    private static boolean selected(String name) {
+        return ONLY.startsWith("!") ? !name.contains(ONLY.substring(1)) : name.contains(ONLY);
+    }
+
+    /** Runs one scenario on a clean arena. */
     private void scenario(String name, Runnable body) {
-        if (name.contains(ONLY)) {
+        if (selected(name)) {
             arena();
             body.run();
         }
@@ -290,6 +550,44 @@ public class WalkerGameTest implements FabricClientGameTest {
                 s.overworld().getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x, z)) + " " + z, 2000);
         check("back at the start", context.computeOnClient(c -> c.player.getBlockX() == x && c.player.getBlockZ() == z));
         context.takeScreenshot("terrain-end");
+    }
+
+    /** With no table anywhere near, in ordinary generated terrain. */
+    private void craftTerrain() {
+        server("gamemode survival @p");
+        server("clear @p");
+        server("give @p minecraft:cobblestone 8");
+        context.waitTicks(100);
+        go("terrain craft", "craft furnace", 4000);
+        check("a furnace from the wild", carried("furnace") == 1);
+        context.takeScreenshot("terrain-craft-end");
+    }
+
+    /** Mining in ordinary generated terrain, some of it out of sight, and the way back up. */
+    private void mineTerrain() {
+        server("gamemode survival @p");
+        server("give @p minecraft:iron_pickaxe 1");
+        server("give @p minecraft:iron_axe");
+        // Not on a treetop, which can't be climbed again without placing blocks.
+        String ground = world.getServer().computeOnServer(s -> {
+            BlockPos start = s.getPlayerList().getPlayers().get(0).blockPosition();
+            return BlockPos.betweenClosedStream(start.offset(-40, 0, -40), start.offset(40, 0, 40))
+                    .map(p -> s.overworld().getHeightmapPos(Heightmap.Types.MOTION_BLOCKING, p))
+                    .filter(p -> s.overworld().getBlockState(p.below()).is(Blocks.GRASS_BLOCK))
+                    .min(Comparator.comparingDouble(p -> p.distSqr(start)))
+                    .map(p -> p.getX() + " " + p.getY() + " " + p.getZ()).orElseThrow();
+        });
+        server("tp @p " + ground);
+        context.waitTicks(100);
+        command("wp add base");
+        BlockPos base = context.computeOnClient(c -> c.player.blockPosition());
+        go("terrain mine logs", "mine #minecraft:logs 6 return base", 3000);
+        check("six logs", carried("oak_log") + carried("birch_log") + carried("spruce_log") >= 6);
+        check("back from the trees", context.computeOnClient(c -> c.player.blockPosition().equals(base)));
+        go("terrain mine iron", "mine iron_ore 4 return base", 6000);
+        check("four iron", carried("raw_iron") >= 4);
+        check("back from the mine", context.computeOnClient(c -> c.player.blockPosition().equals(base)));
+        context.takeScreenshot("terrain-mine-end");
     }
 
     /** Targets far beyond the loaded area of an ordinary generated world. */
@@ -396,6 +694,38 @@ public class WalkerGameTest implements FabricClientGameTest {
             check(name + " finished in time at " + context.computeOnClient(c -> c.player.position()), false);
             command("goto stop");
         }
+    }
+
+    /** What the chat box offers after this text. */
+    private List<String> suggestions(String text) {
+        return context.computeOnClient(c -> {
+            var parsed = c.player.connection.commandSuggestions()
+                    .parse(text, c.player.connection.getSuggestionsProvider());
+            return parsed.computeSuggestions(text.length()).join().getList().stream()
+                    .map(Suggestion::getText).toList();
+        });
+    }
+
+    private String craftProblem(String item) {
+        return context.computeOnClient(c -> new CraftingJob(PathwalkerClient.walker, PathwalkerClient.config,
+                PathwalkerClient.waypoints, Recipes.of(c).planner(),
+                BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace(item)), 1).problem(c.player));
+    }
+
+    private int carried(String item) {
+        return context.computeOnClient(c -> {
+            int count = 0;
+            for (int slot = 0; slot < 36; slot++) {
+                var stack = c.player.getInventory().getItem(slot);
+                count += stack.getItem().toString().equals("minecraft:" + item) ? stack.getCount() : 0;
+            }
+            return count;
+        });
+    }
+
+    private long blocks(String name, int x1, int y1, int z1, int x2, int y2, int z2) {
+        return context.computeOnClient(c -> BlockPos.betweenClosedStream(x1, Y + y1, z1, x2, Y + y2, z2)
+                .filter(p -> BlockMatcher.matcher("minecraft:" + name).test(c.level.getBlockState(p))).count());
     }
 
     private void at(String name, int x, int y, int z) {

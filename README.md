@@ -9,7 +9,7 @@ you carry.
 1. Use Fabric Loader 0.20.1 or newer for Minecraft 26.4.1.
 2. Put Fabric API for 26.4.1 (built against 0.170.1+26.4.1) in your `mods` folder:
    https://modrinth.com/mod/fabric-api/versions
-3. Put `pathwalker-mc26.4.1-1.2.0.jar` in the same folder and start the Fabric profile.
+3. Put `pathwalker-mc26.4.1-1.5.0.jar` in the same folder and start the Fabric profile.
 
 The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Application Support/minecraft` on macOS.
 
@@ -22,7 +22,19 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/goto player Name` | Go to a player |
 | `/goto pos 100 64 -20` | Go to exact coordinates. `~` works |
 | `/goto xz 100 -20` | Go to a column at any height |
-| `/goto stop` | Take back control |
+| `/goto waypoint home` | Go to a waypoint |
+| `/goto stop` | Take back control, also from mining |
+| `/mine diamond_ore 10` | Find and break 10 of a block and pick up the drops. Tags work too |
+| `/mine diamond_ore 10 return home` | The same, then walk to the waypoint `home` |
+| `/mine stop` | Take back control |
+| `/craft stone_pickaxe` | Craft an item from your inventory, or list what is missing |
+| `/craft ladder 9` | Craft at least 9 |
+| `/craft stop` | Take back control |
+| `/wp add home` | Save where you stand. Add coordinates to save another place |
+| `/wp protect home 20` | Break nothing within 20 blocks east, west, north and south of it, at any height |
+| `/wp protect home 20 35` | The same with 20 blocks along X and 35 along Z |
+| `/wp protect home off` | Remove the protected area |
+| `/wp remove home`, `/wp list` | Remove one, or show those of this world |
 | `/goto protect add oak_planks` | Never break this block. Tags work too |
 | `/goto protect remove oak_planks` | Allow it again |
 | `/goto protect list`, `/goto protect clear` | Show or empty the list |
@@ -41,6 +53,40 @@ Settings are kept in `config/pathwalker.json`.
 
 Opening chat or any other screen pauses the journey, and closing it carries on. The mod also stops by itself when you
 are hurt and have 3 hearts or fewer.
+
+## Mining
+
+The amount is the number of blocks broken, not items. Naming an ore also mines its deepslate kind. The tool that gets the
+drops is chosen from your inventory. Mining ends early when nothing is left to find, no suitable tool is left or your
+inventory is full, and then it still returns to the waypoint. It does not return when you stop it or your health gets low.
+
+It leaves blocks that touch lava, that would drop you further than `maxfall`, or that would bring sand down on your head.
+Blocks on the never-break list are never mined.
+
+Waypoints are kept for each world or server in `config/pathwalker-waypoints.json`. You can only travel to one in the
+dimension you are in. Save them on solid ground: a treetop can't be reached again without placing blocks.
+
+## Crafting
+
+Parts you don't carry, such as planks and sticks, are made from what you do carry. If something is still missing, nothing
+happens except that you get a list of it. The amount is rounded up to what the recipe gives.
+
+Recipes that fit the inventory's own 2 by 2 grid are made on the spot. For the others it walks to the nearest crafting
+table within 64 blocks. If there is none it can reach, it places one that you carry or makes one, and if there is no
+wood to spare it first gets a log from a tree. The new table stays where it was placed. Logs only count as a tree when
+leaves that grew naturally are at the top, so log houses are left alone.
+
+Named, enchanted, damaged or filled items are never used up. Closing the crafting table stops it. In single player it
+knows every recipe of the world. On a server it knows the ones that come with the game.
+
+## Protected areas
+
+`/wp protect` sets a rectangle around a waypoint, from bedrock to sky, in which neither `/mine` nor `/goto` breaks
+anything. You can still walk through it. Blocks to mine are only looked for outside it. The area is deleted with the
+waypoint and moves with it when you add the same name somewhere else. If a waypoint can only be reached by digging inside
+its own area, travelling to it fails, so keep a door or an open path.
+
+It only holds back this mod. You and other players can still break blocks there.
 
 ## Finding far blocks
 
@@ -67,4 +113,5 @@ exist in this dimension is searched for until you stop it.
 Needs Java 25.
 
 - `./gradlew build` builds the jar into `build/libs` and runs the path search tests.
-- `./gradlew runClientGameTest` plays the scenarios in a real client. Add `-Pscenario=ladder` to run only some.
+- `./gradlew runClientGameTest` plays the scenarios in a real client. Add `-Pscenario=ladder` to run only some, or
+  `-Pscenario=!terrain` for all but some.
