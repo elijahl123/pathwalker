@@ -15,6 +15,12 @@ public final class Config {
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("pathwalker.json");
 
+    /** Common blocks that nobody misses. */
+    static final List<String> PLACEABLE = List.of("minecraft:dirt", "minecraft:coarse_dirt", "minecraft:cobblestone",
+            "minecraft:stone", "minecraft:cobbled_deepslate", "minecraft:deepslate", "minecraft:granite", "minecraft:diorite",
+            "minecraft:andesite", "minecraft:tuff", "minecraft:netherrack", "minecraft:basalt", "minecraft:blackstone",
+            "minecraft:end_stone");
+
     /** Block ids and #tags that are never broken. */
     public List<String> protectedBlocks = new ArrayList<>();
     /** Also never break chests, furnaces, signs and other blocks that hold data, or beds. */
@@ -25,6 +31,25 @@ public final class Config {
     public boolean parkour = true;
     /** Land long falls with a water bucket when the player carries one. */
     public boolean bucket = true;
+    /** Eat safe food from the inventory when hungry or badly hurt. */
+    public boolean eating = true;
+    /** For /mine, count the items in the inventory instead of the blocks that are broken. */
+    public boolean countItems = true;
+    /** Place blocks to bridge gaps and to get up. */
+    public boolean placing = true;
+    /** Block ids and #tags that may be placed for that. */
+    public List<String> placeableBlocks = new ArrayList<>(PLACEABLE);
+    /** From deep below, get out into the open before heading for a place at the surface. */
+    public boolean surfaceFirst = true;
+    /** How many times its real time breaking a block counts when choosing a route. */
+    public double breakCost = 1;
+    /** Count more for breaking blocks when the tool for it is worn. */
+    public boolean wearCost = true;
+    /** Light up dark places while mining. */
+    public boolean torches = true;
+    /** Hit hostile mobs that come within this many blocks, also while the player is in control. */
+    public boolean guard = false;
+    public double guardRadius = 3;
     /** Draw the route in the world while travelling. */
     public boolean showPath = true;
     public int maxFall = 3;
@@ -38,6 +63,9 @@ public final class Config {
                 if (config != null) {
                     if (config.protectedBlocks == null) {
                         config.protectedBlocks = new ArrayList<>();
+                    }
+                    if (config.placeableBlocks == null) {
+                        config.placeableBlocks = new ArrayList<>(PLACEABLE);
                     }
                     return config;
                 }

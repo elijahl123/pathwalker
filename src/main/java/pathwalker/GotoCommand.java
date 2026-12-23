@@ -8,12 +8,14 @@ import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.suggestion.Suggestions;
 import com.mojang.brigadier.suggestion.SuggestionsBuilder;
+import java.util.ArrayList;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.minecraft.commands.arguments.BooleanArgument;
+import net.minecraft.commands.arguments.DoubleArgument;
 import net.minecraft.commands.arguments.IdentifierArgument;
 import net.minecraft.commands.arguments.IntegerArgument;
 import net.minecraft.commands.arguments.StringArgument;
@@ -70,12 +72,33 @@ final class GotoCommand {
                                 .executes(this::unprotect)))
                         .then(literal("list").executes(this::listProtected))
                         .then(literal("clear").executes(this::clearProtected)))
+                .then(literal("place")
+                        .then(literal("add").then(argument("block", StringArgument.greedyString())
+                                .suggests(GotoCommand::suggestBlocks).executes(this::allowPlacing)))
+                        .then(literal("remove").then(argument("block", StringArgument.greedyString())
+                                .suggests((c, b) -> SuggestionContext.suggest(config.placeableBlocks, b))
+                                .executes(this::forbidPlacing)))
+                        .then(literal("list").executes(this::listPlaceable))
+                        .then(literal("reset").executes(this::resetPlaceable)))
                 .then(literal("set")
                         .then(toggle("breaking", c -> c.breaking, (c, v) -> c.breaking = v))
+                        .then(literal("breakcost")
+                                .executes(c -> tell(c.getSource(), "breakcost is " + config.breakCost + "."))
+                                .then(argument("value", DoubleArgument.doubleArg(0.1, 1000)).executes(c -> {
+                                    config.breakCost = DoubleArgument.getDouble(c, "value");
+                                    changed(c);
+                                    return tell(c.getSource(), "breakcost is now " + config.breakCost + ".");
+                                })))
+                        .then(toggle("wearcost", c -> c.wearCost, (c, v) -> c.wearCost = v))
+                        .then(toggle("placing", c -> c.placing, (c, v) -> c.placing = v))
+                        .then(toggle("surfacefirst", c -> c.surfaceFirst, (c, v) -> c.surfaceFirst = v))
+                        .then(toggle("torches", c -> c.torches, (c, v) -> c.torches = v))
                         .then(toggle("containers", c -> c.protectContainers, (c, v) -> c.protectContainers = v))
                         .then(toggle("sprint", c -> c.sprint, (c, v) -> c.sprint = v))
                         .then(toggle("parkour", c -> c.parkour, (c, v) -> c.parkour = v))
                         .then(toggle("bucket", c -> c.bucket, (c, v) -> c.bucket = v))
+                        .then(toggle("eating", c -> c.eating, (c, v) -> c.eating = v))
+                        .then(toggle("countitems", c -> c.countItems, (c, v) -> c.countItems = v))
                         .then(toggle("path", c -> c.showPath, (c, v) -> c.showPath = v))
                         .then(number("maxfall", 1, 20, c -> c.maxFall, (c, v) -> c.maxFall = v))
                         .then(number("range", 16, Integer.MAX_VALUE, c -> c.maxRange, (c, v) -> c.maxRange = v)
@@ -196,6 +219,44 @@ final class GotoCommand {
         config.protectedBlocks.clear();
         changed(context);
         return tell(context.getSource(), "The never-break list is empty.");
+    }
+
+    private int allowPlacing(CommandContext<FabricClientCommandSource> context) {
+        String text = StringArgument.getString(context, "block").trim();
+        Optional<String> name = BlockMatcher.normalize(text);
+        if (name.isEmpty()) {
+            return fail(context.getSource(), "There is no block or tag called " + text + ".");
+        }
+        var rule = BlockMatcher.matcher(name.get());
+        if (BuiltInRegistries.BLOCK.stream().noneMatch(b -> rule.test(b.defaultBlockState()) && Scaffold.isSolid(b))) {
+            return fail(context.getSource(), "I can't use " + name.get() + ", because it isn't a full, solid block that stays where it is put.");
+        }
+        if (!config.placeableBlocks.contains(name.get())) {
+            config.placeableBlocks.add(name.get());
+            changed(context);
+        }
+        return tell(context.getSource(), "I may place " + name.get() + " on the way.");
+    }
+
+    private int forbidPlacing(CommandContext<FabricClientCommandSource> context) {
+        String text = StringArgument.getString(context, "block").trim();
+        String name = BlockMatcher.normalize(text).orElse(text);
+        if (!config.placeableBlocks.remove(name)) {
+            return fail(context.getSource(), name + " is not on the list.");
+        }
+        changed(context);
+        return tell(context.getSource(), "I won't place " + name + " any more.");
+    }
+
+    private int listPlaceable(CommandContext<FabricClientCommandSource> context) {
+        return tell(context.getSource(), "Blocks to place on the way: "
+                + (config.placeableBlocks.isEmpty() ? "none" : String.join(", ", config.placeableBlocks)) + ".");
+    }
+
+    private int resetPlaceable(CommandContext<FabricClientCommandSource> context) {
+        config.placeableBlocks = new ArrayList<>(Config.PLACEABLE);
+        changed(context);
+        return listPlaceable(context);
     }
 
     private LiteralArgumentBuilder<FabricClientCommandSource> toggle(String name, Function<Config, Boolean> get,

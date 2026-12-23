@@ -3,6 +3,7 @@ package pathwalker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.world.item.Item;
 
 /** Something that takes several journeys, with other work in between. */
 interface Job {
@@ -24,6 +25,11 @@ interface Job {
      * @param hurt whether the player has been hurt since the last time
      */
     default boolean interrupts(LocalPlayer player, boolean hurt) {
+        return false;
+    }
+
+    /** Whether this must not be used up by placing it on the way. */
+    default boolean keeps(Item item) {
         return false;
     }
 

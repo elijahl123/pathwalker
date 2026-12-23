@@ -294,6 +294,10 @@ class HuntJob implements Job {
             this.goal = goal;
         }
 
+        public boolean mayPlace() {
+            return false;
+        }
+
         public String name() {
             return "the next place to look for " + name;
         }

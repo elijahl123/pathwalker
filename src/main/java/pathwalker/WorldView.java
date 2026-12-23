@@ -21,6 +21,7 @@ import net.minecraft.world.level.block.LiquidBlockContainer;
 import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import pathwalker.core.Cell;
 import pathwalker.core.CellSource;
@@ -35,6 +36,8 @@ final class WorldView implements CellSource {
     private final Predicate<BlockState> keep;
     private final List<Waypoints.Waypoint> areas;
     private final boolean canBreak;
+    private final double breakCost;
+    private final boolean wearCost;
     private final Long2ObjectOpenHashMap<Cell> byPosition = new Long2ObjectOpenHashMap<>();
     private final Reference2ObjectOpenHashMap<BlockState, Cell> byState = new Reference2ObjectOpenHashMap<>();
     private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
@@ -48,6 +51,8 @@ final class WorldView implements CellSource {
         this.player = player;
         this.canBreak = config.breaking && player.mayBuild();
         this.areas = areas;
+        this.breakCost = config.breakCost;
+        this.wearCost = config.wearCost;
         this.keep = target.or(protection(config));
     }
 
@@ -108,6 +113,21 @@ final class WorldView implements CellSource {
                 && !level.environmentAttributes().getValue(EnvironmentAttributes.WATER_EVAPORATES, pos);
     }
 
+    @Override
+    public boolean canPlace(int x, int y, int z) {
+        BlockPos pos = new BlockPos(x, y, z);
+        BlockState state = level.getBlockState(pos);
+        return y >= level.getMinY() && y <= level.getMaxY() && !isInArea(x, z) && state.canBeReplaced()
+                && get(x, y, z).passable() && !get(x, y, z).danger() && !get(x, y, z).climbable();
+    }
+
+    /** Where the open air begins, not counting leaves, or the lowest height there is where nothing is loaded. */
+    int surface(int x, int z) {
+        LevelChunk chunk = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
+        return chunk == null ? level.getMinY()
+                : chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x & 15, z & 15) + 1;
+    }
+
     /** Whether the settings or a protected area forbid breaking this block. */
     boolean isProtected(BlockState state, BlockPos pos) {
         return keep.test(state) || isInArea(pos.getX(), pos.getZ());
@@ -155,11 +175,12 @@ final class WorldView implements CellSource {
         boolean breakable = canBreak && hardness >= 0 && !trapdoor && !(state.getBlock() instanceof DoorBlock)
                 && !keep.test(state);
         return new Cell(false, top, false, danger, false, state.getBlock() instanceof Fallable, false, true,
-                breakable ? Tools.breakTicks(player, state, hardness) : Cell.NEVER);
+                breakable ? Tools.breakTicks(player, state, hardness) : Cell.NEVER,
+                breakCost * (wearCost ? Tools.wear(player, state) : 1));
     }
 
     /** Blocks that hurt, trap or teleport the player, or give way underfoot. */
-    private static boolean isDanger(BlockState state) {
+    static boolean isDanger(BlockState state) {
         return state.getBlock() instanceof BaseFireBlock
                 || state.is(BlockTags.CAMPFIRES)
                 || state.is(Blocks.MAGMA_BLOCK) || state.is(Blocks.CACTUS) || state.is(Blocks.SWEET_BERRY_BUSH)

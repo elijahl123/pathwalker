@@ -37,6 +37,59 @@ public interface Goal {
         }
     }
 
+    /** How high the ground is, or the water, where that is known. */
+    interface Heights {
+        /** The lowest free block above it. */
+        int at(int x, int z);
+
+        /** The same, but at the bottom of a ravine or hole the height of its edges. */
+        default int around(int x, int z) {
+            return Math.max(at(x, z), Math.max(Math.min(at(x - RIM, z), at(x + RIM, z)), Math.min(at(x, z - RIM), at(x, z + RIM))));
+        }
+    }
+
+    /** Widest half of a ravine that does not count as the surface. */
+    int RIM = 10;
+
+    /** Out in the open, by preference on the side of the goal that comes after. */
+    record Surface(Heights heights, Goal then) implements Goal {
+        /** Climbing out usually takes digging or placing blocks. */
+        private static final double CLIMB = 10;
+        private static final double SIDEWAYS = 0.3;
+        private static final int SLOPE = 3;
+
+        public Pos place(Pos from) {
+            return new Pos(from.x(), heights.at(from.x(), from.z()), from.z());
+        }
+
+        public boolean reached(int x, int y, int z) {
+            return y >= heights.at(x, z) - 1 && y >= heights.around(x, z) - SLOPE;
+        }
+
+        public double estimate(int x, int y, int z) {
+            return Math.max(0, heights.at(x, z) - 1 - y) * CLIMB + SIDEWAYS * then.estimate(x, y, z);
+        }
+    }
+
+    /** The nearest place to breathe. */
+    record Air() implements Goal {
+        public Pos place(Pos from) {
+            return from;
+        }
+
+        public boolean reached(int x, int y, int z) {
+            return true;
+        }
+
+        public boolean needsAir() {
+            return true;
+        }
+
+        public double estimate(int x, int y, int z) {
+            return 0;
+        }
+    }
+
     /** Feet in any one of these blocks. */
     record AnyOf(List<Pos> targets) implements Goal {
         public AnyOf {

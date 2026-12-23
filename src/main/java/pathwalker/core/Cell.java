@@ -12,9 +12,10 @@ package pathwalker.core;
  * @param door       can be opened by hand
  * @param loaded     false when the chunk is not available
  * @param breakTicks time to break it with the best available tool, infinite when it must not be broken
+ * @param effort     how many times that time to count when choosing a path
  */
 public record Cell(boolean passable, double top, boolean water, boolean danger, boolean climbable,
-                   boolean falling, boolean door, boolean loaded, double breakTicks) {
+                   boolean falling, boolean door, boolean loaded, double breakTicks, double effort) {
     public static final double NEVER = Double.POSITIVE_INFINITY;
     public static final Cell AIR = new Cell(true, 0, false, false, false, false, false, true, NEVER);
     public static final Cell WATER = new Cell(true, 0, true, false, false, false, false, true, NEVER);
@@ -22,6 +23,11 @@ public record Cell(boolean passable, double top, boolean water, boolean danger, 
     public static final Cell LADDER = new Cell(true, 0, false, false, true, false, false, true, NEVER);
     public static final Cell DOOR = new Cell(false, 0, false, false, false, false, true, true, NEVER);
     public static final Cell UNLOADED = new Cell(false, 0, false, false, false, false, false, false, NEVER);
+
+    public Cell(boolean passable, double top, boolean water, boolean danger, boolean climbable, boolean falling,
+                boolean door, boolean loaded, double breakTicks) {
+        this(passable, top, water, danger, climbable, falling, door, loaded, breakTicks, 1);
+    }
 
     /** The same block, but one that must not be broken. */
     public Cell unbreakable() {

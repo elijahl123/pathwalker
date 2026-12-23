@@ -437,4 +437,76 @@ class SearchTest {
         }
         assertTrue(found > 50, "only " + found + " paths");
     }
+
+    static Skills builder(int blocks) {
+        return new Skills(3, false, false, 180, leap -> false, blocks);
+    }
+
+    static long placed(Path p) {
+        return p.steps().stream().filter(s -> s.move().places()).count();
+    }
+
+    /** Two ledges with a gap that is too deep to climb out of. */
+    static Grid gap(int width) {
+        return new Grid().corridor(20 + width, 12).fill(0, 1, 0, 5, 6, 0, BEDROCK).fill(6 + width, 1, 0, 20 + width, 6, 0, BEDROCK);
+    }
+
+    @Test void bridgesAGapWithBlocks() {
+        Grid w = gap(5);
+        Goal over = new Goal.At(new Pos(15, 7, 0));
+        Search s = run(w, new Pos(2, 7, 0), over, builder(4));
+        assertEquals(Search.Status.FOUND, s.status());
+        // The last gap is left open and jumped over.
+        assertEquals(4, placed(s.path()));
+        assertNotEquals(Search.Status.FOUND, run(w, new Pos(2, 7, 0), over, builder(3)).status());
+        none(w, new Pos(2, 7, 0), over);
+    }
+
+    @Test void pillarsUpWithBlocks() {
+        Grid w = new Grid().corridor(10, 12).fill(6, 1, 0, 10, 6, 0, BEDROCK);
+        Goal up = new Goal.At(new Pos(8, 7, 0));
+        Search s = run(w, new Pos(2, 1, 0), up, builder(20));
+        assertEquals(Search.Status.FOUND, s.status());
+        assertTrue(uses(s.path(), Move.PILLAR));
+        assertTrue(placed(s.path()) <= 6);
+        none(w, new Pos(2, 1, 0), up);
+    }
+
+    @Test void prefersAShortWayRoundToPlacingBlocks() {
+        Grid w = new Grid().fill(3, 0, -4, 4, 0, 4, Cell.AIR).fill(3, -5, -4, 4, -1, 4, Cell.AIR);
+        Search s = run(w, new Pos(0, 1, 0), new Goal.At(new Pos(7, 1, 0)), builder(64));
+        assertEquals(0, placed(s.path()));
+    }
+
+    @Test void doesNotBuildInDangerOrWhereItIsForbidden() {
+        Grid w = gap(5).fill(6, 6, 0, 10, 6, 0, Cell.LAVA).fill(0, 9, 0, 25, 12, 0, BEDROCK);
+        assertNotEquals(Search.Status.FOUND, run(w, new Pos(2, 7, 0), new Goal.At(new Pos(15, 7, 0)), builder(64)).status());
+    }
+
+    @Test void worthwhileDiggingDependsOnTheEffort() {
+        Goal goal = new Goal.At(new Pos(6, 1, 0));
+        for (double effort : new double[] {1, 5}) {
+            Cell wall = new Cell(false, 1, false, false, false, false, false, true, 10, effort);
+            Grid w = new Grid().fill(3, 1, -9, 3, 9, 9, wall);
+            Path p = find(w, new Pos(0, 1, 0), goal);
+            assertEquals(effort == 1, !broken(w, p).isEmpty(), "effort " + effort);
+        }
+    }
+
+    @Test void getsOutIntoTheOpenBeforeGoingOn() {
+        // Rock up to y=30 with a long cave at the bottom that leads towards the goal.
+        Grid w = new Grid().fill(-40, 1, -40, 120, 30, 40, STONE).fill(0, 1, 0, 60, 2, 0, Cell.AIR);
+        Goal.Heights heights = (x, z) -> x >= -40 && x <= 120 && Math.abs(z) <= 40 ? 31 : 1;
+        Goal out = new Goal.Surface(heights, new Goal.At(new Pos(75, 31, 0)));
+        Search s = run(w, new Pos(0, 1, 0), out, builder(64));
+        assertEquals(Search.Status.FOUND, s.status());
+        assertTrue(s.path().end().y() >= 28 && s.path().end().x() < 40, "ends at " + s.path().end());
+    }
+
+    @Test void theBottomOfARavineIsNotTheSurface() {
+        Goal.Heights heights = (x, z) -> Math.abs(z) <= 3 ? 1 : 40;
+        Goal out = new Goal.Surface(heights, new Goal.At(new Pos(75, 40, 0)));
+        assertFalse(out.reached(0, 1, 0));
+        assertTrue(out.reached(0, 40, 5));
+    }
 }

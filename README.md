@@ -2,14 +2,15 @@
 
 A client-side Fabric mod for Minecraft 26.4.1. Type `/goto` and your player travels to a block, mob, player or
 coordinates the quickest way it can find: sprinting with jumps, leaping over gaps, swimming, climbing, landing long
-falls with a water bucket and, when that is quicker, digging with the best tool you carry.
+falls with a water bucket and, when that is quicker, digging with the best tool you carry or placing blocks to get across
+and up.
 
 ## Install
 
 1. Use Fabric Loader 0.20.1 or newer for Minecraft 26.4.1.
 2. Put Fabric API for 26.4.1 (built against 0.170.1+26.4.1) in your `mods` folder:
    https://modrinth.com/mod/fabric-api/versions
-3. Put `pathwalker-mc26.4.1-1.8.0.jar` in the same folder and start the Fabric profile.
+3. Put `pathwalker-mc26.4.1-1.10.0.jar` in the same folder and start the Fabric profile.
 
 The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Application Support/minecraft` on macOS.
 
@@ -24,13 +25,13 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/goto xz 100 -20` | Go to a column at any height |
 | `/goto waypoint home` | Go to a waypoint |
 | `/goto stop` | Take back control, also from mining |
-| `/mine diamond_ore 10` | Find and break 10 of a block and pick up the drops. Tags work too |
-| `/mine diamond_ore 10 return home` | The same, then walk to the waypoint `home` |
+| `/mine diamond_ore 16` | Mine until you have 16 diamonds in your inventory, counting those you had. Tags work too |
+| `/mine diamond_ore 16 return home` | The same, then walk to the waypoint `home` |
 | `/mine stop` | Take back control |
 | `/hunt zombie 5` | Find and kill 5 of a mob and pick up the drops |
 | `/hunt cow 3 return home` | The same, then walk to the waypoint `home` |
 | `/hunt stop` | Take back control |
-| `/craft stone_pickaxe` | Craft an item from your inventory, or list what is missing |
+| `/craft stone_pickaxe` | Craft an item. Gets the materials that are missing, or tells you which it can't get |
 | `/craft ladder 9` | Craft at least 9 |
 | `/craft stop` | Take back control |
 | `/build starter_home home` | Build a small house at the waypoint `home`, getting whatever is missing |
@@ -43,11 +44,23 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/goto protect add oak_planks` | Never break this block. Tags work too |
 | `/goto protect remove oak_planks` | Allow it again |
 | `/goto protect list`, `/goto protect clear` | Show or empty the list |
+| `/goto place add oak_planks` | Allow placing this block to get across gaps and up. Tags work too |
+| `/goto place remove dirt` | Don't place it any more |
+| `/goto place list`, `/goto place reset` | Show the list, or go back to the one it came with |
+| `/goto set placing false` | Never place blocks on the way |
+| `/goto set surfacefirst false` | Don't climb out into the open first when starting deep in the ground |
+| `/goto set breakcost 3` | Count breaking blocks as 3 times the work, so that it digs less. 1 is the real time, 0.1 to 1000 |
+| `/goto set wearcost false` | Don't count more for breaking blocks when the tool is worn |
+| `/goto set torches false` | Don't place torches while mining |
+| `/guard on`, `/guard off` | Hit hostile mobs that come within reach with your sword. Off by default |
+| `/guard radius 2` | How close they may come, 1 to 3 blocks. 3 is the default and as far as a player can hit |
 | `/goto set breaking false` | Turn digging off completely |
 | `/goto set containers false` | Allow breaking chests, furnaces, beds and similar (protected by default) |
 | `/goto set sprint false` | Walk only, which also turns parkour off |
 | `/goto set parkour false` | No sprint jumping, wide leaps or fast swimming |
 | `/goto set bucket false` | No long falls that need a water bucket |
+| `/goto set eating false` | Never eat |
+| `/goto set countitems false` | `/mine` breaks that number of blocks, whatever you carry already |
 | `/goto set path false` | Hide the route drawn on screen |
 | `/goto set maxfall 3` | Longest drop onto land, 1 to 20 blocks. Above 3 will hurt |
 | `/goto set range 500` | Only look for blocks and mobs within this many blocks, 16 or more |
@@ -60,7 +73,45 @@ Settings are kept in `config/pathwalker.json`.
 
 Opening chat or any other screen pauses the journey, and closing it carries on. A leap or bucket landing is finished
 first. The mod also stops by itself when you
-are hurt and have 3 hearts or fewer.
+are hurt and have 3 hearts or fewer, unless you carry food to recover with.
+
+## Eating
+
+While it is in control, the mod stops to eat when you have 7 food symbols or fewer, or when you are down to 5 hearts and
+not full enough to heal. It picks the food that fills you best without waste. At 3 hearts it stays put and eats until you
+are above 5 hearts again, and stops if you are hurt once more.
+
+It never eats anything that can harm you, such as rotten flesh, raw chicken, pufferfish or spider eyes, nor chorus fruit
+and suspicious stew. Golden apples and food with a name are kept. It doesn't eat with a monster within 8 blocks in sight.
+
+## Placing blocks
+
+When it is quicker, or when there is no other way, the mod bridges a gap while sneaking at the edge, or jumps and puts a
+block underneath to go straight up. A leap or a short way round comes first, because it uses nothing up. It takes only
+blocks on its list: dirt, coarse dirt, cobblestone, stone, deepslate and its cobbled kind, granite, diorite, andesite, tuff,
+netherrack, basalt, blackstone and end stone. Add others with `/goto place add`. Sand, gravel, slabs, chests and the like
+can't be used, blocks with a name are kept, and so are the items that `/mine` is collecting. The blocks stay where they were
+placed.
+
+It places nothing in protected areas, never directly into lava, and not just to look around or to pick up an item.
+
+When you are 12 blocks or more below the open air and the destination is at the surface at least 16 blocks away, it first
+finds the best way out and then travels above ground.
+
+## What breaking costs
+
+Routes are compared by time. `/goto set breakcost` multiplies the time that breaking a block takes in that comparison: with 5
+it walks a long way round rather than dig, and with 0.5 it digs sooner. On top of that a worn tool counts for more: a new
+one 1 time, half used about 2 times, nearly used up 4 times. This only changes which way it goes, not what `/mine` breaks.
+
+## Guard
+
+`/guard on` watches for hostile mobs all the time, also while you play yourself. When one comes within the radius and in
+sight, your best sword is taken in hand, and it hits as soon as each blow is at full strength. While that lasts the mod stops
+travelling, and afterwards you hold what you held before. It needs a sword. Endermen, piglins and others that only fight when provoked
+are left alone until they attack, and so are mobs with a name. It does nothing while a screen is open or you are eating, and
+`/hunt` has its own way of fighting. It does not reach archers further away or stop creepers from exploding. Many servers
+ban automatic attacks.
 
 ## Parkour
 
@@ -81,22 +132,29 @@ and leaps over gaps one block wide only.
 
 ## Mining
 
-The amount is the number of blocks broken, not items. Naming an ore also mines its deepslate kind. The tool that gets the
+The amount is the number of items you end up with: with 10 diamonds in your inventory, `/mine diamond_ore 16` gets 6 more.
+With 16 it tells you that there is no need to. For blocks that drop things by luck or nothing at all, such as leaves and
+glass, it counts the blocks it breaks. `/goto set countitems false` makes it do so for all blocks. If you carry a Silk Touch tool and
+another one that works, it uses the other. With Silk Touch only, it counts the ore blocks. Naming an ore also mines its deepslate kind. The tool that gets the
 drops is chosen from your inventory. Mining ends early when nothing is left to find, no suitable tool is left or your
 inventory is full, and then it still returns to the waypoint. It does not return when you stop it or your health gets low.
 
 It leaves blocks that touch lava, that would drop you further than `maxfall`, or that would bring sand down on your head.
 Blocks on the never-break list are never mined.
 
+If you carry torches, it places one wherever it mines when the light there is 7 or less, so that no monsters appear around
+it. That goes for caves and for the surface at night. It does not light the tunnels on the way there. Without torches it tells
+you once and goes on.
+
 Waypoints are kept for each world or server in `config/pathwalker-waypoints.json`. You can only travel to one in the
-dimension you are in. Save them on solid ground: a treetop can't be reached again without placing blocks.
+dimension you are in.
 
 ## Hunting
 
 The command is `/hunt` because Minecraft has its own `/kill`. The amount is the number of mobs killed by you. It
 fights with the sword or axe in your inventory that does the most damage over time, keeps its distance between blows, and
-runs from a creeper whose fuse is lit until it goes out. Creepers that come in a group may still blow up, and those do not
-count. If another monster hurts you on the way, it fights that one as well. It does not put on armour or
+runs from a creeper whose fuse is lit until it goes out. Creepers that come in a group often blow up all the same, and those do
+not count. If another monster hurts you on the way, it fights that one as well. It does not put on armour or
 use a shield or bow, so dress for the fight first.
 
 Mobs with a name, on a lead or tame, young animals, and animals in protected areas are left alone. If no other is in sight, it
@@ -106,12 +164,23 @@ enough. At 3 hearts it stops where it is and does not return, so watch it at nig
 
 ## Crafting
 
-Parts you don't carry, such as planks and sticks, are made from what you do carry. If something is still missing, nothing
-happens except that you get a list of it. The amount is rounded up to what the recipe gives.
+Parts you don't carry, such as planks and sticks, are made from what you do carry. The amount is rounded up to what the
+recipe gives. If something is missing, it lists what it will get and then goes out for it:
+
+- It chops trees, digs stone, sand, clay and other natural blocks, mines ores and picks flowers and the like. It mines in the
+  Nether and the End only what is found there, while you are there.
+- It makes the pickaxe that an ore needs first, so `/craft iron_pickaxe` works with an empty inventory.
+- It smelts ores, sand, stone and so on at the nearest empty furnace within 64 blocks, or makes one. It burns coal, or
+  planks for small amounts, and waits there. Closing the furnace stops it, and what is inside stays there.
+- It kills cows, pigs, sheep, chickens and rabbits for leather, wool, meat and feathers, sparing the same ones as `/hunt`.
+
+Protected areas and never-break blocks are left alone here too. What it can't get, it names before it starts: anything
+that comes from monsters (use `/hunt`), from crops, from chests or from villagers. When it can't find something on the way, it stops and tells you.
+In creative mode it only lists what is missing.
 
 Recipes that fit the inventory's own 2 by 2 grid are made on the spot. For the others it walks to the nearest crafting
 table within 64 blocks. If there is none it can reach, it places one that you carry or makes one, and if there is no
-wood to spare it first gets a log from a tree. The new table stays where it was placed. Logs only count as a tree when
+wood to spare it first gets a log from a tree. The new table stays where it was placed, unless it has to go elsewhere for more materials. Logs only count as a tree when
 leaves that grew naturally are at the top, so log houses are left alone.
 
 Named, enchanted, damaged or filled items are never used up. Closing the crafting table stops it. In single player it
@@ -158,11 +227,10 @@ exist in this dimension is searched for until you stop it.
 
 ## Limits
 
-- It places blocks only for `/build` and for a crafting table, so it cannot bridge gaps wider than one block or pillar up.
 - It plans through loaded chunks. A longer trip is made in stages, so it can meet a dead end that it could not see.
 - Mobs and players are only found while the game shows them to you, which for most is 100 to 160 blocks or less.
 - On a server, blocks are only found in loaded chunks, because the server does not tell anyone its seed.
-- It avoids lava, fire and similar, and comes up for air, but it fights only during `/hunt`, and it never eats.
+- It avoids lava, fire and similar, and comes up for air, but it fights only during `/hunt` or with `/guard on`.
 - It opens wooden doors and gates. It does not use iron doors, trapdoors, boats or elytra.
 - Many multiplayer servers ban automatic movement. Check the rules before using it on one.
 
@@ -171,5 +239,8 @@ exist in this dimension is searched for until you stop it.
 Needs Java 25.
 
 - `./gradlew build` builds the jar into `build/libs` and runs the path search tests.
-- `./gradlew runClientGameTest` plays the scenarios in a real client. Add `-Pscenario=ladder` to run only some, or
-  `-Pscenario=!terrain` for all but some.
+- `./gradlew runClientGameTest` plays the scenarios in a real client. It leaves out drawing the screen and doesn't wait for real time,
+  which makes it many times faster than playing.
+- Add `-Pscenario=ladder` to run only the scenarios with that in their name, several with commas, or `-Pscenario=!terrain`
+  for all others. `-Pscenario=1/3` runs a third of the short ones, so three copies of the project can share the work.
+- Add `-Pphotos` to save pictures of some of them in `build/run/clientGameTest/screenshots`.

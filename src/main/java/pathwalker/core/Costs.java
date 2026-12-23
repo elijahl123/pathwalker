@@ -16,6 +16,10 @@ public final class Costs {
     public static final double DOOR = 6;
     /** Turning to a block and starting on it, on top of the break time itself. */
     public static final double BREAK_EXTRA = 6;
+    /** Sneaking to the edge and putting a block there. Enough to make a short way round better than using up blocks. */
+    public static final double BRIDGE = 26;
+    /** Jumping up and putting a block underneath. */
+    public static final double PILLAR = 18;
     public static final double NEAR_DANGER = 12;
     /** Breaking a block that holds back water, which then fills the tunnel. */
     public static final double FLOODING = 200;

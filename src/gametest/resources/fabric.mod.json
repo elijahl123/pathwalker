@@ -6,5 +6,6 @@
   "environment": "client",
   "entrypoints": {
     "fabric-client-gametest": ["pathwalker.WalkerGameTest"]
-  }
+  },
+  "mixins": ["pathwalker-test.mixins.json"]
 }

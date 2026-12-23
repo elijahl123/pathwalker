@@ -55,14 +55,14 @@ final class CraftCommand {
         if (player.isSpectator() || player.isPassenger()) {
             return fail(source, "I can't craft while you are spectating or riding something.");
         }
-        CraftingJob job = new CraftingJob(walker, config, waypoints, Recipes.of(source.getClient()).planner(),
-                item.get(), amount);
+        SupplyJob job = new SupplyJob(walker, config, waypoints, Recipes.of(source.getClient()), item.get(), amount);
         String problem = job.problem(player);
         if (problem != null) {
             return fail(source, problem);
         }
+        String shopping = job.shopping(player);
         walker.start(source.getClient(), job);
         return tell(source, "Crafting " + amount + " " + Recipes.name(item.get())
-                + ". Use /craft stop to take back control.");
+                + (shopping.isEmpty() ? "" : ". I'm getting what is missing first: " + shopping) + ". Use /craft stop to take back control.");
     }
 }

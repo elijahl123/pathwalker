@@ -16,6 +16,8 @@ import net.minecraft.commands.arguments.IntegerArgument;
 import net.minecraft.commands.arguments.StringArgument;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.LiquidBlock;
@@ -74,15 +76,41 @@ final class MineCommand {
         if (named || blocks.isEmpty()) {
             return fail(source, name + " is protected. See /goto protect list.");
         }
+        int amount = IntegerArgument.getInteger(context, "amount");
+        Set<Item> items = config.countItems && !player.getAbilities().instabuild ? items(player, blocks) : null;
+        String what = items != null && items.size() == 1 ? Recipes.name(items.iterator().next()) : name;
+        int carried = items == null ? 0 : MiningJob.carried(player, items);
+        if (items != null && carried >= amount) {
+            return tell(source, "You already have " + carried + " " + what + ", so there is no need to mine any.");
+        }
         blocks.removeIf(b -> !Tools.canHarvest(player, b.defaultBlockState()));
         if (blocks.isEmpty()) {
             return fail(source, "You don't have a tool that gets drops from " + name + ".");
         }
-        int amount = IntegerArgument.getInteger(context, "amount");
         Target back = waypoint == null ? null : waypoint.target(home);
-        walker.start(source.getClient(), new MiningJob(walker, config, waypoints, name, Set.copyOf(blocks), amount, back));
-        return tell(source, "Mining " + amount + " " + name + (home == null ? "" : ", then returning to " + home)
+        walker.start(source.getClient(), new MiningJob(walker, config, waypoints, what, Set.copyOf(blocks), items,
+                amount, back));
+        return tell(source, "Mining " + (items == null ? "" : "until you have ") + amount + " " + what + (home == null ? "" : ", then returning to " + home)
                 + ". Use /mine stop to take back control.");
+    }
+
+    /** What to count when mining these blocks, or null when it isn't sure what one of them drops. */
+    private static Set<Item> items(LocalPlayer player, Set<Block> blocks) {
+        Drops.read(blocks);
+        Set<Item> items = new HashSet<>();
+        for (Block block : blocks) {
+            Item item = Drops.of(block);
+            BlockState state = block.defaultBlockState();
+            if (item != null && Tools.canHarvest(player, state) && !Tools.canHarvest(player, state, true)) {
+                // With nothing but Silk Touch, the block itself is what drops.
+                item = block.asItem();
+            }
+            if (item == null || item == Items.AIR) {
+                return null;
+            }
+            items.add(item);
+        }
+        return items;
     }
 
     /** All blocks a name stands for. An ore includes its deepslate kind. */

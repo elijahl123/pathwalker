@@ -3,7 +3,6 @@ package pathwalker;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +19,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.AbstractCraftingMenu;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.CraftingMenu;
@@ -32,9 +32,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.phys.AABB;
 import pathwalker.core.CraftPlanner;
-import pathwalker.core.Goal;
 import pathwalker.core.Pos;
 
 /**
@@ -42,19 +40,13 @@ import pathwalker.core.Pos;
  * nearest crafting table. If none is close, one is made and placed, after getting the wood for it if necessary.
  */
 final class CraftingJob implements Job {
-    /** A crafting table further away than this is not worth the walk. */
-    private static final int TABLE_RANGE = 64;
     private static final int STORAGE_SLOTS = 36;
-    private static final int OPEN_TICKS = 30;
-    private static final int PLACE_TICKS = 20;
     private static final int RESULT_TICKS = 60;
     private static final int TAKE_TICKS = 20;
     /** Lets the server's answer arrive before the next click. */
     private static final int PAUSE_TICKS = 2;
     private static final int MAX_WOOD_TRIPS = 3;
     private static final int MAX_TROUBLE = 5;
-    private static final int MAX_OPEN_TRIES = 4;
-    private static final int OPEN_RANGE = 24;
 
     private enum Stage { FILL, RESULT, TAKEN }
 
@@ -64,49 +56,50 @@ final class CraftingJob implements Job {
     private final CraftPlanner<Item> planner;
     private final Item item;
     private final int amount;
-    private final Predicate<Pos> usable;
+    private final boolean mayPlace;
     private final Consumer<String> then;
-    private final Target.Block table;
+    private final Station table;
 
     private final Deque<CraftPlanner.Step<Item>> steps = new ArrayDeque<>();
-    private final Set<BlockPos> badTables = new HashSet<>();
-    private final Set<BlockPos> badSpots = new HashSet<>();
-    private final Set<BlockPos> tried = new HashSet<>();
     private MiningJob wood;
     private Stage stage = Stage.FILL;
-    private BlockPos opening;
-    private BlockPos placing;
     private int timer;
     private int pause;
     private int made;
     private int woodTrips;
     private int trouble;
-    private boolean travelling;
-    private boolean noTable;
-    private boolean open;
 
     CraftingJob(Walker walker, Config config, Waypoints waypoints, CraftPlanner<Item> planner, Item item, int amount) {
-        this(walker, config, waypoints, planner, item, amount, p -> true, null);
+        this(walker, config, waypoints, planner, item, amount, p -> true, true, null);
     }
 
     /**
      * Crafting as a part of another job.
      *
-     * @param usable which crafting tables may be used. No new one is placed
-     * @param then   called at the end, with the reason if it ended early or else null
+     * @param usable   which crafting tables may be used
+     * @param mayPlace whether to place a new one, and make it if needed, when there is none to go to
+     * @param then     called at the end, with the reason if it ended early or else null
      */
     CraftingJob(Walker walker, Config config, Waypoints waypoints, CraftPlanner<Item> planner, Item item, int amount,
-                Predicate<Pos> usable, Consumer<String> then) {
+                Predicate<Pos> usable, boolean mayPlace, Consumer<String> then) {
         this.walker = walker;
         this.config = config;
         this.waypoints = waypoints;
         this.planner = planner;
         this.item = item;
         this.amount = amount;
-        this.usable = usable;
+        this.mayPlace = mayPlace;
         this.then = then;
-        this.table = new Target.Block("a crafting table", state -> state.is(Blocks.CRAFTING_TABLE), usable,
-                TABLE_RANGE);
+        this.table = new Station(walker, Blocks.CRAFTING_TABLE, "a crafting table", CraftingMenu.class, usable);
+    }
+
+    /** The crafting table that was placed for this, or null. */
+    BlockPos placed() {
+        return table.placed();
+    }
+
+    int made() {
+        return made;
     }
 
     /** Why the item can't be crafted from what the player carries, or null when it can. */
@@ -122,7 +115,7 @@ final class CraftingJob implements Job {
 
     @Override
     public boolean isUsing(Screen screen) {
-        return (open || opening != null) && screen instanceof CraftingScreen;
+        return table.isInUse() && screen instanceof CraftingScreen;
     }
 
     @Override
@@ -130,27 +123,21 @@ final class CraftingJob implements Job {
         if (wood != null) {
             wood.failed(reason);
         } else {
-            travelling = false;
-            noTable = true;
+            table.failed();
         }
     }
 
     @Override
     public void close() {
-        table.close();
         if (wood != null) {
             wood.close();
         }
         Minecraft client = Minecraft.getInstance();
         LocalPlayer player = client.player;
-        if (player == null || client.gameMode == null) {
-            return;
-        }
-        if (open && player.containerMenu instanceof CraftingMenu) {
-            player.closeContainer();
-        } else if (player.containerMenu == player.inventoryMenu) {
+        if (player != null && client.gameMode != null && player.containerMenu == player.inventoryMenu) {
             emptyGrid(client, player, player.inventoryMenu);
         }
+        table.close();
     }
 
     @Override
@@ -164,22 +151,11 @@ final class CraftingJob implements Job {
             pause--;
             return;
         }
-        if (opening != null) {
-            waitForTable(player);
-            return;
-        }
-        if (open && !(player.containerMenu instanceof CraftingMenu)) {
-            open = false;
+        if (table.wasClosed(player)) {
             stop(client, "The crafting table was closed.");
             return;
         }
-        if (placing != null) {
-            if (player.level().getBlockState(placing).is(Blocks.CRAFTING_TABLE)) {
-                placing = null;
-            } else if (--timer <= 0) {
-                badSpots.add(placing);
-                placing = null;
-            }
+        if (table.isBusy(player)) {
             return;
         }
         if (!steps.isEmpty()) {
@@ -200,7 +176,7 @@ final class CraftingJob implements Job {
             return;
         }
         CraftPlanner.Plan<Item> plan = planner.plan(item, amount - made, carried(player));
-        if (open || plan.steps().stream().allMatch(s -> s.recipe().fits(2, 2))) {
+        if (table.isOpen() || plan.steps().stream().allMatch(s -> s.recipe().fits(2, 2))) {
             steps.addAll(plan.steps());
         } else {
             getTable(client, player, plan);
@@ -219,30 +195,19 @@ final class CraftingJob implements Job {
 
     /** @param plan what the table is for, so that its materials are not used up for the table itself */
     private void getTable(Minecraft client, LocalPlayer player, CraftPlanner.Plan<Item> plan) {
-        BlockPos near = tableInReach(player);
-        if (near != null) {
-            travelling = false;
-            opening = near;
-            timer = OPEN_TICKS;
-            walker.use(client, player, near);
-            return;
+        boolean spare = mayPlace && plan.left().getOrDefault(Items.CRAFTING_TABLE, 0) > 0;
+        switch (table.approach(client, player, spare)) {
+            case BUSY -> {
+                return;
+            }
+            case NO_ROOM -> {
+                stop(client, "There is no room here to place a crafting table.");
+                return;
+            }
+            case NONE -> { }
         }
-        if (travelling) {
-            // Next to one that can't be used from here.
-            travelling = false;
-            giveUpOnTouched(player);
-        }
-        if (!noTable) {
-            travelling = true;
-            walker.travel(client, table);
-            return;
-        }
-        if (then != null) {
+        if (!mayPlace) {
             stop(client, "I can't get to the crafting table.");
-            return;
-        }
-        if (plan.left().getOrDefault(Items.CRAFTING_TABLE, 0) > 0) {
-            place(client, player);
             return;
         }
         CraftPlanner.Plan<Item> forTable = planner.plan(Items.CRAFTING_TABLE, 1, plan.left());
@@ -251,93 +216,6 @@ final class CraftingJob implements Job {
             return;
         }
         getWood(client);
-    }
-
-    private BlockPos tableInReach(LocalPlayer player) {
-        int reach = (int) Math.ceil(player.blockInteractionRange());
-        BlockPos feet = player.blockPosition();
-        for (BlockPos p : BlockPos.withinManhattan(feet, 2 * reach)) {
-            if (player.level().getBlockState(p).is(Blocks.CRAFTING_TABLE) && !badTables.contains(p)
-                    && usable.test(new Pos(p.getX(), p.getY(), p.getZ())) && walker.canUse(player, p)) {
-                return p.immutable();
-            }
-        }
-        return null;
-    }
-
-    private void waitForTable(LocalPlayer player) {
-        if (player.containerMenu instanceof CraftingMenu) {
-            opening = null;
-            open = true;
-            pause = PAUSE_TICKS;
-        } else if (--timer <= 0) {
-            badTables.add(opening);
-            table.reject(new Pos(opening.getX(), opening.getY(), opening.getZ()));
-            opening = null;
-        }
-    }
-
-    private void giveUpOnTouched(LocalPlayer player) {
-        BlockPos feet = player.blockPosition();
-        for (BlockPos p : BlockPos.betweenClosed(feet.offset(-1, -1, -1), feet.offset(1, 2, 1))) {
-            if (player.level().getBlockState(p).is(Blocks.CRAFTING_TABLE)) {
-                table.reject(new Pos(p.getX(), p.getY(), p.getZ()));
-            }
-        }
-        noTable |= ++trouble > MAX_TROUBLE;
-    }
-
-    private void place(Minecraft client, LocalPlayer player) {
-        BlockPos feet = player.blockPosition();
-        for (BlockPos p : BlockPos.withinManhattan(feet, 4)) {
-            if (canHoldTable(player, p) && walker.canPlaceOn(player, p.below())) {
-                Tools.hold(client, findInInventory(player, Items.CRAFTING_TABLE));
-                placing = p.immutable();
-                timer = PLACE_TICKS;
-                walker.placeOn(client, player, placing.below());
-                return;
-            }
-        }
-        BlockPos open = tried.size() < MAX_OPEN_TRIES ? openGround(player) : null;
-        if (open == null) {
-            stop(client, "There is no room here to place a crafting table.");
-            return;
-        }
-        tried.add(open);
-        walker.travel(client, new Target.Place("open ground", new Goal.At(new Pos(open.getX(), open.getY(), open.getZ()))));
-    }
-
-    /** The nearest place to stand with room for a table beside it. There is none in a treetop, for example. */
-    private BlockPos openGround(LocalPlayer player) {
-        for (BlockPos p : BlockPos.withinManhattan(player.blockPosition(), OPEN_RANGE)) {
-            if (tried.contains(p) || !isFree(player, p) || !isFree(player, p.above())
-                    || player.level().getBlockState(p.below()).is(BlockTags.LOGS)
-                    || !player.level().getBlockState(p.below()).isFaceSturdy(player.level(), p.below(), Direction.UP)) {
-                continue;
-            }
-            for (Direction side : Direction.Plane.HORIZONTAL) {
-                if (canHoldTable(player, p.relative(side)) && isFree(player, p.relative(side).above())) {
-                    return p.immutable();
-                }
-            }
-        }
-        return null;
-    }
-
-    private static boolean isFree(LocalPlayer player, BlockPos p) {
-        BlockState state = player.level().getBlockState(p);
-        return state.canBeReplaced() && state.getFluidState().isEmpty();
-    }
-
-    private boolean canHoldTable(LocalPlayer player, BlockPos p) {
-        Level level = player.level();
-        BlockState state = level.getBlockState(p);
-        BlockState support = level.getBlockState(p.below());
-        AABB box = new AABB(p);
-        return !badSpots.contains(p) && state.canBeReplaced() && state.getFluidState().isEmpty()
-                && support.isFaceSturdy(level, p.below(), Direction.UP) && !support.hasBlockEntity()
-                && support.getMenuProvider(level, p.below()) == null
-                && !box.intersects(player.getBoundingBox()) && level.getEntities(player, box).isEmpty();
     }
 
     static int findInInventory(LocalPlayer player, Item wanted) {
@@ -492,12 +370,12 @@ final class CraftingJob implements Job {
         return any;
     }
 
-    private static void click(Minecraft client, LocalPlayer player, AbstractCraftingMenu menu, int slot, int button,
+    static void click(Minecraft client, LocalPlayer player, AbstractContainerMenu menu, int slot, int button,
                               ContainerInput input) {
         client.gameMode.handleContainerInput(menu.containerId, slot, button, input, player);
     }
 
-    private static Slot findSlot(LocalPlayer player, AbstractCraftingMenu menu, Item wanted) {
+    static Slot findSlot(LocalPlayer player, AbstractContainerMenu menu, Item wanted) {
         for (Slot slot : menu.slots) {
             if (slot.container == player.getInventory() && slot.getContainerSlot() < STORAGE_SLOTS
                     && slot.getItem().is(wanted) && isPlain(slot.getItem())) {

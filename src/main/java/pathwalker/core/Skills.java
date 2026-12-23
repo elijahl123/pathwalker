@@ -9,6 +9,12 @@ import java.util.function.Predicate;
  * @param bucket       carries a water bucket to land longer falls with
  * @param parkour      can sprint, so also jump wide gaps and swim fast
  * @param maxSubmerged longest time in ticks to keep the player's head under water
- * @param refused      leaps that turned out not to work
+ * @param refused      leaps and steps onto placed blocks that turned out not to work
+ * @param blocks       how many blocks the player can place on the way
  */
-public record Skills(int maxFall, boolean bucket, boolean parkour, double maxSubmerged, Predicate<Leap> refused) { }
+public record Skills(int maxFall, boolean bucket, boolean parkour, double maxSubmerged, Predicate<Leap> refused,
+                     int blocks) {
+    public Skills(int maxFall, boolean bucket, boolean parkour, double maxSubmerged, Predicate<Leap> refused) {
+        this(maxFall, bucket, parkour, maxSubmerged, refused, 0);
+    }
+}

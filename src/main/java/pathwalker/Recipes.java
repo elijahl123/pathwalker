@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -29,11 +30,14 @@ import net.minecraft.world.item.crafting.Recipe;
 import net.minecraft.world.item.crafting.RecipeHolder;
 import net.minecraft.world.item.crafting.ShapedRecipe;
 import net.minecraft.world.item.crafting.ShapelessRecipe;
+import net.minecraft.world.item.crafting.SingleRecipeInput;
+import net.minecraft.world.item.crafting.SmeltingRecipe;
 import net.minecraft.world.item.crafting.display.SlotDisplay;
 import pathwalker.core.CraftPlanner;
+import pathwalker.core.SupplyPlanner;
 
 /**
- * All shaped and shapeless crafting recipes, also those the player has not unlocked. In single player they come from the
+ * All furnace recipes and shaped and shapeless crafting recipes, also those the player has not unlocked. In single player they come from the
  * world, with its data packs and mods. A server does not send them, so there the game's own recipes are used.
  */
 final class Recipes {
@@ -42,8 +46,19 @@ final class Recipes {
 
     private final Map<Item, List<CraftPlanner.Recipe<Item>>> byResult = new HashMap<>();
 
+    private final Map<Item, List<SupplyPlanner.Smelting<Item>>> smelting = new HashMap<>();
+
     private Recipes(Collection<Recipe<?>> recipes, ClientLevel level) {
         for (Recipe<?> recipe : recipes) {
+            if (recipe instanceof SmeltingRecipe furnace) {
+                ItemStack result = furnace.assemble(new SingleRecipeInput(ItemStack.EMPTY));
+                CraftPlanner.Part<Item> input = part(furnace.input(), level);
+                if (result.isItemEnabled(level.enabledFeatures()) && !input.options().isEmpty() && result.getCount() == 1) {
+                    smelting.computeIfAbsent(result.getItem(), i -> new ArrayList<>())
+                            .add(new SupplyPlanner.Smelting<>(input, result.getItem()));
+                }
+                continue;
+            }
             CraftPlanner.Recipe<Item> converted = convert(recipe, level);
             if (converted != null) {
                 byResult.computeIfAbsent(converted.result(), i -> new ArrayList<>()).add(converted);
@@ -67,8 +82,19 @@ final class Recipes {
         return new CraftPlanner<>(item -> byResult.getOrDefault(item, List.of()));
     }
 
+    /** Everything that can be crafted or smelted. */
     Set<Item> craftable() {
-        return byResult.keySet();
+        Set<Item> items = new HashSet<>(byResult.keySet());
+        items.addAll(smelting.keySet());
+        return items;
+    }
+
+    List<CraftPlanner.Recipe<Item>> crafting(Item item) {
+        return byResult.getOrDefault(item, List.of());
+    }
+
+    List<SupplyPlanner.Smelting<Item>> smelting(Item item) {
+        return smelting.getOrDefault(item, List.of());
     }
 
     /** The recipes that come with this version of the game. */

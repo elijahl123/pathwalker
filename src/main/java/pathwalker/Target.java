@@ -64,6 +64,11 @@ interface Target {
         return 0;
     }
 
+    /** Whether getting there is worth using up blocks. */
+    default boolean mayPlace() {
+        return limit() == 0;
+    }
+
     /** Where to look on arrival, or null. */
     default Vec3 lookAt(LocalPlayer player) {
         return null;
@@ -271,6 +276,10 @@ interface Target {
         Drop(ItemEntity item, boolean exact) {
             this.item = item;
             this.exact = exact;
+        }
+
+        public boolean mayPlace() {
+            return false;
         }
 
         public String name() {

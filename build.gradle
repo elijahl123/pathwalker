@@ -55,4 +55,5 @@ test {
 loom.runs.named('clientGameTest') {
     property 'renderpearl.vulkan.allowcpudevice', 'true'
     property 'pathwalker.scenario', providers.gradleProperty('scenario').getOrElse('')
+    property 'pathwalker.photos', providers.gradleProperty('photos').isPresent().toString()
 }

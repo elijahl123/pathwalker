@@ -12,6 +12,8 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.phys.AABB;
 
 /** Picks up the items lying around places where something was dropped. */
@@ -66,6 +68,12 @@ final class Pickup {
     /** Whether there are items that do not fit in the inventory. */
     boolean isFull(LocalPlayer player) {
         return !drops(player, false).isEmpty();
+    }
+
+    /** How many of these items are lying there that fit in the inventory. */
+    int count(LocalPlayer player, Set<Item> items) {
+        return drops(player, true).stream().map(ItemEntity::getItem).filter(stack -> items.contains(stack.getItem()))
+                .mapToInt(ItemStack::getCount).sum();
     }
 
     private Set<ItemEntity> drops(LocalPlayer player, boolean fitting) {

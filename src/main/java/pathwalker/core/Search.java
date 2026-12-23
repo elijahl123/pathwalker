@@ -38,6 +38,7 @@ public final class Search {
     private double[] f = new double[1024];
     private double[] submerged = new double[1024];
     private int[] parent = new int[1024];
+    private int[] placed = new int[1024];
     private Move[] moves = new Move[1024];
     private int[] heapSlot = new int[1024];
     private int nodes;
@@ -146,7 +147,9 @@ public final class Search {
             return;
         }
         double estimate = goal.estimate(p.x(), p.y(), p.z());
-        if (estimate < closestEstimate) {
+        // A path that stops short must not leave the player out on a ledge with no blocks left, or without air.
+        if (estimate < closestEstimate && !moves[current].places()
+                && (submerged[current] == 0 || skills.maxSubmerged() == INF)) {
             closestEstimate = estimate;
             closest = current;
         }
@@ -161,7 +164,7 @@ public final class Search {
 
     private void expand(int x, int y, int z) {
         Cell feet = cell(x, y, z);
-        double top = cell(x, y - 1, z).top();
+        double top = moves[current].places() ? 1 : cell(x, y - 1, z).top();
         boolean swimming = feet.water();
         digFactor = (cell(x, y + 1, z).water() ? Costs.SLOW_DIGGING : 1) * (top > 0 ? 1 : Costs.SLOW_DIGGING);
 
@@ -171,6 +174,8 @@ public final class Search {
             if (body < INF) {
                 if (supported(nx, y, nz)) {
                     offer(nx, y, nz, body + ground(nx, y, nz), Move.WALK);
+                } else if (!swimming && canPlace(x, y, z, top, nx, y, nz) && world.canPlace(nx, y - 1, nz)) {
+                    offer(nx, y, nz, body + Costs.BRIDGE + nearDanger(nx, y, nz), Move.BRIDGE);
                 }
                 drop(x, y, z, nx, nz, body);
             }
@@ -310,6 +315,10 @@ public final class Search {
         if (feet.climbable() && above.passable() && !above.danger() && head < INF) {
             offer(x, y + 1, z, head + Costs.CLIMB, Move.CLIMB_UP);
         }
+        if (head < INF && !feet.water() && canPlace(x, y, z, moves[current].places() ? 1 : below.top(), x, y + 1, z)
+                && above.passable() && world.canPlace(x, y, z)) {
+            offer(x, y + 1, z, head + Costs.PILLAR + nearDanger(x, y + 1, z), Move.PILLAR);
+        }
         if (below.water()) {
             offer(x, y - 1, z, Costs.WATER, Move.SWIM_DOWN);
         } else if (below.climbable()) {
@@ -320,6 +329,12 @@ public final class Search {
                 land(x, y, z, dig, Move.DIG_DOWN);
             }
         }
+    }
+
+    /** Whether the player has a block left to place against the full one they stand on. */
+    private boolean canPlace(int x, int y, int z, double top, int nx, int ny, int nz) {
+        return top == 1 && placed[current] < skills.blocks()
+                && !skills.refused().test(new Leap(new Pos(x, y, z), new Pos(nx, ny, nz)));
     }
 
     /** A fall speeds up, so its second half takes less time than its first. */
@@ -368,13 +383,13 @@ public final class Search {
         if (c.breakTicks() == INF) {
             return INF;
         }
-        double cost = c.breakTicks() * digFactor + Costs.BREAK_EXTRA;
+        double cost = effort(c);
         int up = y + 1;
         for (Cell above = cell(x, up, z); above.falling(); above = cell(x, ++up, z)) {
             if (above.breakTicks() == INF) {
                 return INF;
             }
-            cost += above.breakTicks() * digFactor + Costs.BREAK_EXTRA;
+            cost += effort(above);
         }
         boolean flood = false;
         for (int i = 0; i < 5; i++) {
@@ -385,6 +400,10 @@ public final class Search {
             flood |= side.water();
         }
         return flood ? cost + Costs.FLOODING : cost;
+    }
+
+    private double effort(Cell c) {
+        return (c.breakTicks() * digFactor + Costs.BREAK_EXTRA) * c.effort();
     }
 
     private Cell cell(int x, int y, int z) {
@@ -420,6 +439,7 @@ public final class Search {
         f[n] = total + greed * goal.estimate(x, y, z);
         submerged[n] = held;
         parent[n] = current;
+        placed[n] = current < 0 ? 0 : placed[current] + (move.places() ? 1 : 0);
         moves[n] = move;
         if (heapSlot[n] < 0) {
             if (heapSize == heap.length) {
@@ -458,6 +478,7 @@ public final class Search {
         f = Arrays.copyOf(f, size);
         submerged = Arrays.copyOf(submerged, size);
         parent = Arrays.copyOf(parent, size);
+        placed = Arrays.copyOf(placed, size);
         moves = Arrays.copyOf(moves, size);
         heapSlot = Arrays.copyOf(heapSlot, size);
     }

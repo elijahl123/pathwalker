@@ -14,7 +14,7 @@ public record Step(Pos pos, Move move) {
         int x = pos.x(), y = pos.y(), z = pos.z();
         switch (move) {
             case START, DIAGONAL, LEAP -> { }
-            case WALK -> {
+            case WALK, BRIDGE -> {
                 out.add(new Pos(x, y + 1, z));
                 out.add(new Pos(x, y, z));
             }
@@ -29,7 +29,7 @@ public record Step(Pos pos, Move move) {
                 }
             }
             case DIG_DOWN -> out.add(new Pos(x, from.y() - 1, z));
-            case SWIM_UP, CLIMB_UP -> out.add(new Pos(x, y + 1, z));
+            case SWIM_UP, CLIMB_UP, PILLAR -> out.add(new Pos(x, y + 1, z));
             case SWIM_DOWN, CLIMB_DOWN -> out.add(new Pos(x, y, z));
         }
         return out;

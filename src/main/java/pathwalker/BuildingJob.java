@@ -18,6 +18,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.player.Inventory;
@@ -27,6 +28,7 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
@@ -57,6 +59,8 @@ final class BuildingJob implements Job {
     /** A little less than the height of a jump. */
     private static final double JUMP = 1.1;
     private static final int MAX_TRIES = 6;
+    private static final double CENTERED = 0.06;
+    private static final int MAX_CENTERING = 20;
     private static final int MAX_TROUBLE = 60;
     private static final List<Item> STONES = List.of(Items.COBBLESTONE, Items.COBBLED_DEEPSLATE, Items.BLACKSTONE);
 
@@ -111,6 +115,7 @@ final class BuildingJob implements Job {
     private final Map<BlockPos, Integer> tries = new HashMap<>();
     private final Set<Refusal> refusals = new HashSet<>();
     private int trouble;
+    private int centering;
     private int pause;
 
     BuildingJob(Walker walker, Config config, Waypoints waypoints, CraftPlanner<Item> planner, String name,
@@ -420,7 +425,7 @@ final class BuildingJob implements Job {
 
     private void craft(Minecraft client, Item item, int amount) {
         part = new CraftingJob(walker, config, waypoints, planner, item, amount,
-                p -> bench != null && p.equals(new Pos(bench.getX(), bench.getY(), bench.getZ())), problem -> {
+                p -> bench != null && p.equals(new Pos(bench.getX(), bench.getY(), bench.getZ())), false, problem -> {
             part.close();
             part = null;
             if (problem != null) {
@@ -509,9 +514,20 @@ final class BuildingJob implements Job {
             return;
         }
         List<House.Piece> next = house.next(level);
-        if (!act(client, player, tasks(next))) {
+        if (!act(client, player, tasks(next)) && !act(client, player, digs(leaves(level, next.get(0).pos())))) {
             stop(client, "I can't find a place to put the block at " + next.get(0).pos().toShortString() + " from.");
         }
+    }
+
+    /** Natural leaves around the house, which can hide the place for a block, beginning with the closest to it. */
+    private List<BlockPos> leaves(Level level, BlockPos pos) {
+        int far = House.RADIUS + 2;
+        var keep = WorldView.protection(config);
+        return BlockPos.betweenClosedStream(house.middle().offset(-far, 0, -far), house.middle().offset(far, House.RADIUS + 4, far))
+                .filter(p -> {
+                    BlockState state = level.getBlockState(p);
+                    return state.is(BlockTags.LEAVES) && !state.getValueOrElse(LeavesBlock.PERSISTENT, false) && !keep.test(state);
+                }).map(BlockPos::immutable).sorted(Comparator.comparingDouble(p -> p.distSqr(pos))).toList();
     }
 
     private static List<Task> digs(List<BlockPos> blocks) {
@@ -538,12 +554,21 @@ final class BuildingJob implements Job {
             }
         }
         if (!heading.isEmpty()) {
-            // It looked good from afar, but it isn't.
-            boolean jumped = canJump(player, here) && tasks.stream().anyMatch(t -> canDo(player, here.raised(), t, true));
-            if (!jumped) {
-                badStands.add(here.feet);
+            Pos feet = new Pos(here.feet.getX(), here.feet.getY(), here.feet.getZ());
+            if (Walker.flatDistance(player, feet) > CENTERED && ++centering < MAX_CENTERING) {
+                // The place was judged from the middle of the block.
+                Walker.steer(client.options, player, feet.x() + 0.5, feet.z() + 0.5);
+                return true;
             }
+            // It looked good from afar, but it isn't.
             heading = List.of();
+            if (canJump(player, here) && tasks.stream().anyMatch(t -> canDo(player, here.raised(), t, true))) {
+                // Or only from a little higher up.
+                jumpFor = tasks;
+                jumping = JUMP_TICKS;
+                return true;
+            }
+            badStands.add(here.feet);
         }
         List<Stand> stands = stands(player);
         if (go(client, stands.stream().filter(s -> tasks.stream().anyMatch(t -> canDo(player, s, t, false))).toList())) {
@@ -564,6 +589,7 @@ final class BuildingJob implements Job {
             return false;
         }
         trouble++;
+        centering = 0;
         heading = stands;
         walker.travel(client, new Target.Spot("a place to build from", new Goal.AnyOf(stands.stream()
                 .map(s -> new Pos(s.feet.getX(), s.feet.getY(), s.feet.getZ())).toList())));

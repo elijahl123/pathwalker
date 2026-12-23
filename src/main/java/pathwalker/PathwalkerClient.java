@@ -25,6 +25,7 @@ public final class PathwalkerClient implements ClientModInitializer {
                     CraftCommand.register(dispatcher, config, walker, waypoints);
                     BuildCommand.register(dispatcher, config, walker, waypoints);
                     HuntCommand.register(dispatcher, config, walker, waypoints);
+                    GuardCommand.register(dispatcher, config);
                     WaypointCommand.register(dispatcher, walker, waypoints);
                 });
         ClientTickEvents.START_CLIENT_TICK.register(walker::tick);
