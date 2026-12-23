@@ -6,8 +6,10 @@ import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 import javax.imageio.ImageIO;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
@@ -19,6 +21,9 @@ import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.stats.Stats;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -47,10 +52,12 @@ public class WalkerGameTest implements FabricClientGameTest {
             world = singleplayer;
             singleplayer.getConnection().waitForChunksRender();
             server("gamerule minecraft:advance_time false");
+            server("gamerule minecraft:spawn_mobs false");
             server("difficulty peaceful");
             scenarios();
         }
-        if (selected("far terrain") || selected("craft terrain") || selected("mine terrain")) {
+        if (selected("far terrain") || selected("craft terrain") || selected("mine terrain")
+                || selected("build terrain") || selected("hunt terrain")) {
             runTerrain();
         }
         PathwalkerClient.LOGGER.info("SCENARIOS {} passed, {} failed {}", passed, failures.size(), failures);
@@ -65,7 +72,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             world = singleplayer;
             singleplayer.getConnection().waitForChunksRender();
             server("difficulty peaceful");
-            if (selected("terrain")) {
+            if (selected("walk terrain")) {
                 terrain();
             }
             if (selected("far terrain")) {
@@ -76,6 +83,12 @@ public class WalkerGameTest implements FabricClientGameTest {
             }
             if (selected("mine terrain")) {
                 mineTerrain();
+            }
+            if (selected("build terrain")) {
+                buildTerrain();
+            }
+            if (selected("hunt terrain")) {
+                huntTerrain();
             }
         }
     }
@@ -553,6 +566,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             fill(0, 1, 0, 0, 3, 0, "oak_log");
             fill(0, 4, 0, 0, 5, 0, "air");
             server("tp @p 0.5 104 0.5");
+            context.waitTicks(15);
             server("give @p minecraft:cobblestone 8");
             server("give @p minecraft:oak_planks 4");
             go("craft in a treetop", "craft furnace", 800);
@@ -568,6 +582,221 @@ public class WalkerGameTest implements FabricClientGameTest {
             context.waitTicks(15);
             go("mines under water", "mine iron_ore 3", 3000);
             check("three iron from the bottom", carried("raw_iron") >= 3);
+        });
+
+        scenario("build from finished parts", () -> {
+            meadow();
+            giveHouse();
+            command("wp add home 2 101 -3");
+            go("build from finished parts", "build starter_home home", 3000);
+            house("finished parts", 2, 1, -3);
+            check("nothing left over", carried("oak_planks") + carried("oak_log") + carried("chest") == 0);
+            lookFrom(2, 1, -2, 2, 1, -5);
+            context.takeScreenshot("build-inside");
+            command("goto pos 5 101 6");
+            context.waitTicks(80);
+            check("can leave by the door", context.computeOnClient(c -> c.player.getBlockZ() > 0));
+            command("goto stop");
+            lookFrom(8, 1, 5, 2, 2, -3);
+            context.takeScreenshot("build-outside");
+            check(buildProblem("home"), buildProblem("home").contains("already finished"));
+        });
+
+        scenario("build crafts the parts", () -> {
+            meadow();
+            server("give @p minecraft:oak_log 41");
+            server("give @p minecraft:cobblestone 8");
+            server("give @p minecraft:red_wool 3");
+            command("wp add home 2 101 -3");
+            go("build crafts the parts", "build starter_home home", 5000);
+            house("crafted parts", 2, 1, -3);
+            check("the table went into the house", blocks("crafting_table", -14, 1, -14, 14, 5, 14) == 1);
+            check("41 logs are just enough", carried("oak_log") == 0);
+        });
+
+        scenario("build gathers materials", () -> {
+            meadow();
+            fill(-13, -1, 8, -7, 0, 13, "stone");
+            // Frightened sheep would run off the platform.
+            pen();
+            server("place feature minecraft:oak 9 " + (Y + 1) + " 9");
+            server("place feature minecraft:oak 9 " + (Y + 1) + " 3");
+            server("summon minecraft:sheep -9 101 2 {Color:0b}");
+            server("summon minecraft:sheep -11 101 0 {Color:15b}");
+            server("summon minecraft:sheep -9 101 -2 {Color:0b}");
+            server("summon minecraft:sheep -11 101 4 {Color:0b}");
+            server("give @p minecraft:oak_log 36");
+            command("wp add home 0 101 -7");
+            go("build gathers materials", "build starter_home home", 9000);
+            house("gathered", 0, 1, -7);
+        });
+
+        scenario("build shears sheep", () -> {
+            meadow();
+            giveHouse();
+            pen();
+            server("clear @p minecraft:white_bed");
+            server("give @p minecraft:shears");
+            server("give @p minecraft:oak_log 2");
+            server("summon minecraft:sheep -9 101 2 {Color:0b}");
+            server("summon minecraft:sheep -11 101 0 {Color:0b}");
+            server("summon minecraft:sheep -9 101 -2 {Color:0b}");
+            command("wp add home 2 101 -3");
+            go("build shears sheep", "build starter_home home", 5000);
+            house("sheared", 2, 1, -3);
+            check("the sheep live", context.computeOnClient(c -> {
+                int sheep = 0;
+                for (var e : c.level.entitiesForRendering()) {
+                    sheep += e.getType().toString().contains("sheep") ? 1 : 0;
+                }
+                return sheep == 3;
+            }));
+        });
+
+        scenario("build on uneven ground", () -> {
+            meadow();
+            fill(-2, 1, -14, 14, 1, -4, "grass_block");
+            fill(-2, 2, -14, 14, 2, -5, "grass_block");
+            fill(1, 3, -14, 14, 3, -5, "grass_block");
+            fill(-14, 0, -14, -1, 0, 14, "air");
+            fill(-14, -1, -14, -1, -1, 14, "air");
+            fill(-14, -2, -14, -1, -2, 14, "grass_block");
+            giveHouse();
+            command("wp add home 1 101 -3");
+            go("build on uneven ground", "build starter_home home", 5000);
+            house("uneven", 1, 1, -3);
+        });
+
+        scenario("build where a tree stands", () -> {
+            meadow();
+            server("place feature minecraft:oak 1 " + (Y + 1) + " -4");
+            server("place feature minecraft:oak 4 " + (Y + 1) + " -1");
+            giveHouse();
+            command("wp add home 2 101 -3");
+            go("build where a tree stands", "build starter_home home", 5000);
+            context.takeScreenshot("build-tree");
+            house("tree", 2, 1, -3);
+        });
+
+        scenario("build continues where it stopped", () -> {
+            meadow();
+            giveHouse();
+            command("wp add home 2 101 -3");
+            command("wp protect home 8");
+            command("build starter_home home");
+            context.waitTicks(1000);
+            command("build stop");
+            check("stopped half way", blocks("oak_planks", -14, 0, -14, 14, 5, 14) > 20
+                    && blocks("oak_planks", -14, 0, -14, 14, 5, 14) < 84);
+            go("build continues", "build starter_home home", 3000);
+            house("continued", 2, 1, -3);
+            command("wp protect home off");
+        });
+
+        scenario("build in creative mode", () -> {
+            meadow();
+            server("gamemode creative @p");
+            context.waitTicks(5);
+            command("wp add home 2 101 -3");
+            go("build in creative mode", "build starter_home home", 3000);
+            house("creative", 2, 1, -3);
+        });
+
+        scenario("build refuses", () -> {
+            meadow();
+            command("wp add home 2 101 -3");
+            String log = buildProblem("home");
+            check(log, log.contains("1 wood log"));
+            server("give @p minecraft:birch_log");
+            context.waitTicks(5);
+            check("one log is enough to start", buildProblem("home") == null);
+            fill(3, 1, -2, 3, 1, -2, "cobblestone");
+            String wall = buildProblem("home");
+            check(wall, wall.contains("Cobblestone") && wall.contains("in the way"));
+            go("build with a wall in the way", "build starter_home home", 100);
+            block("wall stands", 3, 1, -2, "cobblestone");
+            fill(3, 1, -2, 3, 1, -2, "water");
+            String water = buildProblem("home");
+            check(water, water.contains("water"));
+        });
+
+        scenario("hunt cows and return", () -> {
+            meadow();
+            pen();
+            server("give @p minecraft:wooden_sword");
+            server("give @p minecraft:iron_sword");
+            server("summon minecraft:cow 8 101 2");
+            server("summon minecraft:cow 9 101 -6");
+            server("summon minecraft:cow -9 101 8");
+            server("summon minecraft:cow 4 101 4 {Age:-20000}");
+            server("summon minecraft:cow 4 101 -4 {CustomName:\"Bessie\"}");
+            command("wp add base 0 101 -9");
+            go("hunt cows", "hunt cow 2 return base", 1500);
+            at("hunt cows", 0, Y + 1, -9);
+            check("one cow, the calf and Bessie are left", mobs("cow") == 3);
+            check("picked up beef", carried("beef") >= 2);
+            check("used the better sword", context.computeOnClient(c ->
+                    c.player.getInventory().getSelectedItem().getItem().toString().contains("iron_sword")));
+        });
+
+        scenario("hunt more than there are", () -> {
+            meadow();
+            pen();
+            command("goto set range 40");
+            server("summon minecraft:chicken 8 101 2");
+            server("summon minecraft:chicken 9 101 -6");
+            // Fenced in, or it may wander out of the protected area.
+            fill(-12, 1, -12, -8, 1, -8, "oak_fence");
+            fill(-11, 1, -11, -9, 1, -9, "air");
+            server("summon minecraft:chicken -10 101 -10");
+            command("wp add yard -10 101 -10");
+            command("wp protect yard 2");
+            command("wp add base 0 101 -9");
+            go("hunt chickens", "hunt chicken 5 return base", 2500);
+            at("hunt chickens", 0, Y + 1, -9);
+            check("the one in the protected area lives", mobs("chicken") == 1);
+            command("wp remove yard");
+            command("goto set range unlimited");
+        });
+
+        scenario("hunt zombies", () -> {
+            night();
+            server("give @p minecraft:stone_sword");
+            for (int i = 0; i < 5; i++) {
+                server("summon minecraft:zombie 10 101 " + (i * 5 - 10) + " {IsBaby:0b}");
+            }
+            fight("hunt zombies", "hunt zombie 5", 2000);
+            check("no zombies are left", mobs("zombie") == 0);
+        });
+
+        scenario("hunt creepers", () -> {
+            night();
+            server("give @p minecraft:stone_sword");
+            server("summon minecraft:creeper 10 101 3");
+            server("summon minecraft:creeper 8 101 -9");
+            server("summon minecraft:creeper -9 101 6");
+            int before = killed(EntityTypes.CREEPER);
+            fight("hunt creepers", "hunt creeper 3", 2000);
+            check("no creepers are left", mobs("creeper") == 0);
+            int killed = killed(EntityTypes.CREEPER) - before;
+            check("the creepers were killed before they blew up: " + killed + " of 3", killed >= 2);
+        });
+
+        scenario("hunt skeletons", () -> {
+            night();
+            server("give @p minecraft:iron_sword");
+            server("item replace entity @p armor.chest with minecraft:iron_chestplate");
+            server("summon minecraft:skeleton 10 101 3 {equipment:{mainhand:{id:\"minecraft:bow\"}}}");
+            server("summon minecraft:skeleton 8 101 -9 {equipment:{mainhand:{id:\"minecraft:bow\"}}}");
+            fight("hunt skeletons", "hunt skeleton 2", 2000);
+            check("no skeletons are left", mobs("skeleton") == 0);
+        });
+
+        scenario("hunt refuses", () -> {
+            go("hunt zombies in peaceful", "hunt zombie 1", 20);
+            check("nothing started", lastTicks == 0);
+            go("hunt a boat", "hunt oak_boat 1", 20);
+            check("a boat is no mob", lastTicks == 0);
         });
 
         scenario("craft can be stopped", () -> {
@@ -610,9 +839,10 @@ public class WalkerGameTest implements FabricClientGameTest {
             Commands.registerVanillaCommands(game, Commands.CommandSelection.ALL, Commands.createValidationContext());
             List<String> builtIn = game.getRoot().getChildren().stream().map(node -> node.getName()).toList();
             check("none of the " + builtIn.size() + " built-in commands has the same name",
-                    builtIn.contains("waypoint") && List.of("goto", "mine", "wp", "craft").stream().noneMatch(builtIn::contains));
+                    builtIn.contains("waypoint") && List.of("goto", "mine", "wp", "craft", "build", "hunt").stream().noneMatch(builtIn::contains));
             for (String[] c : new String[][] {{"goto", "block", "waypoint"}, {"goto protect", "add"},
-                    {"mine", "stop", "minecraft:stone"}, {"craft", "stop", "minecraft:ladder"}, {"wp", "add", "remove", "list", "protect"}}) {
+                    {"mine", "stop", "minecraft:stone"}, {"craft", "stop", "minecraft:ladder"},
+                    {"build", "stop", "starter_home"}, {"hunt", "stop", "minecraft:zombie"}, {"wp", "add", "remove", "list", "protect"}}) {
                 List<String> offered = suggestions(c[0] + " ");
                 check(c[0] + " offers its arguments " + offered.stream().limit(9).toList(),
                         offered.containsAll(List.of(c).subList(1, c.length)));
@@ -621,6 +851,8 @@ public class WalkerGameTest implements FabricClientGameTest {
             check("protect offers waypoints", suggestions("wp protect ").contains("camp")
                     && suggestions("wp protect camp ").contains("off"));
             check("mine offers waypoints", suggestions("mine stone 3 return ").contains("camp"));
+            check("hunt offers waypoints", suggestions("hunt cow 3 return ").contains("camp"));
+            check("hunt leaves out what is not a mob", !suggestions("hunt ").contains("minecraft:arrow"));
             command("wp remove camp");
         });
 
@@ -708,7 +940,8 @@ public class WalkerGameTest implements FabricClientGameTest {
             int parts = Integer.parseInt(part[1]);
             return !name.contains("terrain") && Math.floorMod(name.hashCode(), parts) == Integer.parseInt(part[0]) - 1;
         }
-        return ONLY.startsWith("!") ? !name.contains(ONLY.substring(1)) : name.contains(ONLY);
+        return ONLY.startsWith("!") ? !name.contains(ONLY.substring(1))
+                : Arrays.stream(ONLY.split(",", -1)).anyMatch(name::contains);
     }
 
     /** Runs one scenario on a clean arena. */
@@ -797,6 +1030,55 @@ public class WalkerGameTest implements FabricClientGameTest {
         context.takeScreenshot("terrain-mine-end");
     }
 
+    /** A whole house in ordinary generated terrain, with nothing but one log to begin with. */
+    private void buildTerrain() {
+        server("gamemode survival @p");
+        server("clear @p");
+        String[] ground = ground().split(" ");
+        server("tp @p " + String.join(" ", ground));
+        context.waitTicks(100);
+        // The nearest place that is flat and free enough.
+        BlockPos spot = context.computeOnClient(c -> {
+            for (BlockPos p : BlockPos.withinManhattan(c.player.blockPosition(), 48)) {
+                if (c.level.getBlockState(p).isAir() && c.level.getBlockState(p.below()).is(Blocks.GRASS_BLOCK)
+                        && new House(p).problem(c.level, s -> false, Set.of()) == null) {
+                    return p.immutable();
+                }
+            }
+            return c.player.blockPosition();
+        });
+        for (int i = 0; i < 4; i++) {
+            server("execute positioned " + (spot.getX() - 40) + " 0 " + (spot.getZ() - 30 + i * 3)
+                    + " positioned over motion_blocking run summon minecraft:sheep ~ ~ ~ {Color:0b}");
+        }
+        server("give @p minecraft:oak_log");
+        command("wp add home " + spot.getX() + " " + spot.getY() + " " + spot.getZ());
+        go("terrain build", "build starter_home home", 40000);
+        house("terrain", spot.getX(), spot.getY() - Y, spot.getZ());
+        lookFrom(spot.getX() + 6, spot.getY() - Y + 3, spot.getZ() + 8, spot.getX(), spot.getY() - Y + 1, spot.getZ());
+        context.takeScreenshot("terrain-build-end");
+    }
+
+    /** Monsters at night in ordinary generated terrain, as they appear there by themselves. */
+    private void huntTerrain() {
+        server("gamemode survival @p");
+        server("clear @p");
+        server("tp @p " + ground());
+        server("give @p minecraft:iron_sword");
+        for (String[] piece : new String[][] {{"head", "helmet"}, {"chest", "chestplate"}, {"legs", "leggings"}, {"feet", "boots"}}) {
+            server("item replace entity @p armor." + piece[0] + " with minecraft:iron_" + piece[1]);
+        }
+        server("time set midnight");
+        server("difficulty easy");
+        context.waitTicks(200);
+        command("wp add base");
+        BlockPos base = context.computeOnClient(c -> c.player.blockPosition());
+        fight("terrain hunt", "hunt zombie 3 return base", 12000);
+        check("back from the hunt", context.computeOnClient(c -> c.player.blockPosition().equals(base)));
+        server("difficulty peaceful");
+        server("time set noon");
+    }
+
     /** Targets far beyond the loaded area of an ordinary generated world. */
     private void farTerrain() {
         server("gamemode survival @p");
@@ -830,6 +1112,8 @@ public class WalkerGameTest implements FabricClientGameTest {
 
     /** A clean floating platform with the player at its start, so that no scenario affects the next. */
     private void arena() {
+        server("difficulty peaceful");
+        server("time set noon");
         server("kill @e[type=!minecraft:player]");
         server("gamemode survival @p");
         server("clear @p");
@@ -837,6 +1121,83 @@ public class WalkerGameTest implements FabricClientGameTest {
         server("fill -14 101 -14 14 115 14 minecraft:air");
         server("tp @p 0.5 101 0.5 0 0");
         context.waitTicks(25);
+    }
+
+    /** Turns the platform into a field of grass. */
+    private void meadow() {
+        fill(-14, -2, -14, 14, -1, 14, "dirt");
+        fill(-14, 0, -14, 14, 0, 14, "grass_block");
+    }
+
+    /** A walled field on which monsters stay alive. */
+    private void night() {
+        meadow();
+        pen();
+        server("time set midnight");
+        server("difficulty easy");
+        context.waitTicks(5);
+    }
+
+    /** How many mobs of a kind the player has killed so far. */
+    private int killed(EntityType<?> type) {
+        return world.getServer().computeOnServer(server -> server.getPlayerList().getPlayers().get(0).getStats()
+                .getValue(Stats.ENTITY_KILLED.get(type)));
+    }
+
+    private long mobs(String type) {
+        return context.computeOnClient(c -> {
+            long count = 0;
+            for (var e : c.level.entitiesForRendering()) {
+                count += e.isAlive() && e.getType() == BuiltInRegistries.ENTITY_TYPE.getValue(Identifier.withDefaultNamespace(type)) ? 1 : 0;
+            }
+            return count;
+        });
+    }
+
+    private void pen() {
+        fill(-14, 1, -14, 14, 2, -14, "bedrock");
+        fill(-14, 1, 14, 14, 2, 14, "bedrock");
+        fill(-14, 1, -14, -14, 2, 14, "bedrock");
+        fill(14, 1, -14, 14, 2, 14, "bedrock");
+    }
+
+    private void giveHouse() {
+        for (String item : List.of("oak_planks 84", "oak_log 12", "chest 2", "furnace", "crafting_table", "oak_door",
+                "white_bed")) {
+            server("give @p minecraft:" + item);
+        }
+    }
+
+    /** Checks every part of a starter home built around this place. */
+    private void house(String name, int x, int y, int z) {
+        check(name + ": 84 planks", blocks("oak_planks", x - 2, y - 1, z - 2, x + 2, y + 3, z + 2) == 84);
+        check(name + ": 12 logs", blocks("oak_log", x - 2, y, z - 2, x + 2, y + 2, z + 2) == 12);
+        for (int dx = -2; dx <= 2; dx += 4) {
+            for (int dz = -2; dz <= 2; dz += 4) {
+                block(name + ": upright log", x + dx, y + 2, z + dz, "oak_log}[axis=y]");
+            }
+        }
+        block(name + ": furnace", x + 1, y, z + 1, "furnace}[facing=west");
+        block(name + ": chest", x + 1, y, z, "chest}[facing=west,type=left");
+        block(name + ": other half", x + 1, y, z - 1, "chest}[facing=west,type=right");
+        block(name + ": table", x - 1, y, z + 1, "crafting_table");
+        check(name + ": bed", context.computeOnClient(c -> c.level.getBlockState(new BlockPos(x - 1, Y + y, z - 1))
+                .toString().contains("_bed}[facing=north,occupied=false,part=head]")));
+        block(name + ": door", x, y, z + 2, "oak_door");
+        check(name + ": nothing else inside", blocks("air", x - 1, y, z - 1, x + 1, y + 2, z + 1) == 27 - 6);
+    }
+
+    private void lookFrom(int x, int y, int z, int tx, int ty, int tz) {
+        server("tp @p " + x + ".5 " + (Y + y) + " " + z + ".5 facing " + tx + " " + (Y + ty) + " " + tz);
+        context.waitTicks(20);
+    }
+
+    private String buildProblem(String waypoint) {
+        return context.computeOnClient(c -> {
+            var w = PathwalkerClient.waypoints.here(c).get(waypoint);
+            return new BuildingJob(PathwalkerClient.walker, PathwalkerClient.config, PathwalkerClient.waypoints,
+                    Recipes.of(c).planner(), waypoint, w, new House(new BlockPos(w.x(), w.y(), w.z()))).problem(c.player);
+        });
     }
 
     private void wall(String block) {
@@ -890,6 +1251,17 @@ public class WalkerGameTest implements FabricClientGameTest {
     }
 
     private void go(String name, String command, int limit) {
+        run(name, command, limit);
+        check(name + " was not hurt", lowestHealth == 20 && lowestAir > 0);
+    }
+
+    /** Like {@link #go}, but getting hurt is fine as long as the player lives and finishes. */
+    private void fight(String name, String command, int limit) {
+        run(name, command, limit);
+        check(name + " was survived", lowestHealth > 6);
+    }
+
+    private void run(String name, String command, int limit) {
         context.waitTicks(5);
         command(command);
         int ticks = 0;
@@ -908,7 +1280,6 @@ public class WalkerGameTest implements FabricClientGameTest {
         lastTicks = ticks;
         PathwalkerClient.LOGGER.info("SCENARIO {} took {} ticks, lowest health {}, lowest air {}", name, ticks,
                 lowestHealth, lowestAir);
-        check(name + " was not hurt", lowestHealth == 20 && lowestAir > 0);
         if (ticks >= limit) {
             context.takeScreenshot(name.replace(' ', '-'));
             check(name + " finished in time at " + context.computeOnClient(c -> c.player.position()), false);

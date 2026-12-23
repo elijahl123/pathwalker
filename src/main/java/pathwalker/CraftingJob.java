@@ -8,6 +8,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
@@ -62,6 +64,8 @@ final class CraftingJob implements Job {
     private final CraftPlanner<Item> planner;
     private final Item item;
     private final int amount;
+    private final Predicate<Pos> usable;
+    private final Consumer<String> then;
     private final Target.Block table;
 
     private final Deque<CraftPlanner.Step<Item>> steps = new ArrayDeque<>();
@@ -82,13 +86,26 @@ final class CraftingJob implements Job {
     private boolean open;
 
     CraftingJob(Walker walker, Config config, Waypoints waypoints, CraftPlanner<Item> planner, Item item, int amount) {
+        this(walker, config, waypoints, planner, item, amount, p -> true, null);
+    }
+
+    /**
+     * Crafting as a part of another job.
+     *
+     * @param usable which crafting tables may be used. No new one is placed
+     * @param then   called at the end, with the reason if it ended early or else null
+     */
+    CraftingJob(Walker walker, Config config, Waypoints waypoints, CraftPlanner<Item> planner, Item item, int amount,
+                Predicate<Pos> usable, Consumer<String> then) {
         this.walker = walker;
         this.config = config;
         this.waypoints = waypoints;
         this.planner = planner;
         this.item = item;
         this.amount = amount;
-        this.table = new Target.Block("a crafting table", state -> state.is(Blocks.CRAFTING_TABLE), p -> true,
+        this.usable = usable;
+        this.then = then;
+        this.table = new Target.Block("a crafting table", state -> state.is(Blocks.CRAFTING_TABLE), usable,
                 TABLE_RANGE);
     }
 
@@ -170,7 +187,11 @@ final class CraftingJob implements Job {
             return;
         }
         if (made >= amount) {
-            walker.done(client, "Crafted " + made + " " + Recipes.name(item) + ".");
+            if (then != null) {
+                then.accept(null);
+            } else {
+                walker.done(client, "Crafted " + made + " " + Recipes.name(item) + ".");
+            }
             return;
         }
         String problem = problem(player);
@@ -187,6 +208,10 @@ final class CraftingJob implements Job {
     }
 
     private void stop(Minecraft client, String reason) {
+        if (then != null) {
+            then.accept(reason);
+            return;
+        }
         walker.stop(client, (made > 0 ? "Crafted " + made + " of " + amount + " " + Recipes.name(item) + ". " : "") + reason);
     }
 
@@ -212,6 +237,10 @@ final class CraftingJob implements Job {
             walker.travel(client, table);
             return;
         }
+        if (then != null) {
+            stop(client, "I can't get to the crafting table.");
+            return;
+        }
         if (plan.left().getOrDefault(Items.CRAFTING_TABLE, 0) > 0) {
             place(client, player);
             return;
@@ -229,7 +258,7 @@ final class CraftingJob implements Job {
         BlockPos feet = player.blockPosition();
         for (BlockPos p : BlockPos.withinManhattan(feet, 2 * reach)) {
             if (player.level().getBlockState(p).is(Blocks.CRAFTING_TABLE) && !badTables.contains(p)
-                    && walker.canUse(player, p)) {
+                    && usable.test(new Pos(p.getX(), p.getY(), p.getZ())) && walker.canUse(player, p)) {
                 return p.immutable();
             }
         }
@@ -311,7 +340,7 @@ final class CraftingJob implements Job {
                 && !box.intersects(player.getBoundingBox()) && level.getEntities(player, box).isEmpty();
     }
 
-    private static int findInInventory(LocalPlayer player, Item wanted) {
+    static int findInInventory(LocalPlayer player, Item wanted) {
         for (int slot = 0; slot < STORAGE_SLOTS; slot++) {
             ItemStack stack = player.getInventory().getItem(slot);
             if (stack.is(wanted) && isPlain(stack)) {
@@ -479,11 +508,11 @@ final class CraftingJob implements Job {
     }
 
     /** Named, enchanted, worn or filled items are never used up. */
-    private static boolean isPlain(ItemStack stack) {
+    static boolean isPlain(ItemStack stack) {
         return !stack.isEmpty() && stack.getComponentsPatch().isEmpty();
     }
 
-    private static Map<Item, Integer> carried(LocalPlayer player) {
+    static Map<Item, Integer> carried(LocalPlayer player) {
         Inventory inventory = player.getInventory();
         Map<Item, Integer> items = new LinkedHashMap<>();
         for (int slot = 0; slot < STORAGE_SLOTS; slot++) {

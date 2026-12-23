@@ -9,7 +9,7 @@ falls with a water bucket and, when that is quicker, digging with the best tool 
 1. Use Fabric Loader 0.20.1 or newer for Minecraft 26.4.1.
 2. Put Fabric API for 26.4.1 (built against 0.170.1+26.4.1) in your `mods` folder:
    https://modrinth.com/mod/fabric-api/versions
-3. Put `pathwalker-mc26.4.1-1.6.0.jar` in the same folder and start the Fabric profile.
+3. Put `pathwalker-mc26.4.1-1.8.0.jar` in the same folder and start the Fabric profile.
 
 The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Application Support/minecraft` on macOS.
 
@@ -27,9 +27,14 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/mine diamond_ore 10` | Find and break 10 of a block and pick up the drops. Tags work too |
 | `/mine diamond_ore 10 return home` | The same, then walk to the waypoint `home` |
 | `/mine stop` | Take back control |
+| `/hunt zombie 5` | Find and kill 5 of a mob and pick up the drops |
+| `/hunt cow 3 return home` | The same, then walk to the waypoint `home` |
+| `/hunt stop` | Take back control |
 | `/craft stone_pickaxe` | Craft an item from your inventory, or list what is missing |
 | `/craft ladder 9` | Craft at least 9 |
 | `/craft stop` | Take back control |
+| `/build starter_home home` | Build a small house at the waypoint `home`, getting whatever is missing |
+| `/build stop` | Take back control. The same command goes on later |
 | `/wp add home` | Save where you stand. Add coordinates to save another place |
 | `/wp protect home 20` | Break nothing within 20 blocks east, west, north and south of it, at any height |
 | `/wp protect home 20 35` | The same with 20 blocks along X and 35 along Z |
@@ -86,6 +91,19 @@ Blocks on the never-break list are never mined.
 Waypoints are kept for each world or server in `config/pathwalker-waypoints.json`. You can only travel to one in the
 dimension you are in. Save them on solid ground: a treetop can't be reached again without placing blocks.
 
+## Hunting
+
+The command is `/hunt` because Minecraft has its own `/kill`. The amount is the number of mobs killed by you. It
+fights with the sword or axe in your inventory that does the most damage over time, keeps its distance between blows, and
+runs from a creeper whose fuse is lit until it goes out. Creepers that come in a group may still blow up, and those do not
+count. If another monster hurts you on the way, it fights that one as well. It does not put on armour or
+use a shield or bow, so dress for the fight first.
+
+Mobs with a name, on a lead or tame, young animals, and animals in protected areas are left alone. If no other is in sight, it
+walks around to look for one, up to 48 times 80 blocks or as far as `/goto set range` allows. When it finds no more, it
+still returns to the waypoint. With 5 hearts or fewer and nothing dangerous near, it waits for you to heal if you are fed well
+enough. At 3 hearts it stops where it is and does not return, so watch it at night.
+
 ## Crafting
 
 Parts you don't carry, such as planks and sticks, are made from what you do carry. If something is still missing, nothing
@@ -98,6 +116,26 @@ leaves that grew naturally are at the top, so log houses are left alone.
 
 Named, enchanted, damaged or filled items are never used up. Closing the crafting table stops it. In single player it
 knows every recipe of the world. On a server it knows the ones that come with the game.
+
+## Building
+
+`/build starter_home` puts a 5 by 5 house around a waypoint, with the waypoint in the middle of the floor and an oak door to
+the south: a floor, walls and roof of oak planks, oak logs in the corners, and a crafting table, furnace, double chest and bed
+inside. Save the waypoint where you stand on the ground.
+
+You need one log of any wood to begin with, or a crafting table. The table is made first and placed next to the site. Then
+it gets what you don't carry already: 41 oak logs from trees for a whole house, 8 stone and 3 wool of one colour. Without a
+pickaxe it makes a wooden one, which takes one or two logs more. Wool comes from the nearest sheep, by shearing if you carry
+shears and otherwise by killing them. Lambs, sheep with a name or on a lead, and sheep in protected areas are left alone. If
+none are in sight it walks around to look for some. Everything is made at the table, which then goes into the house. In
+creative mode it just builds.
+
+Only natural blocks such as grass, dirt, stone and trees are cleared away for it, also when the waypoint has a protected area.
+If anything else is in the way, or there is water next to the site or the ground drops by more than two blocks, it says so and
+doesn't build. It works in the Overworld only.
+
+When it stops for any reason, give the same command again: it finishes what is there. There is no light inside, so
+place a torch to keep monsters from appearing.
 
 ## Protected areas
 
@@ -120,11 +158,11 @@ exist in this dimension is searched for until you stop it.
 
 ## Limits
 
-- It never places blocks, so it cannot bridge gaps wider than one block or pillar up.
+- It places blocks only for `/build` and for a crafting table, so it cannot bridge gaps wider than one block or pillar up.
 - It plans through loaded chunks. A longer trip is made in stages, so it can meet a dead end that it could not see.
 - Mobs and players are only found while the game shows them to you, which for most is 100 to 160 blocks or less.
 - On a server, blocks are only found in loaded chunks, because the server does not tell anyone its seed.
-- It avoids lava, fire and similar, and comes up for air, but it does not fight or run from mobs or eat.
+- It avoids lava, fire and similar, and comes up for air, but it fights only during `/hunt`, and it never eats.
 - It opens wooden doors and gates. It does not use iron doors, trapdoors, boats or elytra.
 - Many multiplayer servers ban automatic movement. Check the rules before using it on one.
 

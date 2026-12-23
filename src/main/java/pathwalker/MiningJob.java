@@ -2,10 +2,8 @@ package pathwalker;
 
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -16,8 +14,6 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.item.FallingBlockEntity;
-import net.minecraft.world.entity.item.ItemEntity;
-import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Fallable;
 import net.minecraft.world.level.block.state.BlockState;
@@ -27,9 +23,6 @@ import pathwalker.core.Pos;
 
 /** Breaks a number of blocks of one kind, picks up what they drop and may walk to a waypoint afterwards. */
 final class MiningJob implements Job {
-    /** Dropped items can be picked up after half a second. */
-    private static final int DROP_TICKS = 14;
-    private static final int DROP_RADIUS = 6;
     private static final int SETTLE_TICKS = 10;
     private static final int MAX_WASTED_TRIPS = 8;
     private static final int MAX_MISSES = 20;
@@ -47,11 +40,9 @@ final class MiningJob implements Job {
     private final Target.Block target;
 
     private final Set<BlockPos> rejected = new HashSet<>();
-    /** Where blocks were broken since the last time all drops were picked up. */
-    private final List<BlockPos> broken = new ArrayList<>();
-    private final Map<Integer, Integer> dropTrips = new HashMap<>();
+    /** Knows where blocks were broken since the last time all drops were picked up. */
+    private final Pickup pickup;
     private Trip trip = Trip.NONE;
-    private ItemEntity drop;
     private BlockPos digging;
     private int digTicks;
     private int digLimit;
@@ -85,6 +76,7 @@ final class MiningJob implements Job {
     private MiningJob(Walker walker, Config config, Waypoints waypoints, String name, Set<Block> blocks,
                       Predicate<Pos> usable, int amount, Target home, Consumer<String> then) {
         this.walker = walker;
+        this.pickup = new Pickup(walker);
         this.config = config;
         this.name = name;
         this.blocks = blocks;
@@ -107,7 +99,7 @@ final class MiningJob implements Job {
     public void failed(String reason) {
         switch (trip) {
             case BLOCKS -> ended = reason;
-            case DROP -> dropTrips.put(drop.getId(), 2);
+            case DROP -> pickup.failed();
             case HOME -> {
                 homeFailed = true;
                 ended = reason;
@@ -135,7 +127,7 @@ final class MiningJob implements Job {
             return;
         }
         if (last == Trip.DROP) {
-            waiting = DROP_TICKS;
+            waiting = Pickup.DROP_TICKS;
         }
         if (digging != null) {
             dig(client, player);
@@ -145,7 +137,7 @@ final class MiningJob implements Job {
             walker.rest(client);
             return;
         }
-        if (mined < amount && ended == null && !broken.isEmpty() && !drops(player, false).isEmpty()) {
+        if (mined < amount && ended == null && pickup.isFull(player)) {
             ended = "Your inventory is full.";
         }
         if (mined < amount && ended == null) {
@@ -163,11 +155,12 @@ final class MiningJob implements Job {
             waiting--;
             return;
         }
-        if (!broken.isEmpty() && collect(client, player)) {
+        if (pickup.travel(client, player)) {
+            trip = Trip.DROP;
             return;
         }
-        leftBehind |= !broken.isEmpty() && !drops(player, false).isEmpty();
-        broken.clear();
+        leftBehind |= pickup.isFull(player);
+        pickup.clear();
         if (mined < amount && ended == null) {
             trip = Trip.BLOCKS;
             walker.travel(client, target);
@@ -223,12 +216,12 @@ final class MiningJob implements Job {
         if (!wanted(player.level().getBlockState(digging))) {
             walker.rest(client);
             settling = SETTLE_TICKS;
-            broken.add(digging);
+            pickup.add(digging);
             digging = null;
             mined++;
             wastedTrips = 0;
             target.progressed();
-            waiting = DROP_TICKS;
+            waiting = Pickup.DROP_TICKS;
             client.gui.hud.setOverlayMessage(Component.literal("Mined " + mined + " of " + amount + " " + name), false);
             return;
         }
@@ -248,7 +241,7 @@ final class MiningJob implements Job {
         if (settling == 0) {
             return false;
         }
-        BlockPos last = broken.get(broken.size() - 1);
+        BlockPos last = pickup.last();
         AABB column = new AABB(last).expandTowards(0, 12, 0).expandTowards(0, -2, 0);
         if (!player.level().getEntitiesOfClass(FallingBlockEntity.class, column).isEmpty()) {
             return true;
@@ -334,32 +327,5 @@ final class MiningJob implements Job {
         if (++wastedTrips > MAX_WASTED_TRIPS) {
             ended = "I can't safely break the others I found.";
         }
-    }
-
-    // Picking up
-
-    /** Sets off to the nearest dropped item. False when there is none left to pick up. */
-    private boolean collect(Minecraft client, LocalPlayer player) {
-        drop = drops(player, true).stream().filter(item -> dropTrips.getOrDefault(item.getId(), 0) < 2)
-                .min(Comparator.comparingDouble(item -> item.distanceToSqr(player))).orElse(null);
-        if (drop == null) {
-            return false;
-        }
-        int tries = dropTrips.merge(drop.getId(), 1, Integer::sum);
-        trip = Trip.DROP;
-        walker.travel(client, new Target.Drop(drop, tries > 1));
-        return true;
-    }
-
-    /** Items lying around the broken blocks that do, or do not, fit in the inventory. */
-    private Set<ItemEntity> drops(LocalPlayer player, boolean fitting) {
-        Inventory inventory = player.getInventory();
-        Set<ItemEntity> items = new HashSet<>();
-        for (BlockPos p : broken) {
-            items.addAll(player.level().getEntitiesOfClass(ItemEntity.class, new AABB(p).inflate(DROP_RADIUS),
-                    item -> item.isAlive() && fitting == (inventory.getFreeSlot() >= 0
-                            || inventory.getSlotWithRemainingSpace(item.getItem()) >= 0)));
-        }
-        return items;
     }
 }

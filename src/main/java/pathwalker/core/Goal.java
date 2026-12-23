@@ -37,6 +37,32 @@ public interface Goal {
         }
     }
 
+    /** Feet in any one of these blocks. */
+    record AnyOf(List<Pos> targets) implements Goal {
+        public AnyOf {
+            targets = List.copyOf(targets);
+            if (targets.isEmpty()) {
+                throw new IllegalArgumentException("no targets");
+            }
+        }
+
+        public Pos place(Pos from) {
+            return targets.get(0);
+        }
+
+        public boolean reached(int x, int y, int z) {
+            return targets.contains(new Pos(x, y, z));
+        }
+
+        public double estimate(int x, int y, int z) {
+            double best = Double.POSITIVE_INFINITY;
+            for (Pos t : targets) {
+                best = Math.min(best, travel(t.x() - x, t.y() - y, t.z() - z));
+            }
+            return best;
+        }
+    }
+
     /** Any height at this column where the player can breathe. */
     record Column(int tx, int tz) implements Goal {
         public Pos place(Pos from) {

@@ -59,6 +59,8 @@ final class Walker {
     private static final int MAX_FAILURES = 6;
     private static final int EDGE_WAIT = 200;
     private static final int EDGE_RETRY = 10;
+    /** How far the player slides after letting go of the keys, in ticks of the current speed. */
+    private static final double SLIDE = 2.2;
     private static final float TURN = 35;
     private static final float LOW_HEALTH = 6;
     /** Air is counted in ticks, from 300 when full. */
@@ -86,6 +88,7 @@ final class Walker {
     private int failures;
     private int edgeTicks;
     private float lastHealth;
+    private boolean hurt;
     private boolean surfacing;
     private Skills skills;
     private Search ahead;
@@ -122,6 +125,7 @@ final class Walker {
         }
         level = client.level;
         surfacing = false;
+        hurt = false;
         lastHealth = client.player.getHealth();
         if (client.player.getAbilities().flying) {
             client.player.getAbilities().flying = false;
@@ -239,6 +243,7 @@ final class Walker {
             stop(client, "Stopped: your health is low. You have control.");
             return;
         }
+        hurt |= health < lastHealth;
         lastHealth = health;
         if (client.isPaused()) {
             return;
@@ -262,6 +267,12 @@ final class Walker {
             return;
         }
         doorCooldown = Math.max(0, doorCooldown - 1);
+        if (!landing.falling() && !runner.flying()) {
+            if (job != null && target != null && job.interrupts(player, hurt)) {
+                endTrip(client);
+            }
+            hurt = false;
+        }
         if (target == null) {
             job.work(client, player);
             return;
@@ -362,7 +373,8 @@ final class Walker {
             skills = skills(player);
             Pos start = startOf(player);
             boolean close = goal.estimate(start.x(), start.y(), start.z()) < CLOSE;
-            search = new Search(view, start, goal, skills, close ? CLOSE_NODES : MAX_NODES, close ? 1 : GREED);
+            int most = target.limit() > 0 ? target.limit() : close ? CLOSE_NODES : MAX_NODES;
+            search = new Search(view, start, goal, skills, most, close ? 1 : GREED);
         }
         if (search.advance(SEARCH_NANOS) == Search.Status.RUNNING) {
             return;
@@ -375,6 +387,11 @@ final class Walker {
         Path found = search.path();
         int expanded = search.expanded();
         boolean edge = search.sawUnloaded();
+        if (target.limit() > 0 && (found == null || !found.complete())) {
+            search = null;
+            fail(client, "Couldn't find a way to " + target.name() + ".");
+            return;
+        }
         search = null;
         if (found == null && edge && edgeTicks < EDGE_WAIT) {
             // Standing where the loaded area ends: give the next chunks a moment to arrive.
@@ -493,6 +510,10 @@ final class Walker {
         Step next = steps.get(index + 1);
         boolean onRun = run != null && run.aim() > index;
         if (!onRun && lost(player, from, next.pos()) || ++idleTicks > STUCK_TICKS) {
+            if (idleTicks > STUCK_TICKS && next.move() == Move.LEAP) {
+                // No room to run up, for example. Another way may be longer, but this one leads nowhere.
+                refused.add(new Leap(from, next.pos()));
+            }
             release(client);
             retry(player);
             if (failures > MAX_FAILURES) {
@@ -574,13 +595,20 @@ final class Walker {
             boolean onwards = run != null && i < run.last()
                     || skills.parkour() && i < steps.size() - 1 && steps.get(i + 1).move() == Move.LEAP;
             double reach = i == steps.size() - 1 ? 0.3 : onwards ? 0.8 : 0.4;
-            if (settled && p.equals(feet) && flatDistance(player, p) < reach) {
+            if (settled && p.equals(feet) && flatDistance(player, p) < reach
+                    && (i < steps.size() - 1 || !slidesOff(player, p))) {
                 index = i;
                 idleTicks = 0;
                 aimFailures = 0;
                 return;
             }
         }
+    }
+
+    /** Whether the player is still so fast that they would come to rest on another block. */
+    private static boolean slidesOff(LocalPlayer player, Pos p) {
+        Vec3 rest = player.position().add(player.getDeltaMovement().scale(SLIDE));
+        return player.onGround() && Math.max(Math.abs(rest.x - p.x() - 0.5), Math.abs(rest.z - p.z() - 0.5)) > 0.45;
     }
 
     private static boolean lost(LocalPlayer player, Pos a, Pos b) {
@@ -612,6 +640,19 @@ final class Walker {
             case WALK, DIAGONAL -> {
                 sprint = config.sprint && !water && straightAhead(steps);
                 jump = water ? player.getY() < to.y() + 0.3 : ground && player.horizontalCollision;
+                if (water) {
+                    if (isLow(from, to)) {
+                        // Floating at the surface would bump the head.
+                        jump = player.getY() < to.y();
+                        sneak = player.getY() > to.y() + 0.1;
+                    }
+                    // Swim back to the line between the two steps, or a current may hold the player against a wall.
+                    double dx = to.x() - from.x(), dz = to.z() - from.z();
+                    double t = ((player.getX() - from.x() - 0.5) * dx + (player.getZ() - from.z() - 0.5) * dz) / (dx * dx + dz * dz);
+                    t = Math.clamp(t + 0.3, 0, 1);
+                    x = from.x() + 0.5 + t * dx;
+                    z = from.z() + 0.5 + t * dz;
+                }
             }
             case UP -> {
                 boolean below = player.getY() < to.y() - 0.6;
@@ -656,6 +697,13 @@ final class Walker {
         if (!sprint && player.isSprinting()) {
             player.setSprinting(false);
         }
+    }
+
+    /** Whether there is no room above the head on the way from one step to the next. */
+    private boolean isLow(Pos from, Pos to) {
+        int y = to.y() + 2;
+        return !view.now(to.x(), y, to.z()).passable() || !view.now(from.x(), y, to.z()).passable()
+                || !view.now(to.x(), y, from.z()).passable();
     }
 
     /** Small corrections with all four movement keys, without turning, allowing for the speed already built up. */
@@ -773,7 +821,12 @@ final class Walker {
     }
 
     boolean canAim(LocalPlayer player, BlockPos pos) {
-        return aim(player, pos, true) != null;
+        return canAim(player, player.getEyePosition(), pos);
+    }
+
+    /** Whether the player could work on a block with their eyes at this place. */
+    boolean canAim(LocalPlayer player, Vec3 eye, BlockPos pos) {
+        return aim(player, eye, pos, true) != null;
     }
 
     /** Whether the player can see and reach a block, with nothing in between. */
@@ -819,7 +872,11 @@ final class Walker {
     }
 
     private WorldView look(LocalPlayer player, Predicate<BlockState> keep) {
-        return new WorldView(player, config, waypoints.protecting(Minecraft.getInstance()), keep);
+        List<Waypoints.Waypoint> areas = new ArrayList<>(waypoints.protecting(Minecraft.getInstance()));
+        if (job != null && job.site() != null) {
+            areas.add(job.site());
+        }
+        return new WorldView(player, config, areas, keep);
     }
 
     /** Lets go of every key, staying afloat in water. */
@@ -833,6 +890,10 @@ final class Walker {
      * breaks instantly may be returned instead, unless it is protected.
      */
     private BlockHitResult aim(LocalPlayer player, BlockPos pos, boolean clearing) {
+        return aim(player, player.getEyePosition(), pos, clearing);
+    }
+
+    private BlockHitResult aim(LocalPlayer player, Vec3 eye, BlockPos pos, boolean clearing) {
         BlockState state = level.getBlockState(pos);
         var shape = state.getShape(level, pos);
         if (shape.isEmpty()) {
@@ -846,7 +907,6 @@ final class Walker {
             points.add(center.add(d.getStepX() * box.getXsize() * 0.45, d.getStepY() * box.getYsize() * 0.45,
                     d.getStepZ() * box.getZsize() * 0.45));
         }
-        Vec3 eye = player.getEyePosition();
         double range = player.blockInteractionRange();
         BlockHitResult plant = null;
         for (Vec3 point : points) {

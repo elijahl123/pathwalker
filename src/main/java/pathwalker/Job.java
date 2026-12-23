@@ -17,6 +17,21 @@ interface Job {
         return false;
     }
 
+    /**
+     * Whether something more urgent has come up than the current journey. Asked every tick while travelling, and when
+     * it is so, the journey ends without {@link #failed} being called.
+     *
+     * @param hurt whether the player has been hurt since the last time
+     */
+    default boolean interrupts(LocalPlayer player, boolean hurt) {
+        return false;
+    }
+
+    /** An area in which nothing may be dug out while travelling, or null. */
+    default Waypoints.Waypoint site() {
+        return null;
+    }
+
     /** Called when the job ends for any reason. */
     void close();
 }

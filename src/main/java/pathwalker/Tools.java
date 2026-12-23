@@ -6,9 +6,14 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.tags.ItemTags;
+import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.ai.attributes.Attribute;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.ItemAttributeModifiers;
 import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.item.enchantment.Enchantments;
@@ -88,6 +93,34 @@ final class Tools {
     /** Puts the best tool in the player's hand, moving it into the hotbar when it is stored elsewhere. */
     static void equip(Minecraft client, BlockState state, boolean drops) {
         hold(client, bestSlot(client.player, state, drops));
+    }
+
+    /** Puts the sword or axe that does the most damage over time in the player's hand, if there is one. */
+    static void holdWeapon(Minecraft client) {
+        Inventory inventory = client.player.getInventory();
+        int best = -1;
+        double most = 0;
+        for (int slot = 0; slot < STORAGE_SLOTS; slot++) {
+            ItemStack stack = inventory.getItem(slot);
+            if (!stack.is(ItemTags.SWORDS) && !stack.is(ItemTags.AXES)
+                    || stack.isDamageableItem() && stack.getMaxDamage() - stack.getDamageValue() <= SPARE_USES) {
+                continue;
+            }
+            double damage = strength(client.player, stack, Attributes.ATTACK_DAMAGE)
+                    * strength(client.player, stack, Attributes.ATTACK_SPEED);
+            if (damage > most || damage == most && slot == inventory.getSelectedSlot()) {
+                best = slot;
+                most = damage;
+            }
+        }
+        if (best >= 0) {
+            hold(client, best);
+        }
+    }
+
+    private static double strength(LocalPlayer player, ItemStack stack, Holder<Attribute> attribute) {
+        return stack.getOrDefault(DataComponents.ATTRIBUTE_MODIFIERS, ItemAttributeModifiers.EMPTY)
+                .compute(attribute, player.getAttributeBaseValue(attribute), EquipmentSlot.MAINHAND);
     }
 
     /** Puts what is in an inventory slot in the player's hand. */

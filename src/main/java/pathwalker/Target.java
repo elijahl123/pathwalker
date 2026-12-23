@@ -59,6 +59,11 @@ interface Target {
         return state -> false;
     }
 
+    /** How many positions to search at most before giving the target up, or 0 to go on as far as possible. */
+    default int limit() {
+        return 0;
+    }
+
     /** Where to look on arrival, or null. */
     default Vec3 lookAt(LocalPlayer player) {
         return null;
@@ -75,6 +80,22 @@ interface Target {
         public AABB marker(LocalPlayer player, Path path) {
             Pos p = goal instanceof Goal.At at ? at.target() : path.complete() ? path.end() : null;
             return p == null ? null : new AABB(new BlockPos(p.x(), p.y(), p.z()));
+        }
+    }
+
+    /** Whichever of these places is quickest to get to, all of them close by. */
+    record Spot(String name, Goal goal) implements Target {
+        public Goal locate(LocalPlayer player) {
+            return goal;
+        }
+
+        public int limit() {
+            return 8_000;
+        }
+
+        public AABB marker(LocalPlayer player, Path path) {
+            Pos p = path.end();
+            return new AABB(new BlockPos(p.x(), p.y(), p.z()));
         }
     }
 
@@ -274,16 +295,23 @@ interface Target {
     }
 
     final class Creature implements Target {
-        private static final double STOP_AT = 2;
+        static final double STOP_AT = 2;
         private static final int MAX_SKIPS = 8;
         private final String name;
         private final Predicate<Entity> matcher;
         private final int range;
+        private final double stopAt;
         private final Set<Integer> unreachable = new HashSet<>();
         private Entity current;
         private Pos plannedAt;
 
         Creature(String name, Predicate<Entity> matcher, int range) {
+            this(name, matcher, range, STOP_AT);
+        }
+
+        /** @param stopAt how close to get to it */
+        Creature(String name, Predicate<Entity> matcher, int range, double stopAt) {
+            this.stopAt = stopAt;
             this.name = name;
             this.matcher = matcher;
             this.range = range;
@@ -309,7 +337,7 @@ interface Target {
                 return null;
             }
             plannedAt = at(current);
-            return new Goal.Near(plannedAt, STOP_AT);
+            return new Goal.Near(plannedAt, stopAt);
         }
 
         public boolean skip() {
