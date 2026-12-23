@@ -1,0 +1,14 @@
+package pathwalker.core;
+
+import java.util.function.Predicate;
+
+/**
+ * What the player can do at the moment.
+ *
+ * @param maxFall      longest drop onto land, in blocks
+ * @param bucket       carries a water bucket to land longer falls with
+ * @param parkour      can sprint, so also jump wide gaps and swim fast
+ * @param maxSubmerged longest time in ticks to keep the player's head under water
+ * @param refused      leaps that turned out not to work
+ */
+public record Skills(int maxFall, boolean bucket, boolean parkour, double maxSubmerged, Predicate<Leap> refused) { }

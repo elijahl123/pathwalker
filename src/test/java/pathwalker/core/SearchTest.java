@@ -47,8 +47,15 @@ class SearchTest {
         }
     }
 
+    static final Skills WALKER = new Skills(3, false, false, 180, leap -> false);
+    static final Skills PARKOUR = new Skills(3, true, true, 180, leap -> false);
+
     static Search run(CellSource w, Pos from, Goal goal) {
-        Search s = new Search(w, from, goal, 3, 200_000, 180);
+        return run(w, from, goal, WALKER);
+    }
+
+    static Search run(CellSource w, Pos from, Goal goal, Skills skills) {
+        Search s = new Search(w, from, goal, skills, 200_000, 1.2);
         while (s.advance(Long.MAX_VALUE) == Search.Status.RUNNING) { }
         return s;
     }
@@ -181,6 +188,54 @@ class SearchTest {
         Grid one = new Grid().corridor(8, 4).fill(4, -5, 0, 4, 0, 0, Cell.AIR);
         assertTrue(uses(find(one, A, new Goal.At(new Pos(8, 1, 0))), Move.LEAP));
         none(new Grid().corridor(8, 4).fill(4, -5, 0, 5, 0, 0, Cell.AIR), A, new Goal.At(new Pos(8, 1, 0)));
+    }
+
+    /** The end of a corridor with a bottomless gap in it, whose far side is higher or lower. */
+    private static boolean crosses(int gap, int rise) {
+        Grid w = new Grid().corridor(16, 6).fill(4, -5, 0, 16, 0, 0, Cell.AIR);
+        w.fill(4 + gap, -5, 0, 16, rise, 0, BEDROCK);
+        Search s = run(w, A, new Goal.At(new Pos(16, 1 + rise, 0)), PARKOUR);
+        return s.status() == Search.Status.FOUND && uses(s.path(), Move.LEAP);
+    }
+
+    @Test void parkourLeapsAsFarAsAPlayerCan() {
+        assertTrue(crosses(1, 0) && crosses(2, 0) && crosses(3, 0) && crosses(4, 0));
+        assertFalse(crosses(5, 0));
+        assertTrue(crosses(3, 1));
+        assertFalse(crosses(4, 1));
+        assertTrue(crosses(4, -1));
+        assertFalse(crosses(2, 2) || crosses(1, -4));
+    }
+
+    @Test void parkourNeedsHeadroomAndAClearFlight() {
+        Pos end = new Pos(8, 1, 0);
+        Grid low = new Grid().corridor(8, 2).fill(4, -5, 0, 5, 0, 0, Cell.AIR);
+        assertEquals(Search.Status.NO_PATH, run(low, A, new Goal.At(end), PARKOUR).status());
+        Grid blocked = new Grid().corridor(8, 4).fill(4, -5, 0, 5, 0, 0, Cell.AIR).fill(5, 3, 0, 5, 3, 0, BEDROCK);
+        assertEquals(Search.Status.NO_PATH, run(blocked, A, new Goal.At(end), PARKOUR).status());
+        Grid lava = new Grid().corridor(8, 4).fill(4, 0, 0, 5, 0, 0, Cell.LAVA);
+        assertTrue(uses(run(lava, A, new Goal.At(end), PARKOUR).path(), Move.LEAP));
+    }
+
+    @Test void leapsToOffsetPillarsButNotOneThatWasRefused() {
+        Grid w = new Grid().fill(-8, -6, -8, 12, 0, 8, Cell.AIR);
+        w.fill(0, -6, 0, 0, 0, 0, BEDROCK).fill(3, -6, 2, 3, 0, 2, BEDROCK).fill(6, -6, -1, 6, 0, -1, BEDROCK);
+        Pos middle = new Pos(3, 1, 2);
+        Goal goal = new Goal.At(new Pos(6, 1, -1));
+        Path p = run(w, A, goal, PARKOUR).path();
+        assertEquals(List.of(A, middle, p.end()), p.steps().stream().map(Step::pos).toList());
+        Skills without = new Skills(3, true, true, 180, new Leap(A, middle)::equals);
+        assertEquals(Search.Status.NO_PATH, run(w, A, goal, without).status());
+    }
+
+    @Test void bucketAllowsLongFallsWhereItCanBePoured() {
+        Grid w = new Grid().corridor(4, 34).fill(0, 1, 0, 1, 30, 0, BEDROCK);
+        Pos top = new Pos(0, 31, 0);
+        Goal bottom = new Goal.At(new Pos(4, 1, 0));
+        assertTrue(uses(run(w, top, bottom, PARKOUR).path(), Move.DROP));
+        none(w, top, bottom);
+        w.fill(2, 0, 0, 2, 0, 0, SLAB);
+        assertEquals(Search.Status.NO_PATH, run(w, top, bottom, PARKOUR).status());
     }
 
     @Test void swimsAcrossAndClimbsOut() {
@@ -336,7 +391,7 @@ class SearchTest {
     }
 
     @Test void nodeLimitGivesPartialPath() {
-        Search s = new Search(new Grid(), A, new Goal.At(new Pos(500, 1, 3)), 3, 100, 180);
+        Search s = new Search(new Grid(), A, new Goal.At(new Pos(500, 1, 3)), WALKER, 100, 1.2);
         while (s.advance(1_000_000) == Search.Status.RUNNING) { }
         assertEquals(Search.Status.LIMIT, s.status());
         assertTrue(s.path().end().x() > 20);

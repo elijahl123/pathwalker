@@ -32,6 +32,7 @@ import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import pathwalker.core.CraftPlanner;
+import pathwalker.core.Goal;
 import pathwalker.core.Pos;
 
 /**
@@ -50,6 +51,8 @@ final class CraftingJob implements Job {
     private static final int PAUSE_TICKS = 2;
     private static final int MAX_WOOD_TRIPS = 3;
     private static final int MAX_TROUBLE = 5;
+    private static final int MAX_OPEN_TRIES = 4;
+    private static final int OPEN_RANGE = 24;
 
     private enum Stage { FILL, RESULT, TAKEN }
 
@@ -64,6 +67,7 @@ final class CraftingJob implements Job {
     private final Deque<CraftPlanner.Step<Item>> steps = new ArrayDeque<>();
     private final Set<BlockPos> badTables = new HashSet<>();
     private final Set<BlockPos> badSpots = new HashSet<>();
+    private final Set<BlockPos> tried = new HashSet<>();
     private MiningJob wood;
     private Stage stage = Stage.FILL;
     private BlockPos opening;
@@ -265,7 +269,35 @@ final class CraftingJob implements Job {
                 return;
             }
         }
-        stop(client, "There is no room here to place a crafting table.");
+        BlockPos open = tried.size() < MAX_OPEN_TRIES ? openGround(player) : null;
+        if (open == null) {
+            stop(client, "There is no room here to place a crafting table.");
+            return;
+        }
+        tried.add(open);
+        walker.travel(client, new Target.Place("open ground", new Goal.At(new Pos(open.getX(), open.getY(), open.getZ()))));
+    }
+
+    /** The nearest place to stand with room for a table beside it. There is none in a treetop, for example. */
+    private BlockPos openGround(LocalPlayer player) {
+        for (BlockPos p : BlockPos.withinManhattan(player.blockPosition(), OPEN_RANGE)) {
+            if (tried.contains(p) || !isFree(player, p) || !isFree(player, p.above())
+                    || player.level().getBlockState(p.below()).is(BlockTags.LOGS)
+                    || !player.level().getBlockState(p.below()).isFaceSturdy(player.level(), p.below(), Direction.UP)) {
+                continue;
+            }
+            for (Direction side : Direction.Plane.HORIZONTAL) {
+                if (canHoldTable(player, p.relative(side)) && isFree(player, p.relative(side).above())) {
+                    return p.immutable();
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean isFree(LocalPlayer player, BlockPos p) {
+        BlockState state = player.level().getBlockState(p);
+        return state.canBeReplaced() && state.getFluidState().isEmpty();
     }
 
     private boolean canHoldTable(LocalPlayer player, BlockPos p) {

@@ -9,6 +9,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
+import net.minecraft.world.attribute.EnvironmentAttributes;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.BaseFireBlock;
 import net.minecraft.world.level.block.Blocks;
@@ -16,6 +17,7 @@ import net.minecraft.world.level.block.CrossCollisionBlock;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.Fallable;
 import net.minecraft.world.level.block.FenceGateBlock;
+import net.minecraft.world.level.block.LiquidBlockContainer;
 import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -94,6 +96,16 @@ final class WorldView implements CellSource {
             byState.put(state, cell);
         }
         return isInArea(x, z) ? cell.unbreakable() : cell;
+    }
+
+    @Override
+    public boolean canPour(int x, int y, int z) {
+        BlockPos pos = new BlockPos(x, y, z), floor = pos.below();
+        BlockState below = level.getBlockState(floor);
+        // Water goes inside a block that can hold it, such as leaves, which leaves nothing to land in.
+        return !isInArea(x, z) && level.getBlockState(pos).isAir() && below.isCollisionShapeFullBlock(level, floor)
+                && !(below.getBlock() instanceof LiquidBlockContainer)
+                && !level.environmentAttributes().getValue(EnvironmentAttributes.WATER_EVAPORATES, pos);
     }
 
     /** Whether the settings or a protected area forbid breaking this block. */

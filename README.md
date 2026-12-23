@@ -1,15 +1,15 @@
 # Pathwalker
 
 A client-side Fabric mod for Minecraft 26.4.1. Type `/goto` and your player travels to a block, mob, player or
-coordinates by walking, running, jumping, swimming, climbing and, when that is quicker, digging with the best tool
-you carry.
+coordinates the quickest way it can find: sprinting with jumps, leaping over gaps, swimming, climbing, landing long
+falls with a water bucket and, when that is quicker, digging with the best tool you carry.
 
 ## Install
 
 1. Use Fabric Loader 0.20.1 or newer for Minecraft 26.4.1.
 2. Put Fabric API for 26.4.1 (built against 0.170.1+26.4.1) in your `mods` folder:
    https://modrinth.com/mod/fabric-api/versions
-3. Put `pathwalker-mc26.4.1-1.5.0.jar` in the same folder and start the Fabric profile.
+3. Put `pathwalker-mc26.4.1-1.6.0.jar` in the same folder and start the Fabric profile.
 
 The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Application Support/minecraft` on macOS.
 
@@ -40,7 +40,9 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/goto protect list`, `/goto protect clear` | Show or empty the list |
 | `/goto set breaking false` | Turn digging off completely |
 | `/goto set containers false` | Allow breaking chests, furnaces, beds and similar (protected by default) |
-| `/goto set sprint false` | Walk only |
+| `/goto set sprint false` | Walk only, which also turns parkour off |
+| `/goto set parkour false` | No sprint jumping, wide leaps or fast swimming |
+| `/goto set bucket false` | No long falls that need a water bucket |
 | `/goto set path false` | Hide the route drawn on screen |
 | `/goto set maxfall 3` | Longest drop onto land, 1 to 20 blocks. Above 3 will hurt |
 | `/goto set range 500` | Only look for blocks and mobs within this many blocks, 16 or more |
@@ -51,8 +53,26 @@ blocks it is going to dig out, and a green box around the destination.
 
 Settings are kept in `config/pathwalker.json`.
 
-Opening chat or any other screen pauses the journey, and closing it carries on. The mod also stops by itself when you
+Opening chat or any other screen pauses the journey, and closing it carries on. A leap or bucket landing is finished
+first. The mod also stops by itself when you
 are hurt and have 3 hearts or fewer.
+
+## Parkour
+
+On by default. The route is planned for the least travel time, and these moves count:
+
+- Jumping while sprinting, also up and down hills.
+- Leaping over gaps of up to 4 blocks on the level, 3 when the far side is one higher, and to blocks off to the side. Over
+  lava it keeps to 3. Every jump is worked out first with the game's own movement rules. When it would miss, the player
+  goes another way.
+- Swimming at a sprint in water at least two deep, coming up for air when needed.
+- Dropping up to 100 blocks when you carry a water bucket: the water is poured out just before the ground and picked up
+  again. The bucket also catches falls that were not planned. It is not used in protected areas, in the Nether, or over
+  blocks that hold water themselves, such as leaves. On a server that stops you from placing water somewhere, turn it off
+  with `/goto set bucket false`, since the fall would then hurt.
+
+Sprinting needs more than 3 food symbols, and jumping while sprinting makes you hungry faster. Below that the mod walks,
+and leaps over gaps one block wide only.
 
 ## Mining
 

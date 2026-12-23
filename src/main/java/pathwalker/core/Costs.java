@@ -2,13 +2,17 @@ package pathwalker.core;
 
 /** Rough move times in game ticks. */
 public final class Costs {
-    public static final double WALK = 3.6;
+    public static final double WALK = 3;
     public static final double WATER = 10;
+    /** Swimming at a sprint, which takes water at least two deep. */
+    public static final double SWIM = 5.5;
     public static final double SUBMERGED = 6;
     public static final double JUMP = 4;
     public static final double FALL = 1.5;
     public static final double CLIMB = 8.5;
     public static final double LEAP = 5;
+    /** Pouring out a water bucket under a fall and picking the water up again. */
+    public static final double BUCKET = 12;
     public static final double DOOR = 6;
     /** Turning to a block and starting on it, on top of the break time itself. */
     public static final double BREAK_EXTRA = 6;

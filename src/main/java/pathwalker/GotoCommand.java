@@ -74,6 +74,8 @@ final class GotoCommand {
                         .then(toggle("breaking", c -> c.breaking, (c, v) -> c.breaking = v))
                         .then(toggle("containers", c -> c.protectContainers, (c, v) -> c.protectContainers = v))
                         .then(toggle("sprint", c -> c.sprint, (c, v) -> c.sprint = v))
+                        .then(toggle("parkour", c -> c.parkour, (c, v) -> c.parkour = v))
+                        .then(toggle("bucket", c -> c.bucket, (c, v) -> c.bucket = v))
                         .then(toggle("path", c -> c.showPath, (c, v) -> c.showPath = v))
                         .then(number("maxfall", 1, 20, c -> c.maxFall, (c, v) -> c.maxFall = v))
                         .then(number("range", 16, Integer.MAX_VALUE, c -> c.maxRange, (c, v) -> c.maxRange = v)

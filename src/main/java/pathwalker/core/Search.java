@@ -16,17 +16,21 @@ public final class Search {
     private static final int[][] CORNERS = {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
     private static final double INF = Double.POSITIVE_INFINITY;
     private static final double MAX_JUMP = 1.2;
-    private static final int MAX_WATER_FALL = 40;
-    private static final double GREED = 1.2;
+    private static final int MAX_LONG_FALL = 100;
+    /** Widest leap in blocks, by how much lower the landing is, starting with one block higher. */
+    private static final double[] REACH = {4.15, 5.01, 5.55, 5.85, 6.45};
+    private static final int WIDEST = 6;
+    /** Part of that reach comes from jumping just past the edge, which is not safe over lava. */
+    private static final double LATE = 0.4;
     private static final double MIN_PROGRESS = 3 * Costs.WALK;
     /** How far back to look for a dug block that a later step would need to stand on. */
     private static final int DUG_MEMORY = 24;
 
     private final CellSource world;
     private final Goal goal;
-    private final int maxFall;
+    private final Skills skills;
     private final int maxNodes;
-    private final double maxSubmerged;
+    private final double greed;
 
     private final LongIntMap index = new LongIntMap();
     private long[] keys = new long[1024];
@@ -52,16 +56,16 @@ public final class Search {
     private Status status = Status.RUNNING;
 
     /**
-     * @param maxFall      longest drop onto land, in blocks
-     * @param maxNodes     how many positions to look at before settling for a partial path
-     * @param maxSubmerged longest time in ticks to keep the player's head under water
+     * @param maxNodes how many positions to look at before settling for a partial path
+     * @param greed    1 finds the fastest path. More looks at fewer positions, and the path may take up to that many
+     *                 times as long.
      */
-    public Search(CellSource world, Pos start, Goal goal, int maxFall, int maxNodes, double maxSubmerged) {
+    public Search(CellSource world, Pos start, Goal goal, Skills skills, int maxNodes, double greed) {
         this.world = world;
         this.goal = goal;
-        this.maxFall = maxFall;
+        this.skills = skills;
         this.maxNodes = maxNodes;
-        this.maxSubmerged = maxSubmerged;
+        this.greed = greed;
         Pos place = goal.place(start);
         goalUnloaded = !world.get(place.x(), place.y(), place.z()).loaded();
         startEstimate = goal.estimate(start.x(), start.y(), start.z());
@@ -77,6 +81,10 @@ public final class Search {
     /** Whether the search came up against chunks that are not loaded. */
     public boolean sawUnloaded() {
         return sawUnloaded;
+    }
+
+    public int maxNodes() {
+        return maxNodes;
     }
 
     public int expanded() {
@@ -167,7 +175,7 @@ public final class Search {
                 drop(x, y, z, nx, nz, body);
             }
             up(x, y, z, nx, nz, swimming, top);
-            leap(x, y, z, d, top);
+            leaps(x, y, z, d, top);
         }
         for (int[] d : CORNERS) {
             int nx = x + d[0], nz = z + d[1];
@@ -194,46 +202,103 @@ public final class Search {
 
     private void drop(int x, int y, int z, int nx, int nz, double body) {
         double first = clear(nx, y - 1, nz);
-        if (first < INF) {
+        if (first < INF && cell(nx, y, nz).water() && cell(nx, y - 1, nz).water()) {
+            // Diving forwards. Nobody falls in water.
+            offer(nx, y - 1, nz, body + first + 2 * Costs.WATER + Costs.SUBMERGED + nearDanger(nx, y - 1, nz), Move.DROP);
+        } else if (first < INF) {
             land(nx, y, nz, body + first + Costs.WALK, Move.DROP);
         }
     }
 
     /** Falls down a column whose first block below {@code y} is already known to be clear or cleared. */
     private void land(int x, int y, int z, double cost, Move move) {
-        for (int n = 1; n <= MAX_WATER_FALL; n++) {
+        for (int n = 1; n <= MAX_LONG_FALL; n++) {
             Cell c = cell(x, y - n, z);
             if (n > 1 && !(c.passable() && !c.danger())) {
                 return;
             }
             Cell below = cell(x, y - n - 1, z);
-            if (c.water() || c.climbable() && n <= maxFall || below.top() > 0) {
-                if (!c.water() && (n > maxFall || below.danger())) {
+            if (c.water() || c.climbable() && n <= skills.maxFall() || below.top() > 0) {
+                boolean bucket = !c.water() && n > skills.maxFall();
+                if (!c.water() && below.danger() || bucket && !(skills.bucket() && world.canPour(x, y - n, z))) {
                     return;
                 }
-                offer(x, y - n, z, cost + n * Costs.FALL + nearDanger(x, y - n, z), move);
+                offer(x, y - n, z, cost + fall(n) + (bucket ? Costs.BUCKET : 0) + nearDanger(x, y - n, z), move);
                 return;
             }
         }
     }
 
-    private void leap(int x, int y, int z, int[] d, double top) {
-        int mx = x + d[0], mz = z + d[1], nx = mx + d[0], nz = mz + d[1];
-        if (top < 0.9 || cell(mx, y - 1, mz).top() > 0) {
+    /** Jumps that start by crossing the edge on one side of the block. */
+    private void leaps(int x, int y, int z, int[] d, double top) {
+        if (top < 0.9 || cell(x, y, z).water() || cell(x + d[0], y - 1, z + d[1]).top() > 0
+                || !open(x, y + 2, z) || !rising(x + d[0], y, z + d[1])) {
             return;
         }
-        if (!open(x, y + 2, z) || !open(mx, y - 1, mz)) {
+        if (!skills.parkour()) {
+            leap(x, y, z, 2 * d[0], 0, 2 * d[1]);
             return;
         }
-        for (int h = 0; h <= 2; h++) {
-            if (!open(mx, y + h, mz) || !open(nx, y + h, nz)) {
-                return;
+        // The highest point of a jump is over a block up, which counts towards the damage.
+        int lowest = Math.max(2 - REACH.length, Math.min(0, 2 - skills.maxFall()));
+        for (int along = 2; along <= WIDEST; along++) {
+            for (int across = -along; across <= along; across++) {
+                int dx = along * d[0] + across * d[1], dz = along * d[1] + across * d[0];
+                double distance = Math.hypot(along, across);
+                for (int dy = 1; dy >= lowest; dy--) {
+                    if (distance <= REACH[1 - dy]) {
+                        leap(x, y, z, dx, dy, dz);
+                    }
+                }
             }
         }
-        Cell landing = cell(nx, y - 1, nz);
-        if (landing.top() >= 0.9 && !landing.danger() && !cell(mx, y, mz).water()) {
-            offer(nx, y, nz, 2 * Costs.WALK + Costs.LEAP + nearDanger(nx, y, nz), Move.LEAP);
+    }
+
+    private void leap(int x, int y, int z, int dx, int dy, int dz) {
+        int nx = x + dx, ny = y + dy, nz = z + dz;
+        Cell landing = cell(nx, ny - 1, nz);
+        if (landing.top() < 0.9 || landing.danger() || !open(nx, ny, nz) || !open(nx, ny + 1, nz)
+                || skills.refused().test(new Leap(new Pos(x, y, z), new Pos(nx, ny, nz)))) {
+            return;
         }
+        double distance = Math.hypot(dx, dz);
+        boolean risky = false;
+        int samples = (int) Math.ceil(distance * 4);
+        int lastX = x, lastZ = z;
+        for (int i = 1; i <= samples; i++) {
+            double px = x + 0.5 + dx * (double) i / samples, pz = z + 0.5 + dz * (double) i / samples;
+            for (int corner = 0; corner < 4; corner++) {
+                int cx = (int) Math.floor(px + (corner < 2 ? -0.31 : 0.31));
+                int cz = (int) Math.floor(pz + (corner % 2 == 0 ? -0.31 : 0.31));
+                if (cx == x && cz == z || cx == lastX && cz == lastZ) {
+                    continue;
+                }
+                lastX = cx;
+                lastZ = cz;
+                boolean target = cx == nx && cz == nz;
+                if (!(target && dy > 0) && !rising(cx, y, cz) || dy < 0 && !target && !open(cx, y - 1, cz)) {
+                    return;
+                }
+                for (int below = 1; below <= 4 && !risky; below++) {
+                    risky = cell(cx, y - below, cz).danger();
+                }
+            }
+        }
+        if (risky && (!skills.parkour() || distance > REACH[1 - dy] - LATE)) {
+            return;
+        }
+        offer(nx, ny, nz, distance * Costs.WALK + Costs.LEAP + (dy > 0 ? Costs.JUMP : 0)
+                + (risky ? Costs.NEAR_DANGER : nearDanger(nx, ny, nz)), Move.LEAP);
+    }
+
+    /** Whether a jumping player fits through a column, from the feet at take-off to the head at the top. */
+    private boolean rising(int x, int y, int z) {
+        for (int h = 0; h <= 2; h++) {
+            if (!open(x, y + h, z) || cell(x, y + h, z).water()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void vertical(int x, int y, int z, Cell feet) {
@@ -257,13 +322,20 @@ public final class Search {
         }
     }
 
+    /** A fall speeds up, so its second half takes less time than its first. */
+    private static double fall(int blocks) {
+        return Math.min(blocks * Costs.FALL, 6 + 0.55 * blocks);
+    }
+
     private boolean supported(int x, int y, int z) {
         Cell c = cell(x, y, z), below = cell(x, y - 1, z);
         return c.water() || c.climbable() || below.top() > 0 && !below.danger();
     }
 
     private double ground(int x, int y, int z) {
-        double cost = cell(x, y, z).water() ? Costs.WATER : Costs.WALK;
+        // Under water, count on the slow way, so that the player's air is sure to last.
+        boolean deep = skills.parkour() && cell(x, y - 1, z).water() && !cell(x, y + 1, z).water();
+        double cost = !cell(x, y, z).water() ? Costs.WALK : deep ? Costs.SWIM : Costs.WATER;
         if (cell(x, y + 1, z).water()) {
             cost += Costs.SUBMERGED;
         }
@@ -327,7 +399,7 @@ public final class Search {
     private void offer(int x, int y, int z, double cost, Move move) {
         double total = current < 0 ? 0 : g[current] + cost;
         double held = current >= 0 && cell(x, y + 1, z).water() ? submerged[current] + cost : 0;
-        if (held > maxSubmerged) {
+        if (held > skills.maxSubmerged()) {
             return;
         }
         long key = Pos.pack(x, y, z);
@@ -345,7 +417,7 @@ public final class Search {
             heapSlot[n] = -1;
         }
         g[n] = total;
-        f[n] = total + GREED * goal.estimate(x, y, z);
+        f[n] = total + greed * goal.estimate(x, y, z);
         submerged[n] = held;
         parent[n] = current;
         moves[n] = move;

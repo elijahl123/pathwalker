@@ -1,7 +1,9 @@
 package pathwalker;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Predicate;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.KeyMapping;
@@ -12,11 +14,14 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.level.block.LadderBlock;
@@ -27,10 +32,12 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import pathwalker.core.Cell;
 import pathwalker.core.Goal;
+import pathwalker.core.Leap;
 import pathwalker.core.Move;
 import pathwalker.core.Path;
 import pathwalker.core.Pos;
 import pathwalker.core.Search;
+import pathwalker.core.Skills;
 import pathwalker.core.Step;
 
 /**
@@ -39,7 +46,15 @@ import pathwalker.core.Step;
  */
 final class Walker {
     private static final long SEARCH_NANOS = 12_000_000;
+    private static final long AHEAD_NANOS = 4_000_000;
     private static final int MAX_NODES = 150_000;
+    /** How much longer than the fastest path a path may be, so that long searches end soon. */
+    private static final double GREED = 1.2;
+    /** Targets this close, in ticks of travel, first get a search for the very fastest path. */
+    private static final double CLOSE = 200;
+    private static final int CLOSE_NODES = 30_000;
+    /** Steps left on a path that stops short of the goal when the search for the next part begins. */
+    private static final int AHEAD = 40;
     private static final int STUCK_TICKS = 60;
     private static final int MAX_FAILURES = 6;
     private static final int EDGE_WAIT = 200;
@@ -49,6 +64,7 @@ final class Walker {
     /** Air is counted in ticks, from 300 when full. */
     private static final int LOW_AIR = 100;
     private static final int SPARE_AIR = 160;
+    private static final int THINKING_AIR = 200;
 
     private final Config config;
     private final Waypoints waypoints;
@@ -71,6 +87,13 @@ final class Walker {
     private int edgeTicks;
     private float lastHealth;
     private boolean surfacing;
+    private Skills skills;
+    private Search ahead;
+    private int aheadWait;
+    private final Set<Leap> refused = new HashSet<>();
+    private final Runner runner = new Runner(this);
+    private final BucketLanding landing = new BucketLanding();
+    private Vec3 troublePlace = Vec3.ZERO;
 
     Walker(Config config, Waypoints waypoints) {
         this.config = config;
@@ -109,6 +132,7 @@ final class Walker {
     /** Sets off to a target, as part of the current job if there is one. */
     void travel(Minecraft client, Target next) {
         target = next;
+        refused.clear();
         failures = 0;
         edgeTicks = 0;
         plan(client);
@@ -133,8 +157,7 @@ final class Walker {
     private void endTrip(Minecraft client) {
         target = null;
         goal = null;
-        search = null;
-        path = null;
+        drop();
         release(client);
         view = look(client.player);
     }
@@ -164,10 +187,19 @@ final class Walker {
         target = null;
         goal = null;
         view = null;
-        search = null;
-        path = null;
+        drop();
+        landing.reset();
         level = null;
         release(client);
+    }
+
+    /** Forgets the path, and any search for one. */
+    private void drop() {
+        path = null;
+        search = null;
+        ahead = null;
+        aheadWait = 0;
+        runner.reset();
     }
 
     static void say(Minecraft client, String message) {
@@ -211,7 +243,18 @@ final class Walker {
         if (client.isPaused()) {
             return;
         }
-        if (client.gui.screen() != null && (job == null || !job.isUsing(client.gui.screen()))) {
+        if (player.getAbilities().flying) {
+            // Two quick jumps start flying in creative mode.
+            player.getAbilities().flying = false;
+            player.onUpdateAbilities();
+        }
+        // Not even an open chat may interrupt a landing or a leap.
+        if (config.bucket && landing.work(client, player, () -> look(player), config.maxFall)) {
+            halt(client);
+            idleTicks = 0;
+            return;
+        }
+        if (client.gui.screen() != null && !landing.falling() && !runner.flying() && (job == null || !job.isUsing(client.gui.screen()))) {
             release(client);
             return;
         }
@@ -235,6 +278,9 @@ final class Walker {
         }
         if (path == null) {
             release(client);
+            // A long search must not use up the player's air.
+            press(client.options.keyJump, player.isInWater()
+                    && (!player.isUnderWater() || player.getAirSupply() < THINKING_AIR));
             think(client, player);
         } else {
             follow(client, player);
@@ -269,17 +315,28 @@ final class Walker {
         } else if (player.getAirSupply() >= player.getMaxAirSupply()) {
             surfacing = false;
             failures++;
-            path = null;
-            search = null;
+            drop();
         } else {
             press(client.options.keyJump, player.isInWater());
         }
         return true;
     }
 
+    private Skills skills(LocalPlayer player) {
+        boolean unhurt = player.getAbilities().invulnerable;
+        return new Skills(unhurt ? 100 : config.maxFall, config.bucket && !unhurt && BucketLanding.ready(player),
+                canParkour(player), air(player), refused::contains);
+    }
+
+    private boolean canParkour(LocalPlayer player) {
+        return config.parkour && config.sprint && !player.isMobilityRestricted()
+                && (player.getFoodData().hasEnoughFood() || player.getAbilities().mayfly)
+                && !player.hasEffect(MobEffects.SLOW_FALLING) && !player.hasEffect(MobEffects.LEVITATION)
+                && Motion.walkSpeed(player) > 0.0999 && player.getAttributeValue(Attributes.JUMP_STRENGTH) > 0.4199;
+    }
+
     private void plan(Minecraft client) {
-        path = null;
-        search = null;
+        drop();
         goal = target.locate(client.player);
         if (goal != null) {
             return;
@@ -302,9 +359,17 @@ final class Walker {
                 return;
             }
             view = look(player, target.keep());
-            search = new Search(view, startOf(player), goal, config.maxFall, MAX_NODES, air(player));
+            skills = skills(player);
+            Pos start = startOf(player);
+            boolean close = goal.estimate(start.x(), start.y(), start.z()) < CLOSE;
+            search = new Search(view, start, goal, skills, close ? CLOSE_NODES : MAX_NODES, close ? 1 : GREED);
         }
         if (search.advance(SEARCH_NANOS) == Search.Status.RUNNING) {
+            return;
+        }
+        if (search.status() == Search.Status.LIMIT && search.maxNodes() == CLOSE_NODES
+                && search.expanded() >= CLOSE_NODES) {
+            search = new Search(view, startOf(player), goal, skills, MAX_NODES, GREED);
             return;
         }
         Path found = search.path();
@@ -338,6 +403,31 @@ final class Walker {
         aimFailures = 0;
     }
 
+    /** Looks for the next part of a long trip while still walking the last of this one. */
+    private void planAhead(LocalPlayer player) {
+        List<Step> steps = path.steps();
+        if (path.complete() || steps.size() - index > AHEAD || aheadWait > 0 && aheadWait-- > 0) {
+            return;
+        }
+        if (ahead == null) {
+            ahead = new Search(look(player, target.keep()), path.end(), goal, skills, MAX_NODES, GREED);
+        }
+        if (ahead.advance(AHEAD_NANOS) == Search.Status.RUNNING) {
+            return;
+        }
+        Path found = ahead.path();
+        ahead = null;
+        if (found == null) {
+            aheadWait = 20;
+            return;
+        }
+        List<Step> joined = new ArrayList<>(steps.subList(index, steps.size()));
+        joined.addAll(found.steps().subList(1, found.steps().size()));
+        path = new Path(List.copyOf(joined), found.complete());
+        index = 0;
+        failures = 0;
+    }
+
     /** Points out a protected area at either end of the journey, since that may be why there is no way. */
     private String areaNote(Minecraft client, LocalPlayer player) {
         Pos from = feet(player), to = goal.place(from);
@@ -350,14 +440,44 @@ final class Walker {
     private void retry(LocalPlayer player) {
         PathwalkerClient.LOGGER.info("Planning again at {} after trouble with step {} of {}: {}", player.position(),
                 index + 1, path.steps().size(), path.steps().subList(index, Math.min(index + 2, path.steps().size())));
-        failures++;
-        path = null;
-        search = null;
+        // Trouble in different places is not the same as being stuck in one.
+        failures = player.position().closerThan(troublePlace, 16) ? failures + 1 : 1;
+        troublePlace = player.position();
+        drop();
+    }
+
+    WorldView view() {
+        return view;
+    }
+
+    /** Never to be tried again on this trip, since the player can't make it. */
+    void refuse(Minecraft client, LocalPlayer player, Leap leap) {
+        refused.add(leap);
+        release(client);
+        retry(player);
     }
 
     private void follow(Minecraft client, LocalPlayer player) {
+        if (skills.parkour() && !runner.flying() && !canParkour(player)) {
+            // Too hungry to sprint, for example.
+            release(client);
+            drop();
+            return;
+        }
+        planAhead(player);
         List<Step> steps = path.steps();
-        advance(player, steps);
+        if (landing.falling()) {
+            idleTicks = 0;
+        }
+        if (runner.fly(client, player)) {
+            return;
+        }
+        Runner.Run run = skills.parkour() ? runner.plan(player, steps, index, view, level) : null;
+        if (run != null && run.index() > index) {
+            index = run.index();
+            idleTicks = 0;
+        }
+        advance(player, steps, run);
         if (index == steps.size() - 1) {
             release(client);
             if (path.complete()) {
@@ -365,18 +485,22 @@ final class Walker {
             } else {
                 // Every partial path ends closer to the goal than it began, so this is progress.
                 failures = 0;
-                path = null;
+                drop();
             }
             return;
         }
         Pos from = steps.get(index).pos();
         Step next = steps.get(index + 1);
-        if (lost(player, from, next.pos()) || ++idleTicks > STUCK_TICKS) {
+        boolean onRun = run != null && run.aim() > index;
+        if (!onRun && lost(player, from, next.pos()) || ++idleTicks > STUCK_TICKS) {
             release(client);
             retry(player);
             if (failures > MAX_FAILURES) {
                 fail(client, "Gave up: I keep getting stuck on the way to " + target.name() + ".");
             }
+            return;
+        }
+        if (onRun && runner.run(client, player, steps, index, run, skills)) {
             return;
         }
         for (Pos p : next.clearance(from)) {
@@ -402,6 +526,10 @@ final class Walker {
         press(client.options.keyAttack, false);
         if (settling(player, next.pos())) {
             halt(client);
+            return;
+        }
+        if (next.move() == Move.LEAP && skills.parkour()) {
+            runner.leap(client, player, new Leap(from, next.pos()));
             return;
         }
         move(client, player, from, next, steps);
@@ -436,13 +564,16 @@ final class Walker {
     }
 
     /** Moves the index forward to the furthest nearby step the player is standing on. */
-    private void advance(LocalPlayer player, List<Step> steps) {
+    private void advance(LocalPlayer player, List<Step> steps, Runner.Run run) {
         Pos feet = feet(player);
-        for (int i = Math.min(index + 3, steps.size() - 1); i > index; i--) {
+        int furthest = Math.max(index + 3, run == null ? 0 : run.last());
+        for (int i = Math.min(furthest, steps.size() - 1); i > index; i--) {
             Pos p = steps.get(i).pos();
             boolean settled = player.onGround() || player.isInWater() || player.onClimbable()
                     || steps.get(i).move() == Move.CLIMB_UP && player.getY() >= p.y();
-            double reach = i == steps.size() - 1 ? 0.3 : 0.4;
+            boolean onwards = run != null && i < run.last()
+                    || skills.parkour() && i < steps.size() - 1 && steps.get(i + 1).move() == Move.LEAP;
+            double reach = i == steps.size() - 1 ? 0.3 : onwards ? 0.8 : 0.4;
             if (settled && p.equals(feet) && flatDistance(player, p) < reach) {
                 index = i;
                 idleTicks = 0;
@@ -482,13 +613,20 @@ final class Walker {
                 sprint = config.sprint && !water && straightAhead(steps);
                 jump = water ? player.getY() < to.y() + 0.3 : ground && player.horizontalCollision;
             }
-            case UP -> jump = water || ground && distance < 1.35 && facing(player, x, z) < 25;
+            case UP -> {
+                boolean below = player.getY() < to.y() - 0.6;
+                jump = water || ground && below && distance < 1.35 && facing(player, x, z) < 25;
+                careful = ground && !below;
+            }
             case LEAP -> {
                 double done = Math.hypot(player.getX() - from.x() - 0.5, player.getZ() - from.z() - 0.5);
                 jump = ground && done > 0.45 && distance > 1;
                 careful = !ground && distance < 0.6;
             }
-            case DROP -> careful = distance < 0.7 || !ground;
+            case DROP -> {
+                careful = distance < 0.7 || !ground;
+                sneak = water && !ground && player.getY() > to.y() + 0.2;
+            }
             case DIG_DOWN, CLIMB_DOWN -> careful = true;
             case SWIM_DOWN -> {
                 careful = true;
@@ -521,7 +659,7 @@ final class Walker {
     }
 
     /** Small corrections with all four movement keys, without turning, allowing for the speed already built up. */
-    private static void steer(Options keys, LocalPlayer player, double x, double z) {
+    static void steer(Options keys, LocalPlayer player, double x, double z) {
         Vec3 speed = player.getDeltaMovement();
         double dx = x - player.getX() - speed.x * 3, dz = z - player.getZ() - speed.z * 3;
         double yaw = Math.toRadians(player.getYRot());
@@ -621,7 +759,9 @@ final class Walker {
             return false;
         }
         halt(client);
-        press(client.options.keyJump, player.isInWater());
+        // Stay afloat at the surface, but don't drift up and away from a block under water.
+        press(client.options.keyJump, player.isInWater()
+                && (!player.isUnderWater() || pos.getY() > player.getEyeY() + 1));
         face(player, hit.getLocation());
         boolean ready = player.raycastHitResult(1, player) instanceof BlockHitResult now
                 && now.getType() == HitResult.Type.BLOCK && now.getBlockPos().equals(hit.getBlockPos());
@@ -727,7 +867,7 @@ final class Walker {
         return plant;
     }
 
-    private static float[] angles(Vec3 eye, Vec3 point) {
+    static float[] angles(Vec3 eye, Vec3 point) {
         double dx = point.x - eye.x, dy = point.y - eye.y, dz = point.z - eye.z;
         return new float[] {
             (float) Math.toDegrees(Math.atan2(-dx, dz)),
@@ -735,23 +875,27 @@ final class Walker {
         };
     }
 
-    private static void face(LocalPlayer player, Vec3 point) {
+    static void face(LocalPlayer player, Vec3 point) {
         float[] a = angles(player.getEyePosition(), point);
         player.setYRot(player.getYRot() + Mth.wrapDegrees(a[0] - player.getYRot()));
         player.setXRot(a[1]);
     }
 
-    private static void turn(LocalPlayer player, float yaw, float pitch) {
+    static void turn(LocalPlayer player, float yaw, float pitch) {
         player.setYRot(player.getYRot() + Math.clamp(Mth.wrapDegrees(yaw - player.getYRot()), -TURN, TURN));
         player.setXRot(player.getXRot() + Math.clamp(pitch - player.getXRot(), -10, 10));
     }
 
-    private static float facing(LocalPlayer player, double x, double z) {
+    static float facing(LocalPlayer player, double x, double z) {
         float yaw = angles(player.position(), new Vec3(x, player.getY(), z))[0];
         return Math.abs(Mth.wrapDegrees(yaw - player.getYRot()));
     }
 
-    private static double flatDistance(LocalPlayer player, Pos p) {
+    static boolean wet(Level level, int x, int y, int z) {
+        return level.getFluidState(new BlockPos(x, y, z)).is(FluidTags.WATER);
+    }
+
+    static double flatDistance(LocalPlayer player, Pos p) {
         return Math.hypot(player.getX() - p.x() - 0.5, player.getZ() - p.z() - 0.5);
     }
 
@@ -784,7 +928,7 @@ final class Walker {
         return best;
     }
 
-    private static void halt(Minecraft client) {
+    static void halt(Minecraft client) {
         Options keys = client.options;
         press(keys.keyUp, false);
         press(keys.keyDown, false);
@@ -801,7 +945,7 @@ final class Walker {
     }
 
     /** Sets a key, including the ones the player has switched to toggle mode, where setting it down flips it. */
-    private static void press(KeyMapping key, boolean down) {
+    static void press(KeyMapping key, boolean down) {
         if (key.isDown() != down) {
             key.setDown(down);
             if (key.isDown() != down) {

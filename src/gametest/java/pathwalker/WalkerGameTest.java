@@ -12,6 +12,7 @@ import javax.imageio.ImageIO;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
+import net.minecraft.client.gui.screens.ChatScreen;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
@@ -36,6 +37,7 @@ public class WalkerGameTest implements FabricClientGameTest {
     private int passed;
     private float lowestHealth;
     private int lowestAir;
+    private int lastTicks;
 
     @Override
     public void runTest(ClientGameTestContext context) {
@@ -181,6 +183,177 @@ public class WalkerGameTest implements FabricClientGameTest {
             at("leap", 9, Y + 1, 0);
         });
 
+        scenario("parkour speed", () -> {
+            server("fill 0 100 0 90 100 0 minecraft:bedrock");
+            int fast = timed("parkour speed", "goto pos 80 101 0", 80);
+            command("goto set parkour false");
+            server("tp @p 0.5 101 0.5 0 0");
+            context.waitTicks(10);
+            int slow = timed("parkour speed off", "goto pos 80 101 0", 80);
+            command("goto set parkour true");
+            check("parkour is faster, " + fast + " against " + slow + " ticks", fast < slow * 0.85);
+            server("fill 15 100 0 90 100 0 minecraft:air");
+        });
+
+        scenario("parkour gaps", () -> {
+            for (int gap = 1; gap <= 4; gap++) {
+                arena();
+                fill(3, -10, -14, 14, 0, 14, "air");
+                fill(3 + gap, 0, 0, 14, 0, 0, "stone");
+                go("parkour gap of " + gap, "goto pos 11 101 0", 200);
+                at("parkour gap of " + gap, 11, Y + 1, 0);
+            }
+        });
+
+        scenario("parkour pillars", () -> {
+            fill(1, -10, -14, 14, 0, 14, "air");
+            int[][] pillars = {{4, 0, 0}, {7, 1, 2}, {10, 0, -1}, {10, 0, 3}, {6, -1, 6}, {3, 0, 8}};
+            for (int[] p : pillars) {
+                fill(p[0], p[1], p[2], p[0], p[1], p[2], "stone");
+            }
+            fill(-14, -10, 1, 0, 0, 14, "air");
+            go("parkour pillars", "goto pos 3 101 8", 500);
+            at("parkour pillars", 3, Y + 1, 8);
+            check("parkour pillars without harm", lowestHealth == 20);
+        });
+
+        scenario("parkour over lava", () -> {
+            fill(3, 0, -14, 5, 0, 14, "lava");
+            go("parkour over lava", "goto pos 9 101 0", 200);
+            at("parkour over lava", 9, Y + 1, 0);
+            check("parkour over lava without harm", lowestHealth == 20);
+        });
+
+        scenario("parkour stairs", () -> {
+            for (int i = 0; i < 6; i++) {
+                fill(3 + i, 1, -1, 14, 1 + i, 1, "stone");
+            }
+            timed("parkour up", "goto pos 12 107 0", 12);
+            timed("parkour down", "goto pos 0 101 0", 0);
+            check("parkour stairs without harm", lowestHealth == 20);
+        });
+
+        scenario("parkour in creative", () -> {
+            server("gamemode creative @p");
+            for (int i = 0; i < 4; i++) {
+                fill(5 + i, 1, -1, 14, 1 + i, 1, "stone");
+            }
+            fill(-14, 3, -1, 14, 3, 1, "stone");
+            fill(5, 3, -1, 8, 3, 1, "air");
+            fill(5, 1, -1, 5, 1, 1, "stone");
+            go("creative low tunnel and steps", "goto pos 10 105 0", 300);
+            at("creative low tunnel and steps", 10, Y + 5, 0);
+            fill(0, 14, 0, 0, 14, 0, "stone");
+            server("tp @p 0.5 115 0.5");
+            context.waitTicks(15);
+            go("creative long fall", "goto pos -6 104 0", 200);
+            at("creative long fall", -6, Y + 4, 0);
+            check("not flying", context.computeOnClient(c -> !c.player.getAbilities().flying));
+        });
+
+        scenario("parkour off", () -> {
+            command("goto set parkour false");
+            fill(3, -10, -14, 5, 0, 14, "air");
+            go("parkour off", "goto pos 9 101 0", 200);
+            check("parkour off stays on this side", context.computeOnClient(c -> c.player.getX() < 4));
+            command("goto set parkour true");
+        });
+
+        scenario("bucket landing", () -> {
+            for (int height : new int[] {5, 14, 60}) {
+                arena();
+                fill(0, height, 0, 0, height, 0, "stone");
+                server("item replace entity @p inventory.4 with minecraft:water_bucket");
+                server("tp @p 0.5 " + (Y + height + 1) + " 0.5");
+                context.waitTicks(15);
+                String name = "bucket landing from " + height;
+                go(name, "goto pos 6 101 0", 400);
+                at(name, 6, Y + 1, 0);
+                check(name + " without harm, health " + lowestHealth, lowestHealth == 20);
+                check(name + " keeps the water", carried("water_bucket") == 1);
+                context.waitTicks(20);
+                check(name + " leaves none behind", blocks("water", -4, 1, -4, 8, 1, 4) == 0);
+                fill(0, height, 0, 0, height, 0, "air");
+            }
+        });
+
+        scenario("bucket with chat open", () -> {
+            fill(0, 40, 0, 0, 40, 0, "stone");
+            server("give @p minecraft:water_bucket");
+            server("tp @p 0.5 141 0.5");
+            context.waitTicks(15);
+            command("goto pos 6 101 0");
+            context.waitFor(c -> c.player.getY() < 130);
+            context.setScreen(() -> new ChatScreen("", false));
+            context.waitTicks(60);
+            check("lands unharmed with the chat open", context.computeOnClient(c ->
+                    c.player.getHealth() == 20 && c.player.getY() < 103));
+            context.setScreen(() -> null);
+            go("bucket with chat open", "goto pos 6 101 0", 200);
+            check("water is back after the chat", carried("water_bucket") == 1);
+            fill(0, 40, 0, 0, 40, 0, "air");
+        });
+
+        scenario("bucket catches a stumble", () -> {
+            fill(-13, 30, 0, 14, 30, 0, "stone");
+            server("give @p minecraft:water_bucket");
+            server("tp @p -12.5 131 0.5");
+            context.waitTicks(15);
+            command("goto pos 14 131 0");
+            context.waitFor(c -> c.player.getX() > -10);
+            fill(-13, 30, 0, 14, 30, 0, "air");
+            context.waitTicks(60);
+            check("the bucket breaks an unplanned fall, health " + context.computeOnClient(c -> c.player.getHealth()),
+                    context.computeOnClient(c -> c.player.getHealth() == 20 && Math.abs(c.player.getY() - 101) < 0.1));
+            context.runOnClient(c -> PathwalkerClient.LOGGER.info("SCENARIO stumbled to {}", c.player.position()));
+            check("and the water is back", carried("water_bucket") == 1);
+            command("goto stop");
+        });
+
+        scenario("too hungry for parkour", () -> {
+            context.runOnClient(c -> c.player.getFoodData().setFoodLevel(6));
+            fill(3, -10, -14, 5, 0, 14, "air");
+            command("goto pos 9 101 0");
+            context.runOnClient(c -> c.player.getFoodData().setFoodLevel(6));
+            context.waitTicks(40);
+            check("too hungry to leap", context.computeOnClient(c -> c.player.getX() < 4 && c.player.getY() > 100));
+            command("goto stop");
+            context.runOnClient(c -> c.player.getFoodData().setFoodLevel(20));
+        });
+
+        scenario("swim over a shelf", () -> {
+            fill(2, -3, -14, 6, 0, 14, "water");
+            fill(7, 0, -14, 12, 0, 14, "water");
+            go("swim over a shelf", "goto pos 14 101 0", 300);
+            at("swim over a shelf", 14, Y + 1, 0);
+            go("swim back over a shelf", "goto pos 0 101 0", 300);
+            at("swim back over a shelf", 0, Y + 1, 0);
+        });
+
+        scenario("bucket refused", () -> {
+            fill(0, 12, 0, 0, 12, 0, "bedrock");
+            server("tp @p 0.5 113 0.5");
+            context.waitTicks(15);
+            go("bucket refused without one", "goto pos 6 101 0", 100);
+            check("stays up without a bucket at " + context.computeOnClient(c -> c.player.position()), context.computeOnClient(c -> c.player.getY() > 112));
+            server("give @p minecraft:water_bucket");
+            fill(-5, 0, -5, 5, 0, 5, "oak_leaves[persistent=true]");
+            fill(-5, -1, -5, 5, -1, 5, "stone");
+            go("bucket refused over leaves", "goto pos 3 101 0", 100);
+            check("stays up over leaves", context.computeOnClient(c -> c.player.getY() > 112));
+            fill(0, 12, 0, 0, 12, 0, "air");
+            context.waitTicks(60);
+        });
+
+        scenario("fast swimming", () -> {
+            server("fill 2 97 -2 70 100 2 minecraft:bedrock");
+            server("fill 3 98 -1 60 100 1 minecraft:water");
+            int fast = timed("fast swimming", "goto pos 64 101 0", 64);
+            check("swims at a sprint, " + fast + " ticks", fast < 480);
+            check("swims with air to spare, " + lowestAir, lowestAir > 60);
+            server("fill 15 97 -2 70 100 2 minecraft:air");
+        });
+
         scenario("door", () -> {
             wall("bedrock");
             fill(5, 1, 0, 5, 1, 0, "oak_door[facing=east,half=lower]");
@@ -220,7 +393,8 @@ public class WalkerGameTest implements FabricClientGameTest {
             context.waitTicks(3);
             check("path is hidden", drawn() == 0);
             command("goto set path true");
-            context.waitTicks(3);
+            server("tp @p -5.5 101 0.5 -90 12");
+            context.waitTicks(8);
             check("path is drawn again", drawn() > 0);
             command("goto stop");
             context.waitTicks(3);
@@ -374,6 +548,28 @@ public class WalkerGameTest implements FabricClientGameTest {
             check("the log wall stands", blocks("oak_log", 3, 1, 3, 3, 3, 6) == 12);
         });
 
+        scenario("craft in a treetop", () -> {
+            fill(-2, 3, -2, 2, 6, 2, "oak_leaves[persistent=true]");
+            fill(0, 1, 0, 0, 3, 0, "oak_log");
+            fill(0, 4, 0, 0, 5, 0, "air");
+            server("tp @p 0.5 104 0.5");
+            server("give @p minecraft:cobblestone 8");
+            server("give @p minecraft:oak_planks 4");
+            go("craft in a treetop", "craft furnace", 800);
+            check("a furnace from the treetop", carried("furnace") == 1);
+        });
+
+        scenario("mines under water", () -> {
+            server("fill -14 101 -14 14 107 14 minecraft:water");
+            fill(-14, 7, 0, 0, 7, 0, "bedrock");
+            fill(8, 0, 0, 10, 1, 0, "iron_ore");
+            server("give @p minecraft:iron_pickaxe");
+            server("tp @p -3.5 108 0.5");
+            context.waitTicks(15);
+            go("mines under water", "mine iron_ore 3", 3000);
+            check("three iron from the bottom", carried("raw_iron") >= 3);
+        });
+
         scenario("craft can be stopped", () -> {
             fill(2, 1, 0, 2, 1, 0, "crafting_table");
             server("give @p minecraft:stick 64");
@@ -505,7 +701,13 @@ public class WalkerGameTest implements FabricClientGameTest {
     }
 
     /** Use -Pscenario=name to run only the scenarios whose name contains it, or !name for all others. */
+    /** Everything, names that contain a text or don't (!text), or one part of all but the terrain (2/3). */
     private static boolean selected(String name) {
+        if (ONLY.matches("\\d+/\\d+")) {
+            String[] part = ONLY.split("/");
+            int parts = Integer.parseInt(part[1]);
+            return !name.contains("terrain") && Math.floorMod(name.hashCode(), parts) == Integer.parseInt(part[0]) - 1;
+        }
         return ONLY.startsWith("!") ? !name.contains(ONLY.substring(1)) : name.contains(ONLY);
     }
 
@@ -557,19 +759,16 @@ public class WalkerGameTest implements FabricClientGameTest {
         server("gamemode survival @p");
         server("clear @p");
         server("give @p minecraft:cobblestone 8");
+        server("tp @p " + ground());
         context.waitTicks(100);
         go("terrain craft", "craft furnace", 4000);
         check("a furnace from the wild", carried("furnace") == 1);
         context.takeScreenshot("terrain-craft-end");
     }
 
-    /** Mining in ordinary generated terrain, some of it out of sight, and the way back up. */
-    private void mineTerrain() {
-        server("gamemode survival @p");
-        server("give @p minecraft:iron_pickaxe 1");
-        server("give @p minecraft:iron_axe");
-        // Not on a treetop, which can't be climbed again without placing blocks.
-        String ground = world.getServer().computeOnServer(s -> {
+    /** The nearest grass, away from water and from treetops, which can't be climbed again without placing blocks. */
+    private String ground() {
+        return world.getServer().computeOnServer(s -> {
             BlockPos start = s.getPlayerList().getPlayers().get(0).blockPosition();
             return BlockPos.betweenClosedStream(start.offset(-40, 0, -40), start.offset(40, 0, 40))
                     .map(p -> s.overworld().getHeightmapPos(Heightmap.Types.MOTION_BLOCKING, p))
@@ -577,6 +776,14 @@ public class WalkerGameTest implements FabricClientGameTest {
                     .min(Comparator.comparingDouble(p -> p.distSqr(start)))
                     .map(p -> p.getX() + " " + p.getY() + " " + p.getZ()).orElseThrow();
         });
+    }
+
+    /** Mining in ordinary generated terrain, some of it out of sight, and the way back up. */
+    private void mineTerrain() {
+        server("gamemode survival @p");
+        server("give @p minecraft:iron_pickaxe 1");
+        server("give @p minecraft:iron_axe");
+        String ground = ground();
         server("tp @p " + ground);
         context.waitTicks(100);
         command("wp add base");
@@ -650,8 +857,20 @@ public class WalkerGameTest implements FabricClientGameTest {
         context.waitTick();
     }
 
+    /** Makes a trip to a block in the first row and returns how long it took. */
+    private int timed(String name, String command, int x) {
+        go(name, command, 1200);
+        int y = Integer.parseInt(command.split(" ")[3]);
+        at(name, x, y, 0);
+        PathwalkerClient.LOGGER.info("SCENARIO {} took {} ticks", name, lastTicks);
+        return lastTicks;
+    }
+
     /** Pixels in the exact colour of the path line, away from the hotbar. */
     private int drawn() {
+        // The chat covers part of the path.
+        context.runOnClient(c -> c.gui.hud.getChat().clearMessages(true));
+        context.waitTick();
         try {
             BufferedImage image = ImageIO.read(context.takeScreenshot("path-check").toFile());
             int count = 0;
@@ -686,6 +905,7 @@ public class WalkerGameTest implements FabricClientGameTest {
                 lowestAir = Math.min(lowestAir, c.player.getAirSupply());
             });
         }
+        lastTicks = ticks;
         PathwalkerClient.LOGGER.info("SCENARIO {} took {} ticks, lowest health {}, lowest air {}", name, ticks,
                 lowestHealth, lowestAir);
         check(name + " was not hurt", lowestHealth == 20 && lowestAir > 0);

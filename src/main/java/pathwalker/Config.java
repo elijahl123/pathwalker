@@ -21,6 +21,10 @@ public final class Config {
     public boolean protectContainers = true;
     public boolean breaking = true;
     public boolean sprint = true;
+    /** Jump while sprinting, leap over wide gaps and swim fast. Needs sprinting. */
+    public boolean parkour = true;
+    /** Land long falls with a water bucket when the player carries one. */
+    public boolean bucket = true;
     /** Draw the route in the world while travelling. */
     public boolean showPath = true;
     public int maxFall = 3;
