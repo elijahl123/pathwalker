@@ -14,4 +14,9 @@ public interface CellSource {
         Cell c = get(x, y, z);
         return c.passable() && !c.danger() && !c.climbable();
     }
+
+    /** How many times its real time a step to this place counts, 1 or more. More where monsters are near. */
+    default double risk(int x, int y, int z) {
+        return 1;
+    }
 }

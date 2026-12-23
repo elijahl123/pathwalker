@@ -136,6 +136,11 @@ final class Runner {
                 return false;
             }
         }
+        // Cutting a corner must not lead back to what the path goes round.
+        double risk = view.risk(steps.get(index).pos());
+        for (int i = index + 1; i <= to; i++) {
+            risk = Math.max(risk, view.risk(steps.get(i).pos()));
+        }
         Pos end = steps.get(to).pos();
         double dx = end.x() + 0.5 - player.getX(), dz = end.z() + 0.5 - player.getZ();
         int samples = (int) Math.ceil(Math.hypot(dx, dz) * 4);
@@ -150,7 +155,7 @@ final class Runner {
                 }
             }
             Pos middle = new Pos((int) Math.floor(x), y, (int) Math.floor(z));
-            if (i > 0 && !(swim ? deep(view, middle) : dry(view, middle))) {
+            if (i > 0 && (!(swim ? deep(view, middle) : dry(view, middle)) || view.risk(middle) > risk + 0.3)) {
                 return false;
             }
         }

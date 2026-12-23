@@ -35,6 +35,12 @@ public final class Config {
     public boolean eating = true;
     /** For /mine, count the items in the inventory instead of the blocks that are broken. */
     public boolean countItems = true;
+    /** Stop for as long as any screen is open, instead of only for those that need the player to stay. */
+    public boolean pauseOnScreen = false;
+    /** Keep away from monsters and spawners when that is no great detour. */
+    public boolean avoid = true;
+    /** Close doors and gates after going through. */
+    public boolean closeDoors = true;
     /** Place blocks to bridge gaps and to get up. */
     public boolean placing = true;
     /** Block ids and #tags that may be placed for that. */

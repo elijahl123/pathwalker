@@ -19,6 +19,14 @@ interface Job {
     }
 
     /**
+     * Whether the work between journeys can go on while the player has the inventory, the chat or something similar
+     * open. Not when it opens screens or moves items around itself.
+     */
+    default boolean worksBehindScreen() {
+        return true;
+    }
+
+    /**
      * Whether something more urgent has come up than the current journey. Asked every tick while travelling, and when
      * it is so, the journey ends without {@link #failed} being called.
      *

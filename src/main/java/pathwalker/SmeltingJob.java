@@ -54,6 +54,11 @@ final class SmeltingJob implements Job {
     }
 
     @Override
+    public boolean worksBehindScreen() {
+        return false;
+    }
+
+    @Override
     public boolean isUsing(Screen screen) {
         return furnace.isInUse() && screen instanceof FurnaceScreen;
     }

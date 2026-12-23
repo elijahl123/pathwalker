@@ -144,6 +144,11 @@ final class SupplyJob implements Job {
     // Working
 
     @Override
+    public boolean worksBehindScreen() {
+        return part == null || part.worksBehindScreen();
+    }
+
+    @Override
     public boolean isUsing(Screen screen) {
         return part != null && part.isUsing(screen);
     }

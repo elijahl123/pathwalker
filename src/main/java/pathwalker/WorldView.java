@@ -22,6 +22,7 @@ import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import pathwalker.core.Cell;
 import pathwalker.core.CellSource;
@@ -29,6 +30,9 @@ import pathwalker.core.Pos;
 
 /** Translates loaded blocks for the path search. Made fresh for every search, so it can cache. */
 final class WorldView implements CellSource {
+    /** Extra times its real time that a step counts where lava will soon be. */
+    private static final double LAVA_COMING = 8;
+    private static final int LAVA_REACH = 4;
     private static final Cell VOID = Cell.solid(Cell.NEVER);
 
     private final Level level;
@@ -41,6 +45,8 @@ final class WorldView implements CellSource {
     private final Long2ObjectOpenHashMap<Cell> byPosition = new Long2ObjectOpenHashMap<>();
     private final Reference2ObjectOpenHashMap<BlockState, Cell> byState = new Reference2ObjectOpenHashMap<>();
     private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+    private Risks risks = Risks.NONE;
+    private boolean flowing;
 
     /**
      * @param areas  waypoints around which nothing may be broken
@@ -54,6 +60,51 @@ final class WorldView implements CellSource {
         this.breakCost = config.breakCost;
         this.wearCost = config.wearCost;
         this.keep = target.or(protection(config));
+    }
+
+    /**
+     * Makes places near monsters count for more.
+     *
+     * @param flowing whether lava is spreading, so that places it will soon get to count for much more
+     */
+    WorldView avoiding(Risks risks, boolean flowing) {
+        this.risks = risks;
+        this.flowing = flowing;
+        return this;
+    }
+
+    @Override
+    public double risk(int x, int y, int z) {
+        return risks.at(x, y, z) + (flowing && lavaIsComing(x, y, z) ? LAVA_COMING : 0);
+    }
+
+    double risk(Pos p) {
+        return risk(p.x(), p.y(), p.z());
+    }
+
+    /** Whether lava near this place still has some way to flow, and may flow here. */
+    private boolean lavaIsComing(int x, int y, int z) {
+        for (int dx = -LAVA_REACH; dx <= LAVA_REACH; dx++) {
+            int rest = LAVA_REACH - Math.abs(dx);
+            for (int dz = -rest; dz <= rest; dz++) {
+                // One block more, because touching the side of it is enough to burn.
+                if (reach(x + dx, y, z + dz) + 1 >= Math.abs(dx) + Math.abs(dz)) {
+                    return true;
+                }
+            }
+        }
+        return reach(x, y + 1, z) >= 0 || reach(x, y + 2, z) >= 0;
+    }
+
+    /** How many blocks lava spreads from here, or a negative number when there is none. */
+    private int reach(int x, int y, int z) {
+        LevelChunk chunk = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
+        FluidState fluid = chunk == null ? null : chunk.getFluidState(x, y, z);
+        if (fluid == null || !fluid.is(FluidTags.LAVA)) {
+            return -9;
+        }
+        boolean fast = level.environmentAttributes().getDimensionValue(EnvironmentAttributes.FAST_LAVA);
+        return fast ? fluid.getAmount() - 1 : (fluid.getAmount() - 1) / 2;
     }
 
     /** Everything the settings say must never be broken. */

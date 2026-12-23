@@ -31,6 +31,8 @@ final class MiningJob implements Job {
     private static final int SETTLE_TICKS = 10;
     private static final int MAX_WASTED_TRIPS = 8;
     private static final int MAX_MISSES = 20;
+    /** Getting back into place against a stream takes longer. */
+    private static final int MAX_WET_MISSES = 100;
     /** How soon after a block is broken its drops are there to be seen. */
     private static final int APPEAR_TICKS = 8;
     /** Ends mining when this many blocks in a row gave nothing that counts. */
@@ -71,6 +73,8 @@ final class MiningJob implements Job {
     private String ended;
     private boolean announced;
     private boolean homeFailed;
+    /** Whether a block was left because the player can't hold their breath for that long. */
+    private boolean tooDeep;
 
     /**
      * @param items which items to carry this many of in the end, or null to break this many blocks
@@ -184,7 +188,7 @@ final class MiningJob implements Job {
             return;
         }
         if (isSettling(player)) {
-            walker.rest(client);
+            walker.stay(client, player);
             return;
         }
         boolean isFull = !isEnough() && pickup.isFull(player);
@@ -195,7 +199,7 @@ final class MiningJob implements Job {
         if (items != null && expected + 1 == amount && waiting > Pickup.DROP_TICKS - APPEAR_TICKS) {
             // What just broke may have given the last one.
             waiting--;
-            walker.rest(client);
+            walker.stay(client, player);
             return;
         }
         if (config.torches && expected < amount && ended == null
@@ -212,7 +216,7 @@ final class MiningJob implements Job {
                 giveUpOnTouched(player);
             }
         }
-        walker.rest(client);
+        walker.stay(client, player);
         if (waiting > 0) {
             waiting--;
             return;
@@ -269,13 +273,13 @@ final class MiningJob implements Job {
         digTicks = 0;
         misses = 0;
         double ticks = Tools.breakTicks(player, state, state.getDestroySpeed(player.level(), pos));
-        digLimit = (int) Math.min(100 + 6 * ticks, 100_000);
+        digLimit = (int) Math.min(100 + (player.isInWater() ? 30 : 6) * ticks, 100_000);
         dig(client, player);
     }
 
     private void dig(Minecraft client, LocalPlayer player) {
         if (!wanted(player.level().getBlockState(digging))) {
-            walker.rest(client);
+            walker.stay(client, player);
             settling = SETTLE_TICKS;
             pickup.add(digging);
             digging = null;
@@ -293,10 +297,11 @@ final class MiningJob implements Job {
             return;
         }
         misses = walker.dig(client, player, digging, items == null ? Tools.Want.DROPS : Tools.Want.COMMON_DROPS) ? 0 : misses + 1;
-        if (misses > MAX_MISSES || ++digTicks > digLimit || !allowed(player, digging)) {
+        if (misses > (player.isInWater() ? MAX_WET_MISSES : MAX_MISSES) || ++digTicks > digLimit || !allowed(player, digging)) {
+            PathwalkerClient.LOGGER.info("Leaving {} at {} after {} ticks from {}", name, digging, digTicks, player.position());
             reject(digging);
             digging = null;
-            walker.rest(client);
+            walker.stay(client, player);
         }
     }
 
@@ -337,7 +342,10 @@ final class MiningJob implements Job {
                 .thenComparing(p -> -p.getY()).thenComparing(p -> p.distSqr(feet)));
         for (BlockPos p : options) {
             if (walker.canAim(player, p) && allowed(player, p)) {
-                return p;
+                if (walker.hasBreathFor(player, p)) {
+                    return p;
+                }
+                tooDeep = true;
             }
         }
         return null;
@@ -388,11 +396,13 @@ final class MiningJob implements Job {
         BlockPos feet = player.blockPosition();
         for (BlockPos p : BlockPos.betweenClosed(feet.offset(-1, -1, -1), feet.offset(1, 2, 1))) {
             if (wanted(player.level().getBlockState(p))) {
+                PathwalkerClient.LOGGER.info("Can't break {} at {} from {}", name, p, player.position());
                 reject(p.immutable());
             }
         }
         if (++wastedTrips > MAX_WASTED_TRIPS) {
-            ended = "I can't safely break the others I found.";
+            ended = tooDeep ? "The others I found are under water, and you can't hold your breath long enough to break them."
+                    : "I can't safely break the others I found.";
         }
     }
 }

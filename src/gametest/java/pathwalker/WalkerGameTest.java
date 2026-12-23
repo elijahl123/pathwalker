@@ -10,24 +10,34 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Supplier;
 import javax.imageio.ImageIO;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.fabricmc.fabric.api.client.gametest.v1.context.TestSingleplayerContext;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.inventory.ContainerScreen;
+import net.minecraft.client.gui.screens.inventory.InventoryScreen;
 import net.minecraft.client.gui.screens.worldselection.WorldCreationUiState;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.stats.Stats;
+import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.Vec3;
 
 /** Plays short scenarios in a real client and single player world. Run with: gradlew runClientGameTest */
 @SuppressWarnings("UnstableApiUsage")
@@ -43,6 +53,10 @@ public class WalkerGameTest implements FabricClientGameTest {
     private int passed;
     private float lowestHealth;
     private int lowestAir;
+    /** Something to do once during the next run, when the player has come this far along x. */
+    private Runnable surprise;
+    private int surpriseAt;
+    private double nearestMob;
     private int lastTicks;
 
     @Override
@@ -381,12 +395,132 @@ public class WalkerGameTest implements FabricClientGameTest {
             server("fill 15 97 -2 70 100 2 minecraft:air");
         });
 
+        for (boolean parkour : new boolean[] {true, false}) {
+            String how = parkour ? "" : " when walking";
+            scenario("new lava on the way" + how, () -> {
+                command("goto set parkour " + parkour);
+                server("tp @p -11.5 101 0.5");
+                surpriseAt = -5;
+                surprise = () -> fill(2, 1, -3, 2, 1, 3, "lava");
+                go("new lava on the way" + how, "goto pos 12 101 0", 900);
+                at("new lava on the way" + how, 12, Y + 1, 0);
+                command("goto set parkour true");
+            });
+
+            scenario("floor gone on the way" + how, () -> {
+                command("goto set parkour " + parkour);
+                server("tp @p -11.5 101 0.5");
+                fill(1, -9, -9, 9, 0, 9, "bedrock");
+                surpriseAt = -5;
+                surprise = () -> fill(1, -9, -9, 9, 0, 9, "air");
+                go("floor gone on the way" + how, "goto pos 12 101 0", 900);
+                at("floor gone on the way" + how, 12, Y + 1, 0);
+                command("goto set parkour true");
+            });
+        }
+
+        scenario("round a monster", () -> {
+            night();
+            String mob = "summon minecraft:zombie 0 101 0 {NoAI:1b}";
+            server("tp @p -11.5 101 0.5");
+            server(mob);
+            go("round a monster", "goto pos 11 101 0", 600);
+            at("round a monster", 11, Y + 1, 0);
+            check("kept away, nearest " + nearestMob, nearestMob > 3);
+            command("goto set avoid false");
+            go("past a monster", "goto pos -11 101 0", 600);
+            check("went straight when told to, nearest " + nearestMob, nearestMob < 3);
+            command("goto set avoid true");
+            server("kill @e[type=zombie]");
+            surpriseAt = -8;
+            surprise = () -> server("summon minecraft:zombie 2 101 0 {NoAI:1b}");
+            go("round a new monster", "goto pos 11 101 0", 600);
+            at("round a new monster", 11, Y + 1, 0);
+            check("kept away from the new one, nearest " + nearestMob, nearestMob > 2.5);
+        });
+
+        scenario("round a spawner", () -> {
+            night();
+            fill(0, 1, -13, 0, 1, -13, "spawner");
+            server("tp @p -11.5 101 -3.5");
+            boolean[] around = new boolean[1];
+            surpriseAt = -1;
+            surprise = () -> around[0] = context.computeOnClient(c -> c.player.getZ()) > 1;
+            go("round a spawner", "goto pos 12 101 -4", 600);
+            at("round a spawner", 12, Y + 1, -4);
+            check("kept away from the spawner", around[0]);
+        });
+
+        scenario("back to where you died", () -> {
+            meadow();
+            server("give @p minecraft:diamond 3");
+            server("give @p minecraft:iron_pickaxe");
+            server("give @p minecraft:bread 7");
+            // In the air, so that the exact spot is no place to stand.
+            server("tp @p 5.5 104 5.5");
+            server("kill @p");
+            context.waitTicks(10);
+            // The screen that waits for the world only goes away once something has been drawn.
+            Drawing.enabled = true;
+            context.runOnClient(c -> c.player.respawn());
+            context.waitTicks(5);
+            context.waitFor(c -> c.gui.screen() == null);
+            Drawing.enabled = false;
+            server("tp @p -10.5 101 -10.5");
+            context.waitTicks(20);
+            check("nothing left after dying", carried("diamond") == 0);
+            check("death is a waypoint", context.computeOnClient(c -> PathwalkerClient.waypoints.here(c).containsKey("death")));
+            // The way a click on the message sends it.
+            context.runOnClient(c -> c.player.connection.sendUnattendedCommand("goto waypoint death", null));
+            context.waitTick();
+            check("a click sets off", context.computeOnClient(c -> PathwalkerClient.walker.active()));
+            go("back to where you died", "goto waypoint death", 900);
+            check("got everything back", carried("diamond") == 3 && carried("iron_pickaxe") == 1 && carried("bread") == 7);
+            go("nothing left there", "goto waypoint death", 900);
+            command("wp remove death");
+        });
+
+        scenario("doors closed behind", () -> {
+            // Two walls with a door each and little room between them, then a gate, an open door and a sideways one.
+            doorway(2, "oak_door[facing=east", false);
+            doorway(4, "spruce_door[facing=west", false);
+            fill(6, 1, -14, 6, 14, 14, "bedrock");
+            fill(6, 1, 0, 6, 1, 0, "oak_fence_gate[facing=east]");
+            fill(6, 2, 0, 6, 2, 0, "air");
+            doorway(8, "birch_door[hinge=right,facing=east", true);
+            doorway(10, "oak_door[facing=north", true);
+            go("doors closed behind", "goto pos 12 101 0", 400);
+            at("doors closed behind", 12, Y + 1, 0);
+            for (int x : new int[] {2, 4, 6, 8, 10}) {
+                check("closed behind at " + x, isClosed(x, 1, 0));
+            }
+            go("doors on the way back", "goto pos 0 101 0", 400);
+            at("doors on the way back", 0, Y + 1, 0);
+            for (int x : new int[] {2, 4, 6, 8, 10}) {
+                check("closed on the way back at " + x, isClosed(x, 1, 0));
+            }
+            // Ending right behind a door, turning off right behind one, and holding a block that could be placed.
+            server("give @p dirt 5");
+            go("just behind a door", "goto pos 3 101 0", 200);
+            context.waitTicks(10);
+            at("just behind a door", 3, Y + 1, 0);
+            check("closed when ending next to it", isClosed(2, 1, 0) && isClosed(4, 1, 0));
+            go("round the corner", "goto pos 1 101 3", 200);
+            check("closed when turning off", isClosed(2, 1, 0));
+            command("goto set closedoors false");
+            go("leaves doors open", "goto pos 3 101 0", 200);
+            context.waitTicks(10);
+            check("left open when asked to", !isClosed(2, 1, 0));
+            command("goto set closedoors true");
+        });
+
         scenario("door", () -> {
             wall("bedrock");
             fill(5, 1, 0, 5, 1, 0, "oak_door[facing=east,half=lower]");
             fill(5, 2, 0, 5, 2, 0, "oak_door[facing=east,half=upper]");
             go("door", "goto pos 9 101 0", 300);
             at("door", 9, Y + 1, 0);
+            check("door is closed again", isClosed(5, 1, 0));
         });
 
         scenario("dig down", () -> {
@@ -742,6 +876,65 @@ public class WalkerGameTest implements FabricClientGameTest {
             check("a furnace from the treetop", carried("furnace") == 1);
         });
 
+        scenario("mines obsidian in a stream", () -> {
+            stream();
+            fill(-2, 0, -1, 2, 0, 1, "obsidian");
+            server("give @p minecraft:diamond_pickaxe");
+            go("mines obsidian in a stream", "mine obsidian 5", 4000);
+            check("five obsidian from the stream", carried("obsidian") >= 5);
+        });
+
+        scenario("mines the bank of a stream", () -> {
+            stream();
+            fill(-5, 1, 2, -3, 1, 2, "obsidian");
+            server("give @p minecraft:diamond_pickaxe");
+            go("mines the bank of a stream", "mine obsidian 3", 2000);
+            check("three obsidian from the bank", carried("obsidian") >= 3);
+        });
+
+        scenario("mines in a deep stream", () -> {
+            stream();
+            fill(-8, -1, -1, 8, 0, 1, "air");
+            fill(-8, -1, -1, -8, 1, 1, "water");
+            context.waitTicks(80);
+            fill(-5, 0, 2, -4, 0, 2, "obsidian");
+            fill(-5, -2, 0, -5, -2, 0, "obsidian");
+            server("give @p minecraft:diamond_pickaxe");
+            go("mines in a deep stream", "mine obsidian 3", 5000);
+            check("three obsidian from the deep stream", carried("obsidian") >= 3);
+        });
+
+        scenario("mines ore high in a stream", () -> {
+            stream();
+            // Walls that can be dug, since the far ones are out of reach from the stream when it carries the player off.
+            fill(-14, 1, 2, 14, 3, 4, "stone");
+            fill(-5, 3, 2, -3, 3, 2, "obsidian");
+            fill(-1, 3, -1, -1, 3, 1, "obsidian");
+            server("give @p minecraft:diamond_pickaxe");
+            go("mines ore high in a stream", "mine obsidian 6", 4000);
+            check("six obsidian from above the stream", carried("obsidian") >= 6);
+        });
+
+        scenario("mines in a waterfall", () -> {
+            // Water that comes down and spreads over the ground from there, as when lava has been put out.
+            fill(-6, 0, -6, 6, 0, 6, "obsidian");
+            fill(0, 6, 0, 0, 6, 0, "water");
+            server("give @p minecraft:diamond_pickaxe");
+            server("tp @p 3.5 101 0.5");
+            context.waitTicks(80);
+            go("mines in a waterfall", "mine obsidian 6", 4000);
+            check("six obsidian around the waterfall", carried("obsidian") >= 6);
+        });
+
+        scenario("digs through a wall in a stream", () -> {
+            stream();
+            fill(1, 1, -1, 1, 3, 1, "stone");
+            server("give @p minecraft:iron_pickaxe");
+            server("tp @p 5.5 101 0.5");
+            go("digs through a wall in a stream", "goto pos -6 101 0", 2000);
+            at("digs through a wall in a stream", -6, Y + 1, 0);
+        });
+
         scenario("mines under water", () -> {
             server("fill -14 101 -14 14 107 14 minecraft:water");
             fill(-14, 7, 0, 0, 7, 0, "bedrock");
@@ -751,6 +944,110 @@ public class WalkerGameTest implements FabricClientGameTest {
             context.waitTicks(15);
             go("mines under water", "mine iron_ore 3", 3000);
             check("three iron from the bottom", carried("raw_iron") >= 3);
+        });
+
+        scenario("travels with the inventory open", () -> {
+            wall("stone");
+            server("give @p minecraft:diamond_pickaxe");
+            behind(() -> new InventoryScreen(Minecraft.getInstance().player));
+            go("travels with the inventory open", "goto pos 9 101 0", 600);
+            at("travels with the inventory open", 9, Y + 1, 0);
+            check("the inventory is still open", context.computeOnClient(c -> c.gui.screen() instanceof InventoryScreen));
+            behind(() -> null);
+        });
+
+        scenario("mines with a screen open", () -> {
+            fill(4, 1, 0, 7, 2, 0, "iron_ore");
+            server("item replace entity @p inventory.13 with minecraft:iron_pickaxe");
+            behind(() -> new InventoryScreen(Minecraft.getInstance().player));
+            go("mines with the inventory open", "mine iron_ore 4", 900);
+            check("four iron with the inventory open", carried("raw_iron") == 4);
+            behind(() -> new ChatScreen("", false));
+            go("mines with the chat open", "mine iron_ore 6", 900);
+            check("six iron with the chat open", carried("raw_iron") == 6);
+            behind(() -> null);
+        });
+
+        scenario("mines while screens open and close", () -> {
+            fill(4, 1, 0, 6, 1, 0, "obsidian");
+            server("give @p minecraft:diamond_pickaxe");
+            command("mine obsidian 3");
+            for (int i = 0; i < 60 && context.computeOnClient(c -> PathwalkerClient.walker.active()); i++) {
+                boolean open = i % 2 == 0;
+                behind(() -> open ? new InventoryScreen(Minecraft.getInstance().player) : null);
+                context.waitTicks(i % 6 < 2 ? 7 : 230);
+            }
+            check("three obsidian with screens opening and closing", carried("obsidian") == 3);
+            behind(() -> null);
+        });
+
+        scenario("lets go when a screen opens", () -> {
+            fill(2, 1, 0, 2, 1, 0, "obsidian");
+            server("give @p minecraft:diamond_pickaxe");
+            behind(() -> new InventoryScreen(Minecraft.getInstance().player));
+            command("mine obsidian 1");
+            context.waitTicks(60);
+            check("is digging", context.computeOnClient(c -> c.gameMode.isDestroying()));
+            command("mine stop");
+            context.waitTicks(3);
+            check("stops digging with the inventory open", context.computeOnClient(c -> !c.gameMode.isDestroying()));
+            behind(() -> null);
+        });
+
+        scenario("eats with a screen open", () -> {
+            server("item replace entity @p inventory.13 with minecraft:cooked_beef 3");
+            hunger(8);
+            behind(() -> new InventoryScreen(Minecraft.getInstance().player));
+            go("eats with the inventory open", "goto pos 10 101 4", 600);
+            at("eats with the inventory open", 10, Y + 1, 4);
+            check("ate one steak behind the inventory", carried("cooked_beef") == 2);
+            behind(() -> null);
+        });
+
+        scenario("doors with a screen open", () -> {
+            doorway(5, "oak_door[facing=east", false);
+            behind(() -> new InventoryScreen(Minecraft.getInstance().player));
+            go("doors with the inventory open", "goto pos 9 101 0", 400);
+            at("doors with the inventory open", 9, Y + 1, 0);
+            context.waitTicks(10);
+            check("closed the door behind the inventory", isClosed(5, 1, 0));
+            behind(() -> null);
+        });
+
+        scenario("pauses at a chest", () -> {
+            server("setblock 0 101 2 minecraft:chest");
+            command("goto pos 12 101 0");
+            context.runOnClient(c -> c.gameMode.useItemOn(c.player, InteractionHand.MAIN_HAND,
+                    new BlockHitResult(new Vec3(0.5, Y + 1.5, 2), Direction.NORTH, new BlockPos(0, Y + 1, 2), false)));
+            context.waitFor(c -> c.gui.screen() instanceof ContainerScreen);
+            context.waitTicks(40);
+            check("waits at the chest", context.computeOnClient(c -> PathwalkerClient.walker.active()
+                    && c.gui.screen() instanceof ContainerScreen && c.player.getX() < 5));
+            context.runOnClient(c -> c.player.closeContainer());
+            context.waitFor(c -> !PathwalkerClient.walker.active(), 400);
+            at("goes on after the chest", 12, Y + 1, 0);
+            command("goto set pauseonscreen true");
+            command("goto pos -12 101 0");
+            behind(() -> new InventoryScreen(Minecraft.getInstance().player));
+            context.waitTicks(40);
+            check("waits when that is set", context.computeOnClient(c -> PathwalkerClient.walker.active() && c.player.getX() > 6));
+            behind(() -> null);
+            context.waitFor(c -> !PathwalkerClient.walker.active(), 400);
+            at("goes on after that", -12, Y + 1, 0);
+            command("goto set pauseonscreen false");
+        });
+
+        scenario("craft waits for the inventory", () -> {
+            server("setblock 8 101 0 minecraft:crafting_table");
+            server("give @p minecraft:oak_planks 8");
+            behind(() -> new InventoryScreen(Minecraft.getInstance().player));
+            command("craft chest");
+            context.waitTicks(200);
+            check("nothing is made while the inventory is open", carried("chest") == 0 && carried("oak_planks") == 8
+                    && context.computeOnClient(c -> PathwalkerClient.walker.active() && c.gui.screen() instanceof InventoryScreen));
+            behind(() -> null);
+            context.waitFor(c -> !PathwalkerClient.walker.active(), 600);
+            check("crafts once it is closed", carried("chest") == 1);
         });
 
         scenario("build from finished parts", () -> {
@@ -1513,6 +1810,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             player.setHealth(player.getMaxHealth());
             player.getFoodData().setFoodLevel(20);
             player.getFoodData().setSaturation(5);
+            player.clearFire();
         });
         server("fill -14 90 -14 14 100 14 minecraft:bedrock");
         server("fill -14 101 -14 14 115 14 minecraft:air");
@@ -1668,6 +1966,12 @@ public class WalkerGameTest implements FabricClientGameTest {
         }
     }
 
+    /** Opens a screen, or closes the one that is open. */
+    private void behind(Supplier<Screen> screen) {
+        context.setScreen(screen);
+        context.waitTicks(2);
+    }
+
     private void go(String name, String command, int limit) {
         run(name, command, limit);
         check(name + " was not hurt", lowestHealth == 20 && lowestAir > 0);
@@ -1687,20 +1991,31 @@ public class WalkerGameTest implements FabricClientGameTest {
         long end = System.nanoTime() + limit * 50_000_000L;
         lowestHealth = 20;
         lowestAir = 300;
+        nearestMob = 1000;
         while (context.computeOnClient(c -> PathwalkerClient.walker.active())) {
             boolean looking = context.computeOnClient(c -> PathwalkerClient.walker.looksForTarget());
             if (looking ? System.nanoTime() > end : ticks++ >= limit) {
                 break;
             }
             context.waitTick();
+            if (surprise != null && context.computeOnClient(c -> c.player.getX()) >= surpriseAt) {
+                surprise.run();
+                surprise = null;
+            }
             if (ticks == 60 && name.startsWith("terrain")) {
                 photo(name.replaceAll("[^a-z0-9-]+", "-"));
             }
             context.runOnClient(c -> {
                 lowestHealth = Math.min(lowestHealth, c.player.getHealth());
                 lowestAir = Math.min(lowestAir, c.player.getAirSupply());
+                for (var e : c.level.entitiesForRendering()) {
+                    if (e instanceof Enemy) {
+                        nearestMob = Math.min(nearestMob, e.distanceTo(c.player));
+                    }
+                }
             });
         }
+        surprise = null;
         lastTicks = ticks;
         PathwalkerClient.LOGGER.info("SCENARIO {} took {} ticks, lowest health {}, lowest air {}", name, ticks,
                 lowestHealth, lowestAir);
@@ -1738,6 +2053,15 @@ public class WalkerGameTest implements FabricClientGameTest {
         });
     }
 
+    /** A channel along x in which water runs from -8 towards higher x, with the player in the middle of it. */
+    private void stream() {
+        fill(-14, 1, -14, 14, 3, 14, "bedrock");
+        fill(-8, 1, -1, 8, 3, 1, "air");
+        fill(-8, 1, -1, -8, 1, 1, "water");
+        server("tp @p -0.5 101 0.5");
+        context.waitTicks(80);
+    }
+
     private long blocks(String name, int x1, int y1, int z1, int x2, int y2, int z2) {
         return context.computeOnClient(c -> BlockPos.betweenClosedStream(x1, Y + y1, z1, x2, Y + y2, z2)
                 .filter(p -> BlockMatcher.matcher("minecraft:" + name).test(c.level.getBlockState(p))).count());
@@ -1746,6 +2070,20 @@ public class WalkerGameTest implements FabricClientGameTest {
     private void at(String name, int x, int y, int z) {
         BlockPos pos = context.computeOnClient(c -> c.player.blockPosition());
         check(name + " ended at " + pos.toShortString(), pos.equals(new BlockPos(x, y, z)));
+    }
+
+    /** A wall across the way with a door in it. */
+    private void doorway(int x, String door, boolean open) {
+        fill(x, 1, -14, x, 14, 14, "bedrock");
+        fill(x, 1, 0, x, 1, 0, door + ",half=lower,open=" + open + "]");
+        fill(x, 2, 0, x, 2, 0, door + ",half=upper,open=" + open + "]");
+    }
+
+    /** Whether the server agrees that a door or gate is closed. */
+    private boolean isClosed(int x, int y, int z) {
+        context.waitTicks(2);
+        return world.getServer().computeOnServer(s -> s.overworld().getBlockState(new BlockPos(x, Y + y, z)))
+                .toString().contains("open=false");
     }
 
     private void block(String name, int x, int y, int z, String expected) {

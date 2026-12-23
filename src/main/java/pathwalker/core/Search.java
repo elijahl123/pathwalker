@@ -416,7 +416,7 @@ public final class Search {
     }
 
     private void offer(int x, int y, int z, double cost, Move move) {
-        double total = current < 0 ? 0 : g[current] + cost;
+        double total = current < 0 ? 0 : g[current] + cost * world.risk(x, y, z);
         double held = current >= 0 && cell(x, y + 1, z).water() ? submerged[current] + cost : 0;
         if (held > skills.maxSubmerged()) {
             return;

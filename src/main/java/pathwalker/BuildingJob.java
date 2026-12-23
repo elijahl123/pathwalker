@@ -217,6 +217,11 @@ final class BuildingJob implements Job {
     }
 
     @Override
+    public boolean worksBehindScreen() {
+        return part == null || part.worksBehindScreen();
+    }
+
+    @Override
     public boolean isUsing(Screen screen) {
         return part != null && part.isUsing(screen);
     }

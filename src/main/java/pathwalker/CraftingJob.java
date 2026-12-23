@@ -114,6 +114,11 @@ final class CraftingJob implements Job {
     }
 
     @Override
+    public boolean worksBehindScreen() {
+        return false;
+    }
+
+    @Override
     public boolean isUsing(Screen screen) {
         return table.isInUse() && screen instanceof CraftingScreen;
     }

@@ -11,6 +11,10 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
+import net.minecraft.client.gui.screens.LevelLoadingScreen;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.inventory.AbstractSignEditScreen;
+import net.minecraft.client.gui.screens.inventory.CreativeModeInventoryScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
@@ -18,6 +22,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
+import net.minecraft.network.protocol.game.ServerboundPunchPacket;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.ai.attributes.Attributes;
@@ -58,6 +63,15 @@ final class Walker {
     private static final int CLOSE_NODES = 30_000;
     /** Steps left on a path that stops short of the goal when the search for the next part begins. */
     private static final int AHEAD = 40;
+    /** How far ahead of the player the next part begins, so that it is ready when the player gets there. */
+    private static final int LEAD = 6;
+    private static final int MAX_LEAD = 24;
+    private static final int LOOK_AGAIN = 20;
+    /** Ticks between looks for monsters that have turned up. */
+    private static final int WATCH = 5;
+    /** How many steps ahead to check that nothing has changed for the worse. */
+    private static final int CHECKED = 10;
+    private static final int FLOW_TICKS = 200;
     private static final int STUCK_TICKS = 60;
     private static final int MAX_FAILURES = 6;
     /** After this many failures in one place, only plain steps are used to get away from there. */
@@ -69,6 +83,8 @@ final class Walker {
     /** Straight below or nearly so, digging up to the goal itself is best. */
     private static final int BENEATH = 16;
     /** How far out from the middle of a block to stand to see the side of it, which is still safe when sneaking. */
+    /** Further away than this, the player is not going to get back against the stream. */
+    private static final double WASHED_AWAY = 4;
     private static final double BRINK = 0.72;
     private static final int PLACE_PAUSE = 4;
     private static final int MAX_RETURNS = 5;
@@ -104,6 +120,13 @@ final class Walker {
     private BlockPos miningPos;
     private int miningTicks;
     private int settleTicks;
+    /** Whether a block is being hit this tick. */
+    private boolean striking;
+    /** Where to stay in water that pushes the player away. */
+    private Vec3 anchor;
+    private BlockPos anchoredFor;
+    /** Whether that block can be reached from the surface there. */
+    private boolean afloat;
     private int failures;
     private int edgeTicks;
     private float lastHealth;
@@ -118,11 +141,26 @@ final class Walker {
     private Skills skills;
     private Search ahead;
     private int aheadWait;
+    /** Whether that search begins on the way instead of at the end of the path, and with which skills. */
+    private boolean rejoining;
+    private Skills aheadSkills;
+    private WorldView aheadView;
+    private int lead = LEAD;
+    /** Set when joining on the way has not worked, so that the end of the path is next. */
+    private boolean fromEnd;
+    /** Whether that search is to get round a monster. */
+    private boolean dodging;
+    private int watchTicks;
+    /** Until when to expect that lava which got in the way goes on spreading, in game time. */
+    private long flowingUntil;
+    /** The monsters that the current path takes into account. */
+    private Risks risks = Risks.NONE;
     private final Set<Leap> refused = new HashSet<>();
     /** How often a path that stops short has led to the same area on this trip. */
     private final Map<Pos, Integer> deadEnds = new HashMap<>();
     private final Runner runner = new Runner(this);
     private final Eating eating = new Eating();
+    private final Doors doors = new Doors(this);
     private final Guard guard;
     private final BucketLanding landing = new BucketLanding();
     private Vec3 troublePlace = Vec3.ZERO;
@@ -172,6 +210,7 @@ final class Walker {
     /** Sets off to a target, as part of the current job if there is one. */
     void travel(Minecraft client, Target next) {
         target = next;
+        anchor = null;
         refused.clear();
         failures = 0;
         edgeTicks = 0;
@@ -241,7 +280,11 @@ final class Walker {
         path = null;
         search = null;
         ahead = null;
+        aheadView = null;
         aheadWait = 0;
+        lead = LEAD;
+        fromEnd = false;
+        dodging = false;
         runner.reset();
     }
 
@@ -257,10 +300,24 @@ final class Walker {
 
     void tick(Minecraft client) {
         LocalPlayer player = client.player;
+        striking = false;
         if (active()) {
             act(client);
         } else if (player != null && client.level != null && player.isAlive() && !client.isPaused()) {
-            guard.work(client, player, config);
+            guard.work(client, player, config, client.gui.screen() != null);
+        }
+        if (client.gui.screen() != null && !striking && player != null && client.gameMode != null && client.gameMode.isDestroying()) {
+            // The game only notices by itself that a block is let go of while no screen is open.
+            client.gameMode.stopDestroyBlock();
+        }
+        if (config.closeDoors && player != null && client.level != null && player.isAlive() && !client.isPaused()) {
+            if (path != null) {
+                doors.enter(player);
+            }
+            boolean thinking = goal != null && path == null;
+            doors.work(client, player, active(), thinking ? null
+                    : path == null ? List.of() : path.steps().subList(index, path.steps().size()),
+                    active() ? isPausedBy(client.gui.screen(), player) : client.gui.screen() != null);
         }
         if (config.showPath && active() && path != null) {
             PathDrawer.draw(client, view, path, index, target.marker(client.player, path));
@@ -303,7 +360,7 @@ final class Walker {
             idleTicks = 0;
             return;
         }
-        if (client.gui.screen() != null && !landing.falling() && !runner.flying() && (job == null || !job.isUsing(client.gui.screen()))) {
+        if (!landing.falling() && !runner.flying() && isPausedBy(client.gui.screen(), player)) {
             eating.stop(client);
             release(client);
             return;
@@ -311,13 +368,14 @@ final class Walker {
         if (surface(client, player)) {
             return;
         }
-        if (!landing.falling() && !runner.flying() && !(job instanceof HuntJob) && guard.work(client, player, config)) {
+        if (!landing.falling() && !runner.flying() && !(job instanceof HuntJob) && guard.work(client, player, config, false)) {
             halt(client);
             press(client.options.keyAttack, false);
             press(client.options.keyJump, player.isInWater());
             return;
         }
-        if (client.gui.screen() == null && !landing.falling() && !runner.flying()
+        if ((client.gui.screen() == null || job == null || !job.isUsing(client.gui.screen()))
+                && !landing.falling() && !runner.flying()
                 && eating.work(client, player, config.eating && !player.getAbilities().invulnerable)) {
             halt(client);
             press(client.options.keyAttack, false);
@@ -355,6 +413,19 @@ final class Walker {
         } else {
             follow(client, player);
         }
+    }
+
+    /**
+     * Whether to wait until the player closes this screen: when they use a chest or something else that they have to
+     * stay with, or when the job needs the inventory for itself.
+     */
+    private boolean isPausedBy(Screen screen, LocalPlayer player) {
+        if (screen == null || job != null && job.isUsing(screen)) {
+            return false;
+        }
+        boolean stays = player.containerMenu != player.inventoryMenu && !(screen instanceof CreativeModeInventoryScreen)
+                || screen instanceof AbstractSignEditScreen || screen instanceof LevelLoadingScreen || player.isSleeping();
+        return config.pauseOnScreen || stays || target == null && job != null && !job.worksBehindScreen();
     }
 
     private static boolean breathesWater(LocalPlayer player) {
@@ -397,6 +468,9 @@ final class Walker {
             drop();
         } else {
             press(client.options.keyJump, player.isInWater());
+            if (target == null && anchor != null && player.isInWater() && flatDistance(player, anchor) < WASHED_AWAY) {
+                steer(client.options, player, anchor.x, anchor.z);
+            }
         }
         return true;
     }
@@ -468,7 +542,7 @@ final class Walker {
             if (!player.onGround() && !player.isInWater() && !player.onClimbable()) {
                 return;
             }
-            view = look(player, target.keep());
+            view = survey(player);
             skills = skills(player);
             Pos start = startOf(player);
             boolean close = goal.estimate(start.x(), start.y(), start.z()) < CLOSE;
@@ -550,29 +624,101 @@ final class Walker {
         return outside && start.y() <= heights.around(start.x(), start.z()) - DEEP;
     }
 
-    /** Looks for the next part of a long trip while still walking the last of this one. */
+    /**
+     * While still walking, looks for the next part of a long trip, or for a way round a monster that has turned up.
+     * That begins a few steps ahead of the player if possible, since the end of the current part may be a dead end.
+     */
     private void planAhead(LocalPlayer player) {
-        List<Step> steps = path.steps();
-        if (gasping || path.complete() || climbing && !climbed || steps.size() - index > AHEAD || aheadWait > 0 && aheadWait-- > 0) {
+        if (gasping || climbing && !climbed) {
             return;
         }
+        List<Step> steps = path.steps();
         if (ahead == null) {
-            ahead = new Search(look(player, target.keep()), path.end(), goal, skills, MAX_NODES, GREED);
+            if (aheadWait > 0) {
+                aheadWait--;
+                return;
+            }
+            dodging = false;
+            if (path.complete() || steps.size() - index > AHEAD) {
+                dodging = config.avoid && ++watchTicks >= WATCH && !(job instanceof HuntJob) && target.limit() == 0
+                        && Risks.around(player).isNewOn(path, index, player, risks);
+                if (watchTicks >= WATCH) {
+                    // Don't search all the time when there is no way round.
+                    watchTicks = dodging ? WATCH - LOOK_AGAIN : 0;
+                }
+                if (!dodging) {
+                    return;
+                }
+            }
+            int start = fromEnd && !dodging ? steps.size() - 1 : junction(steps);
+            rejoining = start < steps.size() - 1;
+            if (dodging && !rejoining) {
+                return;
+            }
+            aheadSkills = skills(player);
+            aheadView = survey(player);
+            ahead = new Search(aheadView, steps.get(start).pos(), goal, aheadSkills, MAX_NODES, GREED);
         }
         if (ahead.advance(AHEAD_NANOS) == Search.Status.RUNNING) {
             return;
         }
-        Path found = ahead.path();
-        ahead = null;
-        if (found == null) {
-            aheadWait = 20;
+        if (runner.flying() || landing.falling() || index + 1 < steps.size() && (steps.get(index + 1).move() == Move.LEAP
+                || steps.get(index + 1).move().places())) {
+            // Not in the middle of a jump.
             return;
         }
-        List<Step> joined = new ArrayList<>(steps.subList(index, steps.size()));
-        joined.addAll(found.steps().subList(1, found.steps().size()));
-        path = new Path(List.copyOf(joined), found.complete());
+        Path found = ahead.path();
+        ahead = null;
+        if (rejoining) {
+            if (found == null || !found.complete() && (path.complete() || !isCloser(found.end(), path.end()))) {
+                // Nothing better from here. Perhaps there is from the end.
+                fromEnd = !dodging;
+                return;
+            }
+            Path joined = path.join(index, found);
+            if (joined == null) {
+                // The player was faster and has passed the junction.
+                lead *= 2;
+                fromEnd = lead > MAX_LEAD && !dodging;
+                aheadWait = lead > MAX_LEAD ? LOOK_AGAIN : 0;
+                lead = lead > MAX_LEAD ? LEAD : lead;
+                return;
+            }
+            PathwalkerClient.LOGGER.info("Changed over to a path {} at {}, {} steps, ends at {}, complete: {}",
+                    dodging ? "round a monster" : "found on the way", player.position(), joined.steps().size(),
+                    joined.end(), joined.complete());
+            path = joined;
+        } else {
+            fromEnd = false;
+            if (found == null) {
+                aheadWait = LOOK_AGAIN;
+                return;
+            }
+            path = path.join(index, found);
+        }
+        lead = LEAD;
+        climbing = false;
+        skills = aheadSkills;
+        view = aheadView;
         index = 0;
         failures = 0;
+    }
+
+    private boolean isCloser(Pos a, Pos b) {
+        double now = goal.estimate(a.x(), a.y(), a.z()), before = goal.estimate(b.x(), b.y(), b.z());
+        return dodging ? now <= before : now < before;
+    }
+
+    /** The first step far enough ahead at which another path may begin, or else the last. */
+    private int junction(List<Step> steps) {
+        for (int i = index + lead; i < steps.size() - 1; i++) {
+            Pos p = steps.get(i).pos();
+            // The search would not know that there is a block to stand on by then, or how much air is left.
+            if (!steps.get(i).move().places() && !steps.get(i + 1).move().places() && !view.now(p.x(), p.y() + 1, p.z()).water()) {
+                return i;
+            }
+        }
+        return steps.size() - 1;
     }
 
     /** Points out a protected area at either end of the journey, since that may be why there is no way. */
@@ -591,6 +737,13 @@ final class Walker {
         failures = player.position().closerThan(troublePlace, 16) ? failures + 1 : 1;
         troublePlace = player.position();
         drop();
+    }
+
+    /** The world for a new search, with the monsters that are there now. */
+    private WorldView survey(LocalPlayer player) {
+        // On a hunt there is no keeping away, and a short trip with a limit must not use that up on detours.
+        risks = config.avoid && !(job instanceof HuntJob) && target.limit() == 0 ? Risks.around(player) : Risks.NONE;
+        return look(player, target.keep()).avoiding(risks, level.getGameTime() < flowingUntil);
     }
 
     WorldView view() {
@@ -612,13 +765,18 @@ final class Walker {
             return;
         }
         planAhead(player);
-        List<Step> steps = path.steps();
+        boolean flew = runner.flying();
         if (landing.falling()) {
             idleTicks = 0;
         }
         if (runner.fly(client, player)) {
             return;
         }
+        if (flew) {
+            // The moment between two jumps is the time to change over to another path.
+            planAhead(player);
+        }
+        List<Step> steps = path.steps();
         Runner.Run run = skills.parkour() ? runner.plan(player, steps, index, view, level) : null;
         if (run != null && run.index() > index) {
             index = run.index();
@@ -632,6 +790,23 @@ final class Walker {
             } else {
                 // Every partial path ends closer to the goal than it began, so this is progress.
                 failures = 0;
+                drop();
+            }
+            return;
+        }
+        int broken = path.broken(view::now, index, CHECKED);
+        if (broken >= 0 && !landing.falling()) {
+            PathwalkerClient.LOGGER.info("The way is not safe any more at {}, planning again", steps.get(broken));
+            flowingUntil = level.getGameTime() + FLOW_TICKS;
+            halt(client);
+            press(client.options.keyAttack, false);
+            if (index == 0) {
+                // Not even one step was possible since the last time, so don't go on like this for ever.
+                retry(player);
+                if (failures > MAX_FAILURES) {
+                    fail(client, "Gave up: the way to " + target.name() + " keeps changing.");
+                }
+            } else {
                 drop();
             }
             return;
@@ -760,7 +935,8 @@ final class Walker {
             settled &= !steps.get(i).move().places() || !view.now(p.x(), p.y() - 1, p.z()).passable();
             boolean onwards = run != null && i < run.last()
                     || skills.parkour() && i < steps.size() - 1 && steps.get(i + 1).move() == Move.LEAP;
-            double reach = i == steps.size() - 1 ? 0.3 : onwards ? 0.8 : 0.4;
+            // Not halfway in a doorway, where the door could not be closed.
+            double reach = i == steps.size() - 1 ? config.closeDoors && doors.blocked(player) ? 0.2 : 0.3 : onwards ? 0.8 : 0.4;
             if (settled && p.equals(feet) && flatDistance(player, p) < reach
                     && (i < steps.size() - 1 || !slidesOff(player, p))) {
                 index = i;
@@ -931,6 +1107,7 @@ final class Walker {
                 face(player, hit.getLocation());
                 client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
                 doorCooldown = 10;
+                doors.add(pos, state);
             }
         }
         return false;
@@ -938,7 +1115,7 @@ final class Walker {
 
     private void mine(Minecraft client, LocalPlayer player, Pos p, Cell cell, Pos from) {
         BlockPos pos = new BlockPos(p.x(), p.y(), p.z());
-        if (!dig(client, player, pos, Tools.Want.NOTHING)) {
+        if (!dig(client, player, pos, Tools.Want.NOTHING, false)) {
             aimFailures++;
             press(client.options.keyJump, player.isInWater());
             press(client.options.keyShift, false);
@@ -949,7 +1126,7 @@ final class Walker {
             }
             return;
         }
-        if (client.options.keyAttack.isDown()) {
+        if (striking) {
             settleTicks = 8;
             if (!pos.equals(miningPos)) {
                 miningPos = pos;
@@ -968,23 +1145,57 @@ final class Walker {
     }
 
     boolean dig(Minecraft client, LocalPlayer player, BlockPos pos, Tools.Want want) {
+        return dig(client, player, pos, want, true);
+    }
+
+    /** @param roam whether the player may move to a better place next to this one, when standing in water */
+    private boolean dig(Minecraft client, LocalPlayer player, BlockPos pos, Tools.Want want, boolean roam) {
+        boolean water = player.isInWater();
+        if (water && (anchor == null || !pos.equals(anchoredFor) || flatDistance(player, anchor) > WASHED_AWAY)) {
+            anchor = anchor(player, pos, roam);
+            anchoredFor = pos;
+            afloat = canAimAfloat(player, anchor.x, anchor.z, pos);
+        }
         BlockHitResult hit = aim(player, pos, true);
+        press(client.options.keyAttack, false);
+        halt(client);
+        if (water) {
+            // A stream would carry the player off, and every new start on a block is from the beginning.
+            boolean deep = isDeep(player);
+            // Digging takes five times as long without ground to stand on, and five times as long again with the head
+            // under water. So float at the surface when the block is in reach from there, or else go down to the ground.
+            press(client.options.keyJump, deep && (!roam || afloat || pos.getY() > player.getEyeY() + 1));
+        }
         if (hit == null) {
-            press(client.options.keyAttack, false);
+            if (water) {
+                steer(client.options, player, anchor.x, anchor.z);
+                press(client.options.keyShift, isDeep(player) && roam && !afloat && pos.getY() < player.getY());
+            }
             return false;
         }
-        halt(client);
-        // Stay afloat at the surface, but don't drift up and away from a block under water.
-        press(client.options.keyJump, player.isInWater()
-                && (!player.isUnderWater() || pos.getY() > player.getEyeY() + 1));
         face(player, hit.getLocation());
-        boolean ready = player.raycastHitResult(1, player) instanceof BlockHitResult now
-                && now.getType() == HitResult.Type.BLOCK && now.getBlockPos().equals(hit.getBlockPos());
-        if (ready) {
-            Tools.equip(client, level.getBlockState(hit.getBlockPos()), want);
+        if (water) {
+            steer(client.options, player, anchor.x, anchor.z);
         }
-        press(client.options.keyAttack, ready);
+        if (player.raycastHitResult(1, player) instanceof BlockHitResult now
+                && now.getType() == HitResult.Type.BLOCK && now.getBlockPos().equals(hit.getBlockPos())) {
+            Tools.equip(client, level.getBlockState(hit.getBlockPos()), want);
+            strike(client, player, now);
+        }
         return true;
+    }
+
+    private void strike(Minecraft client, LocalPlayer player, BlockHitResult hit) {
+        striking = true;
+        if (client.gui.screen() == null) {
+            // Closing a screen keeps the game from hitting anything until the key has been up for a moment.
+            client.missTime = 0;
+            press(client.options.keyAttack, true);
+        } else if (client.gameMode.continueDestroyBlock(hit.getBlockPos(), hit.getDirection())) {
+            // The key does nothing while a screen is open.
+            player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getAttackAnimation(), false);
+            player.connection.send(ServerboundPunchPacket.INSTANCE);
+        }
     }
 
     boolean canAim(LocalPlayer player, BlockPos pos) {
@@ -999,6 +1210,15 @@ final class Walker {
     /** Whether the player can see and reach a block, with nothing in between. */
     boolean canUse(LocalPlayer player, BlockPos pos) {
         return aim(player, pos, false) != null;
+    }
+
+    /** Right-clicks a block without turning to it, so that the player can keep going. False when it is out of sight or reach. */
+    boolean click(Minecraft client, LocalPlayer player, BlockPos pos) {
+        BlockHitResult hit = aim(player, pos, false);
+        if (hit != null) {
+            client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
+        }
+        return hit != null;
     }
 
     /** Right-clicks a block. */
@@ -1046,6 +1266,87 @@ final class Walker {
         return new WorldView(player, config, areas, keep);
     }
 
+    /** Whether the water is deep enough for the player's head to be under when standing on the ground. */
+    private boolean isDeep(LocalPlayer player) {
+        Pos p = feet(player);
+        int y = p.y();
+        while (y > p.y() - 3 && view.now(p.x(), y - 1, p.z()).water()) {
+            y--;
+        }
+        return view.now(p.x(), y, p.z()).water() && (view.now(p.x(), y + 1, p.z()).water() || view.now(p.x(), y - 1, p.z()).top() <= 0);
+    }
+
+    /** Lets go of every key, but holds on to a place in water that streams. */
+    void stay(Minecraft client, LocalPlayer player) {
+        release(client);
+        if (!player.isInWater()) {
+            return;
+        }
+        if (anchor == null || flatDistance(player, anchor) > WASHED_AWAY) {
+            anchor = player.position();
+        }
+        press(client.options.keyJump, isDeep(player));
+        steer(client.options, player, anchor.x, anchor.z);
+    }
+
+    /** Where to stay while working on a block in water: near by, in sight of it, and out of the water if possible. */
+    private Vec3 anchor(LocalPlayer player, BlockPos pos, boolean roam) {
+        Pos feet = feet(player);
+        Vec3 best = player.position();
+        double least = Double.POSITIVE_INFINITY;
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                Pos p = new Pos(feet.x() + dx, feet.y(), feet.z() + dz);
+                Cell floor = view.now(p.x(), p.y() - 1, p.z());
+                boolean wet = view.now(p).water(), under = pos.getX() == p.x() && pos.getZ() == p.z() && pos.getY() < p.y();
+                if (dx != 0 || dz != 0) {
+                    if (!roam || under || !isFree(p) || !isFree(new Pos(p.x(), p.y(), feet.z())) || !isFree(new Pos(feet.x(), p.y(), p.z()))
+                            || floor.danger() || !wet && floor.top() <= 0) {
+                        continue;
+                    }
+                }
+                Vec3 eye = new Vec3(p.x() + 0.5, player.getEyeY(), p.z() + 0.5);
+                double cost = Math.hypot(eye.x - player.getX(), eye.z - player.getZ()) + (wet ? 2 : 0) + (under ? 2 : 0);
+                if (cost < least && canAim(player, eye, pos)) {
+                    best = new Vec3(eye.x, player.getY(), eye.z);
+                    least = cost;
+                }
+            }
+        }
+        return best;
+    }
+
+    private boolean isFree(Pos p) {
+        Cell feet = view.now(p), head = view.now(p.x(), p.y() + 1, p.z());
+        return feet.passable() && !feet.danger() && head.passable() && !head.danger();
+    }
+
+    /** Whether the player could break a block while floating with the head out of the water. */
+    private boolean canAimAfloat(LocalPlayer player, double x, double z, BlockPos pos) {
+        Pos feet = feet(player);
+        Pos p = new Pos((int) Math.floor(x), feet.y(), (int) Math.floor(z));
+        int y = p.y();
+        while (view.now(p.x(), y, p.z()).water()) {
+            y++;
+        }
+        Cell above = view.now(p.x(), y, p.z());
+        return above.passable() && !above.danger() && canAim(player, new Vec3(x, y + 0.1, z), pos);
+    }
+
+    /**
+     * Whether the player can hold their breath for as long as it takes to break a block. Always true when that can be
+     * done with the head out of the water.
+     */
+    boolean hasBreathFor(LocalPlayer player, BlockPos pos) {
+        if (breathesWater(player) || !player.isInWater()) {
+            return true;
+        }
+        boolean dives = isDeep(player) && !canAimAfloat(player, player.getX(), player.getZ(), pos);
+        BlockState state = level.getBlockState(pos);
+        return !dives || Tools.breakTicks(player, state, state.getDestroySpeed(level, pos))
+                / player.getAttributeValue(Attributes.SUBMERGED_MINING_SPEED) < player.getMaxAirSupply() - LOW_AIR - 20;
+    }
+
     /** Lets go of every key, staying afloat in water. */
     void rest(Minecraft client) {
         release(client);
@@ -1061,6 +1362,7 @@ final class Walker {
     }
 
     private BlockHitResult aim(LocalPlayer player, Vec3 eye, BlockPos pos, boolean clearing) {
+        Level level = player.level();
         BlockState state = level.getBlockState(pos);
         var shape = state.getShape(level, pos);
         if (shape.isEmpty()) {
@@ -1120,6 +1422,10 @@ final class Walker {
 
     static boolean wet(Level level, int x, int y, int z) {
         return level.getFluidState(new BlockPos(x, y, z)).is(FluidTags.WATER);
+    }
+
+    private static double flatDistance(LocalPlayer player, Vec3 p) {
+        return Math.hypot(player.getX() - p.x, player.getZ() - p.z);
     }
 
     static double flatDistance(LocalPlayer player, Pos p) {

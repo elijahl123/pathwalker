@@ -268,6 +268,7 @@ interface Target {
 
     /** An item on the ground. */
     final class Drop implements Target {
+        private static final double DRIFT = 1.5;
         private final ItemEntity item;
         private final boolean exact;
         private Pos plannedAt;
@@ -295,7 +296,9 @@ interface Target {
         }
 
         public boolean moved(LocalPlayer player) {
-            return !item.isAlive() || !Creature.at(item).equals(plannedAt) && item.onGround();
+            // One that a stream carries off is followed a little at a time.
+            return !item.isAlive() || !Creature.at(item).equals(plannedAt) && item.onGround()
+                    || item.isInWater() && item.distanceToSqr(plannedAt.x() + 0.5, item.getY(), plannedAt.z() + 0.5) > DRIFT * DRIFT;
         }
 
         public AABB marker(LocalPlayer player, Path path) {

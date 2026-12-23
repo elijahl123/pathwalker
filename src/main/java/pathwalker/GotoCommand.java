@@ -12,8 +12,10 @@ import java.util.ArrayList;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+import net.minecraft.client.Minecraft;
 import net.minecraft.commands.arguments.BooleanArgument;
 import net.minecraft.commands.arguments.DoubleArgument;
 import net.minecraft.commands.arguments.IdentifierArgument;
@@ -90,6 +92,9 @@ final class GotoCommand {
                                     return tell(c.getSource(), "breakcost is now " + config.breakCost + ".");
                                 })))
                         .then(toggle("wearcost", c -> c.wearCost, (c, v) -> c.wearCost = v))
+                        .then(toggle("pauseonscreen", c -> c.pauseOnScreen, (c, v) -> c.pauseOnScreen = v))
+                        .then(toggle("avoid", c -> c.avoid, (c, v) -> c.avoid = v))
+                        .then(toggle("closedoors", c -> c.closeDoors, (c, v) -> c.closeDoors = v))
                         .then(toggle("placing", c -> c.placing, (c, v) -> c.placing = v))
                         .then(toggle("surfacefirst", c -> c.surfaceFirst, (c, v) -> c.surfaceFirst = v))
                         .then(toggle("torches", c -> c.torches, (c, v) -> c.torches = v))
@@ -112,15 +117,19 @@ final class GotoCommand {
     }
 
     private int go(CommandContext<FabricClientCommandSource> context, Target target) {
+        return go(context, target.name(), client -> walker.start(client, target));
+    }
+
+    private int go(CommandContext<FabricClientCommandSource> context, String name, Consumer<Minecraft> start) {
         FabricClientCommandSource source = context.getSource();
         if (source.getPlayer().isSpectator() || source.getPlayer().isPassenger()) {
             return fail(source, "I can't walk while you are spectating or riding something.");
         }
-        walker.start(source.getClient(), target);
+        start.accept(source.getClient());
         if (!walker.active()) {
             return 0;
         }
-        return tell(source, "Going to " + target.name() + ". Use /goto stop to take back control.");
+        return tell(source, "Going to " + name + ". Use /goto stop to take back control.");
     }
 
     private int block(CommandContext<FabricClientCommandSource> context) {
@@ -166,7 +175,14 @@ final class GotoCommand {
 
     private int waypoint(CommandContext<FabricClientCommandSource> context) {
         Waypoints.Waypoint waypoint = WaypointCommand.find(context, waypoints);
-        return waypoint == null ? 0 : go(context, waypoint.target(StringArgument.getString(context, "name")));
+        if (waypoint == null) {
+            return 0;
+        }
+        String name = StringArgument.getString(context, "name");
+        if (!name.equals(Deaths.NAME)) {
+            return go(context, waypoint.target(name));
+        }
+        return go(context, "where you died", client -> walker.start(client, new RecoverJob(walker, waypoint)));
     }
 
     private int column(CommandContext<FabricClientCommandSource> context) {

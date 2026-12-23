@@ -110,6 +110,79 @@ class SearchTest {
 
     static final Pos A = new Pos(0, 1, 0);
 
+    @Test void noticesNewLavaAndMissingFloor() {
+        Grid w = new Grid();
+        Path p = find(w, A, new Goal.At(new Pos(9, 1, 0)));
+        assertEquals(-1, p.broken(w, 0, 100));
+        assertEquals(6, p.broken(new Grid().fill(6, 1, 0, 6, 1, 0, Cell.LAVA), 0, 100));
+        assertEquals(6, p.broken(new Grid().fill(6, 0, 0, 6, 0, 0, Cell.AIR), 0, 100));
+        assertEquals(-1, p.broken(new Grid().fill(6, 1, 0, 6, 1, 0, Cell.LAVA), 0, 5));
+        assertEquals(-1, p.broken(new Grid().fill(3, 1, 0, 3, 1, 0, Cell.LAVA), 4, 100));
+        assertEquals(-1, p.broken(new Grid().fill(6, 1, 1, 6, 1, 1, Cell.LAVA), 0, 100), "beside the way is no reason to stop");
+    }
+
+    @Test void noticesLavaBehindBlockToDig() {
+        Grid w = new Grid().corridor(9, 2).fill(5, 1, 0, 5, 2, 0, STONE);
+        Path p = find(w, A, new Goal.At(new Pos(9, 1, 0)));
+        assertEquals(-1, p.broken(w, 0, 100));
+        assertEquals(5, p.broken(w.fill(5, 1, 1, 5, 1, 1, Cell.LAVA), 0, 100));
+    }
+
+    /** What is planned must count as safe by the same rules, or the player would stop for nothing. */
+    @Test void plannedPathsAreNotBroken() {
+        for (int seed = 0; seed < 60; seed++) {
+            Random r = new Random(seed);
+            Grid w = new Grid();
+            for (int i = 0; i < 900; i++) {
+                Cell c = switch (r.nextInt(8)) {
+                    case 0 -> Cell.LAVA;
+                    case 1, 2 -> Cell.WATER;
+                    case 3 -> Cell.LADDER;
+                    case 4 -> Cell.AIR;
+                    default -> STONE;
+                };
+                int x = r.nextInt(30) - 3, y = r.nextInt(5), z = r.nextInt(16) - 8;
+                w.fill(x, y, z, x + r.nextInt(2), y, z + r.nextInt(2), c);
+            }
+            w.fill(0, 0, 0, 0, 0, 0, BEDROCK).fill(0, 1, 0, 0, 2, 0, Cell.AIR);
+            for (Skills skills : List.of(WALKER, new Skills(3, true, true, 180, leap -> false, 20))) {
+                Search s = run(w, A, new Goal.Column(24, 0), skills);
+                if (s.status() == Search.Status.FOUND) {
+                    int broken = s.path().broken(w, 0, 1000);
+                    assertEquals(-1, broken, () -> "step " + s.path().steps().subList(Math.max(0, broken - 1), broken + 1));
+                }
+            }
+        }
+    }
+
+    @Test void joinsWhereTheyMeet() {
+        Path old = find(new Grid(), A, new Goal.At(new Pos(20, 1, 0)));
+        Path other = find(new Grid(), new Pos(6, 1, 0), new Goal.At(new Pos(6, 1, 9)));
+        Path joined = old.join(2, other);
+        assertEquals(new Pos(2, 1, 0), joined.steps().get(0).pos());
+        assertEquals(new Pos(6, 1, 9), joined.end());
+        assertEquals(4 + 9 + 1, joined.steps().size());
+        assertNull(old.join(7, other));
+    }
+
+    @Test void keepsAwayFromRisk() {
+        Grid w = new Grid() {
+            @Override
+            public double risk(int x, int y, int z) {
+                return Math.hypot(x - 10, z) < 6 ? 3 : 1;
+            }
+        };
+        assertTrue(find(w, A, new Goal.At(new Pos(20, 1, 0))).steps().stream()
+                .allMatch(s -> Math.hypot(s.pos().x() - 10, s.pos().z()) >= 5));
+        // But not at any price.
+        assertEquals(21, find(new Grid() {
+            @Override
+            public double risk(int x, int y, int z) {
+                return x == 10 ? 3 : 1;
+            }
+        }, A, new Goal.At(new Pos(20, 1, 0))).steps().size());
+    }
+
     @Test void packsNegativePositions() {
         for (Pos p : List.of(new Pos(-1, -64, -1), new Pos(29_999_999, 319, -29_999_999), new Pos(0, 0, 0))) {
             assertEquals(p, Pos.unpack(Pos.pack(p.x(), p.y(), p.z())));

@@ -24,12 +24,19 @@ final class Pickup {
     private static final int MAX_TRIPS = 2;
 
     private final Walker walker;
+    private final int radius;
     private final List<BlockPos> places = new ArrayList<>();
     private final Map<Integer, Integer> trips = new HashMap<>();
     private ItemEntity current;
 
     Pickup(Walker walker) {
+        this(walker, RADIUS);
+    }
+
+    /** @param radius how far from the places to look */
+    Pickup(Walker walker, int radius) {
         this.walker = walker;
+        this.radius = radius;
     }
 
     void add(BlockPos place) {
@@ -80,7 +87,7 @@ final class Pickup {
         Inventory inventory = player.getInventory();
         Set<ItemEntity> items = new HashSet<>();
         for (BlockPos p : places) {
-            items.addAll(player.level().getEntitiesOfClass(ItemEntity.class, new AABB(p).inflate(RADIUS),
+            items.addAll(player.level().getEntitiesOfClass(ItemEntity.class, new AABB(p).inflate(radius),
                     item -> item.isAlive() && fitting == (inventory.getFreeSlot() >= 0
                             || inventory.getSlotWithRemainingSpace(item.getItem()) >= 0)));
         }

@@ -103,6 +103,10 @@ final class Eating {
     void stop(Minecraft client) {
         if (eating) {
             Walker.press(client.options.keyUse, false);
+            if (client.gui.screen() != null && client.player != null && client.player.isUsingItem()) {
+                // The game only looks at the key while no screen is open.
+                client.gameMode.releaseUsingItem(client.player);
+            }
             eating = false;
         }
     }

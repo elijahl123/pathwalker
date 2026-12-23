@@ -24,6 +24,7 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/goto pos 100 64 -20` | Go to exact coordinates. `~` works |
 | `/goto xz 100 -20` | Go to a column at any height |
 | `/goto waypoint home` | Go to a waypoint |
+| `/goto waypoint death` | Go back to where you last died and pick up your items |
 | `/goto stop` | Take back control, also from mining |
 | `/mine diamond_ore 16` | Mine until you have 16 diamonds in your inventory, counting those you had. Tags work too |
 | `/mine diamond_ore 16 return home` | The same, then walk to the waypoint `home` |
@@ -61,6 +62,9 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/goto set bucket false` | No long falls that need a water bucket |
 | `/goto set eating false` | Never eat |
 | `/goto set countitems false` | `/mine` breaks that number of blocks, whatever you carry already |
+| `/goto set avoid false` | Don't go round monsters and spawners |
+| `/goto set pauseonscreen true` | Wait while any screen is open, also your inventory or the chat |
+| `/goto set closedoors false` | Leave doors and gates open after going through |
 | `/goto set path false` | Hide the route drawn on screen |
 | `/goto set maxfall 3` | Longest drop onto land, 1 to 20 blocks. Above 3 will hurt |
 | `/goto set range 500` | Only look for blocks and mobs within this many blocks, 16 or more |
@@ -71,9 +75,35 @@ blocks it is going to dig out, and a green box around the destination.
 
 Settings are kept in `config/pathwalker.json`.
 
-Opening chat or any other screen pauses the journey, and closing it carries on. A leap or bucket landing is finished
-first. The mod also stops by itself when you
-are hurt and have 3 hearts or fewer, unless you carry food to recover with.
+The mod stops by itself when you are hurt and have 3 hearts or fewer, unless you carry food to recover with.
+
+## With a screen open
+
+Travelling, mining, hunting, eating and going through doors carry on while you have your inventory, the chat, a book or the
+advancements open. It waits until you close the screen when
+
+- you use a chest, furnace or anything else that you have to stay with, write on a sign or lie in bed,
+- it is about to craft, smelt or build, because it needs the inventory itself, or
+- the game itself is paused. In single player that is the Esc menu, which also opens when you switch to another window.
+  Press F3+P to turn off that last part.
+
+A leap or bucket landing is always finished first. `/goto set pauseonscreen true` makes it wait for every screen.
+
+## Monsters and new dangers
+
+A step close to a hostile mob counts up to 3 times as long, and one within 16 blocks of a spawner twice as long. So the
+route goes round them when that is a small detour and past them when it is a big one. When a monster turns up near the
+route, it looks for a way round while walking on. Mobs that only fight back are ignored until they are angry. This is off
+during `/hunt`, on peaceful difficulty and in creative mode.
+
+It checks the next 10 steps all the time. When lava or fire has got there, or the floor is gone, it stops and looks for
+another way.
+
+## When you die
+
+The place is saved as the waypoint `death`, replacing the one before, and a message that you can click takes you back there.
+At the end it picks up the items lying within 12 blocks. Items disappear 5 minutes after you die, counted only while that area
+is loaded. Nothing is saved when you fall into the void.
 
 ## Eating
 
@@ -109,7 +139,8 @@ one 1 time, half used about 2 times, nearly used up 4 times. This only changes w
 `/guard on` watches for hostile mobs all the time, also while you play yourself. When one comes within the radius and in
 sight, your best sword is taken in hand, and it hits as soon as each blow is at full strength. While that lasts the mod stops
 travelling, and afterwards you hold what you held before. It needs a sword. Endermen, piglins and others that only fight when provoked
-are left alone until they attack, and so are mobs with a name. It does nothing while a screen is open or you are eating, and
+are left alone until they attack, and so are mobs with a name. It does nothing while you are eating or, unless the mod is
+travelling or working, while a screen is open, and
 `/hunt` has its own way of fighting. It does not reach archers further away or stop creepers from exploding. Many servers
 ban automatic attacks.
 
@@ -141,6 +172,10 @@ inventory is full, and then it still returns to the waypoint. It does not return
 
 It leaves blocks that touch lava, that would drop you further than `maxfall`, or that would bring sand down on your head.
 Blocks on the never-break list are never mined.
+
+In flowing water it holds its place against the current while it digs, standing on the ground where the water is shallow and
+floating with your head out where it is deep. Items that drift away are followed. It leaves blocks under water that take
+longer to break than you can hold your breath.
 
 If you carry torches, it places one wherever it mines when the light there is 7 or less, so that no monsters appear around
 it. That goes for caves and for the surface at night. It does not light the tunnels on the way there. Without torches it tells
@@ -227,11 +262,12 @@ exist in this dimension is searched for until you stop it.
 
 ## Limits
 
-- It plans through loaded chunks. A longer trip is made in stages, so it can meet a dead end that it could not see.
+- It plans through loaded chunks. A longer trip is made in stages, and it changes over to a better way as soon as it
+  sees one, but it can still meet a dead end.
 - Mobs and players are only found while the game shows them to you, which for most is 100 to 160 blocks or less.
 - On a server, blocks are only found in loaded chunks, because the server does not tell anyone its seed.
 - It avoids lava, fire and similar, and comes up for air, but it fights only during `/hunt` or with `/guard on`.
-- It opens wooden doors and gates. It does not use iron doors, trapdoors, boats or elytra.
+- It opens wooden and copper doors and gates and closes them behind it, also those that were open already. It does not use iron doors, trapdoors, boats or elytra.
 - Many multiplayer servers ban automatic movement. Check the rules before using it on one.
 
 ## Build and test

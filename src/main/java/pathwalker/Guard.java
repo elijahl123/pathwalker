@@ -28,9 +28,13 @@ final class Guard {
         this.waypoints = waypoints;
     }
 
-    /** True while there is a mob to fight, when nothing else should be done. */
-    boolean work(Minecraft client, LocalPlayer player, Config config) {
-        if (!config.guard || client.gui.screen() != null || player.isUsingItem() || player.isSpectator()) {
+    /**
+     * True while there is a mob to fight, when nothing else should be done.
+     *
+     * @param paused whether to leave everything to the player for now, because of a screen
+     */
+    boolean work(Minecraft client, LocalPlayer player, Config config, boolean paused) {
+        if (!config.guard || paused || player.isUsingItem() || player.isSpectator()) {
             if (before >= 0 && !config.guard) {
                 putBack(client, player);
             }
