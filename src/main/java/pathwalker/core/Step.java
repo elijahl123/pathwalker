@@ -13,7 +13,7 @@ public record Step(Pos pos, Move move) {
         List<Pos> out = new ArrayList<>();
         int x = pos.x(), y = pos.y(), z = pos.z();
         switch (move) {
-            case START, DIAGONAL, LEAP -> { }
+            case START, DIAGONAL, LEAP, RIDE, HURDLE -> { }
             case WALK, BRIDGE -> {
                 out.add(new Pos(x, y + 1, z));
                 out.add(new Pos(x, y, z));

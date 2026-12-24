@@ -3,7 +3,7 @@
 A client-side Fabric mod for Minecraft 26.4.1. Type `/goto` and your player travels to a block, mob, player or
 coordinates the quickest way it can find: sprinting with jumps, leaping over gaps, swimming, climbing, landing long
 falls with a water bucket and, when that is quicker, digging with the best tool you carry or placing blocks to get across
-and up.
+and up. It also rides horses and rows boats.
 
 ## Install
 
@@ -206,6 +206,19 @@ crossings of about 30 blocks or more. The boat needs open water: at least 3 bloc
 It breaks the boat with your sword or axe, which wears it a little. If it can't pick the boat up again in a few seconds, it
 goes on without. A boat with a chest is never used. When you stop it on the water, you stay in the boat, and the next
 command goes on from there. If you are already in a boat of your own, it rows that one and leaves it where it gets out.
+
+## Horses
+
+Sit on a tamed horse, donkey or mule with a saddle and use `/goto`. It rides there, finding a way that the horse fits
+through: 2 blocks wide and 3 high. It charges jumps for gaps, fences and walls as far as this horse can jump, swims across
+water, and keeps clear of lava and falls that would hurt. It doesn't dig, place blocks or open doors from the saddle.
+
+If the horse can't get all the way, you get off when no more than 64 blocks are left and walk the rest. The chat says where
+the horse stays. From further away it stops and tells you. If you fall into deep water and off the horse, it says where the
+horse was and goes on without. Horses swim slowly, about 2 blocks a second, so a boat is much faster across a wide sea.
+
+`/goto stop` leaves you in the saddle. You can get on or off on the way, and it plans again. For other commands, such as
+`/mine`, and for `/goto waypoint death`, get off first. Camels, llamas and pigs are not supported.
 
 ## Long searches
 

@@ -6,10 +6,19 @@ public enum Move {
     /** Forward onto a block that is placed first. */
     BRIDGE,
     /** Straight up, placing a block underneath. */
-    PILLAR;
+    PILLAR,
+    /** On a horse, one block on, and a step up or down where there is one. */
+    RIDE,
+    /** On a horse, over something in a charged jump. */
+    HURDLE;
 
     /** Whether the player ends up standing on a block placed for this move. */
     public boolean places() {
         return this == BRIDGE || this == PILLAR;
+    }
+
+    /** Whether this is for a horse, whose positions are the first of two by two blocks. */
+    public boolean rides() {
+        return this == RIDE || this == HURDLE;
     }
 }

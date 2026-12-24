@@ -16,6 +16,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.commands.arguments.BooleanArgument;
 import net.minecraft.commands.arguments.DoubleArgument;
@@ -128,12 +129,17 @@ final class GotoCommand {
     }
 
     private int go(CommandContext<FabricClientCommandSource> context, Target target) {
-        return go(context, target.name(), client -> walker.start(client, target));
+        LocalPlayer player = context.getSource().getPlayer();
+        if (player.isPassenger() && Boating.isStuckIn(player) && Riding.horse(player) == null) {
+            return fail(context.getSource(), "I can only ride boats, and horses, donkeys and mules with a saddle.");
+        }
+        return go(context, target.name(), client -> walker.start(client, target), true);
     }
 
-    private int go(CommandContext<FabricClientCommandSource> context, String name, Consumer<Minecraft> start) {
+    /** @param rides whether this can be done on a horse */
+    private int go(CommandContext<FabricClientCommandSource> context, String name, Consumer<Minecraft> start, boolean rides) {
         FabricClientCommandSource source = context.getSource();
-        if (source.getPlayer().isSpectator() || Boating.isStuckIn(source.getPlayer())) {
+        if (source.getPlayer().isSpectator() || Boating.isStuckIn(source.getPlayer()) && !(rides && Riding.horse(source.getPlayer()) != null)) {
             return fail(source, "I can't walk while you are spectating or riding something.");
         }
         start.accept(source.getClient());
@@ -193,7 +199,7 @@ final class GotoCommand {
         if (!name.equals(Deaths.NAME)) {
             return go(context, waypoint.target(name));
         }
-        return go(context, "where you died", client -> walker.start(client, new RecoverJob(walker, waypoint)));
+        return go(context, "where you died", client -> walker.start(client, new RecoverJob(walker, waypoint)), false);
     }
 
     private int column(CommandContext<FabricClientCommandSource> context) {

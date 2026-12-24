@@ -47,7 +47,7 @@ final class SearchTask {
         this.start = start;
         needsHeights = out;
         world = new SearchWorld(view);
-        search = new Search(world, start, out ? new Goal.Surface(world, goal) : goal, skills, maxNodes, greed);
+        search = Search.create(world, start, out ? new Goal.Surface(world, goal) : goal, skills, maxNodes, greed);
     }
 
     /**

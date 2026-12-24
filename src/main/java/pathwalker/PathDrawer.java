@@ -49,6 +49,9 @@ final class PathDrawer {
             Vec3 from = client.player.position().add(0, LIFT, 0);
             for (int i = index + 1; i <= last; i++) {
                 Vec3 to = point(view, steps.get(i).pos());
+                if (steps.get(i).move().rides()) {
+                    to = to.add(0.5, 0, 0.5);
+                }
                 Gizmos.line(from, to, LINE, 4).setAlwaysOnTop();
                 from = to;
                 for (Pos p : steps.get(i).clearance(steps.get(i - 1).pos())) {

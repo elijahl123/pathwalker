@@ -43,6 +43,7 @@ import net.minecraft.world.phys.Vec3;
 import pathwalker.core.Cell;
 import pathwalker.core.Goal;
 import pathwalker.core.Leap;
+import pathwalker.core.Mount;
 import pathwalker.core.Move;
 import pathwalker.core.Path;
 import pathwalker.core.Pos;
@@ -98,6 +99,8 @@ final class Walker {
     private static final double BRINK = 0.72;
     private static final int PLACE_PAUSE = 4;
     private static final int MAX_RETURNS = 5;
+    /** Closer to the goal than this, the player leaves the horse behind when it can't get there. */
+    private static final int WALKING_DISTANCE = 64;
     private static final int EDGE_WAIT = 200;
     /** The same when the goal is loaded, and it is most likely that there is just no way to it. */
     private static final int EDGE_LOOK = 25;
@@ -186,6 +189,11 @@ final class Walker {
     private final Guard guard;
     private final BucketLanding landing = new BucketLanding();
     private final Boating boating = new Boating();
+    private final Riding riding = new Riding();
+    /** Where the horse was in the last tick, while the player rides one. */
+    private Pos horsePlace;
+    /** Whether the player is to get off the horse. */
+    private boolean dismounting;
     private Vec3 troublePlace = Vec3.ZERO;
 
     Walker(Config config, Waypoints waypoints) {
@@ -246,6 +254,7 @@ final class Walker {
         failures = 0;
         edgeTicks = 0;
         climbed = false;
+        watchTicks = 0;
         deadEnds.clear();
         plan(client);
     }
@@ -302,6 +311,7 @@ final class Walker {
         drop();
         landing.reset();
         boating.stop();
+        dismounting = false;
         eating.reset(client);
         level = null;
         release(client);
@@ -337,6 +347,7 @@ final class Walker {
         fromEnd = false;
         dodging = false;
         runner.reset();
+        riding.reset();
     }
 
     static void say(Minecraft client, String message) {
@@ -408,13 +419,14 @@ final class Walker {
             player.getAbilities().flying = false;
             player.onUpdateAbilities();
         }
+        boolean mounted = Riding.horse(player) != null;
         // Not even an open chat may interrupt a landing or a leap.
-        if (config.bucket && landing.work(client, player, () -> look(player), config.maxFall)) {
+        if (config.bucket && !mounted && landing.work(client, player, () -> look(player), config.maxFall)) {
             halt(client);
             idleTicks = 0;
             return;
         }
-        if (!landing.falling() && !runner.flying() && isPausedBy(client.gui.screen(), player)) {
+        if (!landing.falling() && !runner.flying() && !(mounted && riding.isJumping()) && isPausedBy(client.gui.screen(), player)) {
             eating.stop(client);
             release(client);
             return;
@@ -453,10 +465,30 @@ final class Walker {
                 endTrip(client);
             }
             hurt = false;
-            if (digOut(client, player)) {
+            if (!mounted && digOut(client, player)) {
                 return;
             }
         }
+        if (mounted && (dismounting || job != null)) {
+            halt(client);
+            press(client.options.keyShift, true);
+            return;
+        }
+        if (dismounting) {
+            dismounting = false;
+            release(client);
+        }
+        if (skills != null && (path != null || search != null) && mounted != (skills.mount() != null)) {
+            PathwalkerClient.LOGGER.info("The player got {} a horse at {}, planning again", mounted ? "on" : "off", player.position());
+            // The player got on or off, or fell off.
+            if (!mounted && horsePlace != null) {
+                say(client, "I go on without the horse. It was last at " + horsePlace.x() + " " + horsePlace.y() + " " + horsePlace.z() + ".",
+                        ChatFormatting.YELLOW);
+            }
+            release(client);
+            drop();
+        }
+        horsePlace = mounted ? feet(player) : null;
         if (target == null) {
             job.work(client, player);
             return;
@@ -599,11 +631,15 @@ final class Walker {
 
     /** Whether there are only a few places to go to, such as on top of a pillar, and a deeper fall would do little harm. */
     private boolean isStranded(LocalPlayer player) {
-        return search.status() == Search.Status.NO_PATH && !search.sawUnloaded() && search.expanded() < ISLAND
+        return skills.mount() == null && search.status() == Search.Status.NO_PATH && !search.sawUnloaded() && search.expanded() < ISLAND
                 && skills.maxFall() <= config.maxFall && player.getHealth() >= HEALTHY && !(target instanceof Target.Perch);
     }
 
     private Skills skills(LocalPlayer player) {
+        Mount mount = Riding.mount(player);
+        if (mount != null) {
+            return new Skills(mount, Set.copyOf(refused)::contains);
+        }
         boolean unhurt = player.getAbilities().invulnerable;
         return new Skills(unhurt ? 100 : config.maxFall, config.bucket && !unhurt && BucketLanding.ready(player),
                 canParkour(player) && failures < CAREFUL_FAILURES, air(player), Set.copyOf(refused)::contains,
@@ -654,7 +690,7 @@ final class Walker {
             Pos start = startOf(player);
             boolean close = goal.estimate(start.x(), start.y(), start.z()) < CLOSE;
             int most = target.limit() > 0 ? target.limit() : close ? CLOSE_NODES : MAX_NODES;
-            climbing = !climbed && target.limit() == 0 && isBuried(start, goal.place(start));
+            climbing = !climbed && skills.mount() == null && target.limit() == 0 && isBuried(start, goal.place(start));
             search = climbing ? new SearchTask(view, start, goal, true, skills, MAX_NODES, GREED)
                     : new SearchTask(view, start, goal, false, skills, most, close ? 1 : GREED);
         }
@@ -673,7 +709,7 @@ final class Walker {
             search = new SearchTask(view, startOf(player), goal, false, skills, MAX_NODES, GREED);
             return;
         }
-        if (search.status() == Search.Status.NO_PATH && !search.sawUnloaded() && !spending && target.mayPlace()
+        if (search.status() == Search.Status.NO_PATH && !search.sawUnloaded() && !spending && target.mayPlace() && skills.mount() == null
                 && Scaffold.count(player, config, item -> 0) > Scaffold.count(player, config, this::reserved)) {
             spending = true;
             search = null;
@@ -714,6 +750,10 @@ final class Walker {
             // Every part of a long trip ends closer to the goal, so being sent here again and again leads nowhere.
             found = null;
         }
+        if (found == null && skills.mount() != null) {
+            leaveHorse(client, player);
+            return;
+        }
         if (found == null) {
             if (target.skip()) {
                 deadEnds.clear();
@@ -725,6 +765,10 @@ final class Walker {
         }
         Pos end = found.end();
         if (failures > MAX_FAILURES) {
+            if (skills.mount() != null) {
+                leaveHorse(client, player);
+                return;
+            }
             fail(client, "Gave up: I keep getting stuck on the way to " + target.name() + ".");
             return;
         }
@@ -737,6 +781,23 @@ final class Walker {
         if (job != null && found.complete()) {
             job.planned(end);
         }
+    }
+
+    /** Goes on without the horse when that is not far, since the horse can't get any closer. */
+    private void leaveHorse(Minecraft client, LocalPlayer player) {
+        Pos at = feet(player), to = goal.place(at);
+        if (Math.hypot(to.x() - at.x(), to.z() - at.z()) > WALKING_DISTANCE) {
+            fail(client, "The horse can't get any closer to " + target.name() + ". To go on without it, get off and use the command again.");
+            return;
+        }
+        say(client, "The horse can't get any closer to " + target.name() + ", so I walk from here. It stays at "
+                + at.x() + " " + at.y() + " " + at.z() + ".", ChatFormatting.YELLOW);
+        dismounting = true;
+        failures = 0;
+        edgeTicks = 0;
+        deadEnds.clear();
+        refused.clear();
+        drop();
     }
 
     /** Begins to walk to the closest point that a long search has found so far. The search goes on meanwhile. */
@@ -819,7 +880,7 @@ final class Walker {
             ahead = null;
             return;
         }
-        if (runner.flying() || landing.falling() || index + 1 < steps.size() && (steps.get(index + 1).move() == Move.LEAP
+        if (runner.flying() || landing.falling() || riding.isJumping() || index + 1 < steps.size() && (steps.get(index + 1).move() == Move.LEAP
                 || steps.get(index + 1).move().places())) {
             // Not in the middle of a jump.
             return;
@@ -854,6 +915,7 @@ final class Walker {
             }
             path = path.join(index, found);
         }
+        riding.changed();
         lead = LEAD;
         hasty = false;
         climbing = false;
@@ -873,7 +935,8 @@ final class Walker {
 
     /** The first step far enough ahead at which another path may begin, or else the last. */
     private int junction(List<Step> steps) {
-        for (int i = index + lead; i < steps.size() - 1; i++) {
+        // Such a search takes no time, and later may be too late to get round a monster.
+        for (int i = index + (dodging ? lead / 2 : lead); i < steps.size() - 1; i++) {
             Pos p = steps.get(i).pos();
             // The search would not know that there is a block to stand on by then, or how much air is left.
             if (!steps.get(i).move().places() && !steps.get(i + 1).move().places() && !view.now(p.x(), p.y() + 1, p.z()).water()) {
@@ -919,7 +982,32 @@ final class Walker {
         retry(player);
     }
 
+    /** The same as {@link #follow} on a horse. */
+    private void ride(Minecraft client, LocalPlayer player) {
+        planAhead(player);
+        index = riding.follow(client, player, path.steps(), index, view, skills.mount(), !path.complete());
+        if (riding.hadTrouble()) {
+            if (index + 1 < path.steps().size() && path.steps().get(index + 1).move() == Move.HURDLE) {
+                refused.add(new Leap(path.steps().get(index).pos(), path.steps().get(index + 1).pos()));
+            }
+            release(client);
+            retry(player);
+        } else if (index == path.steps().size() - 1) {
+            release(client);
+            if (path.complete()) {
+                arrive(client, player);
+            } else {
+                failures = 0;
+                drop();
+            }
+        }
+    }
+
     private void follow(Minecraft client, LocalPlayer player) {
+        if (skills.mount() != null) {
+            ride(client, player);
+            return;
+        }
         if (skills.boat() && !runner.flying() && !landing.falling()) {
             int at = boating.follow(client, player, path.steps(), index, view, skills.parkour(), !path.complete());
             if (at >= 0) {
@@ -1675,6 +1763,9 @@ final class Walker {
 
     /** Like {@link #feet}, but when standing on a block's edge with the centre over a drop, uses that block. */
     private Pos startOf(LocalPlayer player) {
+        if (skills.mount() != null) {
+            return Riding.at(Riding.horse(player), view, skills.mount());
+        }
         Pos feet = feet(player);
         if (!player.onGround() || view.now(feet).water() || view.now(feet).climbable()
                 || view.now(feet.x(), feet.y() - 1, feet.z()).top() > 0) {

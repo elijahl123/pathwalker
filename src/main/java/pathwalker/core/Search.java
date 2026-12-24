@@ -11,7 +11,7 @@ import java.util.stream.IntStream;
 /**
  * A* over standing positions. Call {@link #advance} repeatedly, so that the work can be spread over time or stopped.
  */
-public final class Search {
+public class Search {
     public enum Status { RUNNING, FOUND, NO_PATH, LIMIT }
 
     private static final int[][] SIDES = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
@@ -87,6 +87,30 @@ public final class Search {
         offer(start.x(), start.y(), start.z(), 0, Move.START);
     }
 
+    /** The search that suits these skills. */
+    public static Search create(CellSource world, Pos start, Goal goal, Skills skills, int maxNodes, double greed) {
+        return skills.mount() == null ? new Search(world, start, goal, skills, maxNodes, greed)
+                : new RideSearch(world, start, goal, skills, maxNodes, greed);
+    }
+
+    Goal goal() {
+        return goal;
+    }
+
+    Skills skills() {
+        return skills;
+    }
+
+    /** Whether the goal is reached at this position. */
+    boolean isThere(Pos p) {
+        return goal.reached(p.x(), p.y(), p.z()) && !(goal.needsAir() && cell(p.x(), p.y() + 1, p.z()).water());
+    }
+
+    /** Whether the way to the closest point is of use even when nothing better can be found. */
+    boolean endsAnywhere() {
+        return false;
+    }
+
     public Status status() {
         return status;
     }
@@ -135,7 +159,7 @@ public final class Search {
         if (status == Status.FOUND) {
             return build(current, true);
         }
-        boolean usable = status == Status.LIMIT || status == Status.NO_PATH && sawUnloaded;
+        boolean usable = status == Status.LIMIT || status == Status.NO_PATH && (sawUnloaded || endsAnywhere());
         if (usable && startEstimate - closestEstimate >= MIN_PROGRESS) {
             return build(closest, false);
         }
@@ -163,8 +187,7 @@ public final class Search {
         current = pop();
         expanded++;
         Pos p = Pos.unpack(keys[current]);
-        if (goal.reached(p.x(), p.y(), p.z())
-                && !(goal.needsAir() && cell(p.x(), p.y() + 1, p.z()).water())) {
+        if (isThere(p)) {
             status = Status.FOUND;
             return;
         }
@@ -184,7 +207,7 @@ public final class Search {
         }
     }
 
-    private void expand(int x, int y, int z) {
+    void expand(int x, int y, int z) {
         Cell feet = cell(x, y, z);
         double top = moves[current].places() ? 1 : cell(x, y - 1, z).top();
         boolean swimming = feet.water();
@@ -486,7 +509,7 @@ public final class Search {
         return (c.breakTicks() * digFactor + Costs.BREAK_EXTRA) * c.effort();
     }
 
-    private Cell cell(int x, int y, int z) {
+    final Cell cell(int x, int y, int z) {
         Cell c = world.get(x, y, z);
         if (!c.loaded()) {
             sawUnloaded = true;
@@ -495,7 +518,7 @@ public final class Search {
         return c;
     }
 
-    private void offer(int x, int y, int z, double cost, Move move) {
+    final void offer(int x, int y, int z, double cost, Move move) {
         double total = current < 0 ? 0 : g[current] + cost * world.risk(x, y, z);
         double held = current >= 0 && cell(x, y + 1, z).water() ? submerged[current] + cost : 0;
         if (held > skills.maxSubmerged()) {

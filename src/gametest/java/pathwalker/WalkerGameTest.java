@@ -88,7 +88,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             server("difficulty peaceful");
             scenarios();
         }
-        if (selected("ocean terrain") || selected("dig terrain") || selected("walk terrain") || selected("deep terrain") || selected("far terrain") || selected("craft terrain") || selected("mine terrain")
+        if (selected("ride terrain") || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("horseback terrain part " + i)) || selected("ocean terrain") || selected("dig terrain") || selected("walk terrain") || selected("deep terrain") || selected("far terrain") || selected("craft terrain") || selected("mine terrain")
                 || selected("build terrain") || selected("hunt terrain") || selectsPlaces()) {
             runTerrain();
         }
@@ -115,6 +115,14 @@ public class WalkerGameTest implements FabricClientGameTest {
             singleplayer.getConnection().waitForChunksRender();
             hurry();
             server("difficulty peaceful");
+            if (selected("ride terrain")) {
+                rideTerrain();
+            }
+            for (int part = 1; part <= 3; part++) {
+                if (selected("horseback terrain part " + part)) {
+                    horsebackTerrain(part);
+                }
+            }
             if (selected("ocean terrain")) {
                 oceanTerrain();
             }
@@ -411,6 +419,163 @@ public class WalkerGameTest implements FabricClientGameTest {
             check("stays up over leaves", context.computeOnClient(c -> c.player.getY() > 112));
             fill(0, 12, 0, 0, 12, 0, "air");
             context.waitTicks(60);
+        });
+
+        scenario("horse on the flat", () -> {
+            fill(-14, 0, -14, 80, 0, 14, "bedrock");
+            int walk = timed("flat on foot", "goto pos 70 101 5", 70);
+            server("tp @p 0.5 101 0.5 0 0");
+            mount("horse", 0.225, 0.7);
+            int ride = ride("flat on a horse", "goto pos 70 101 5", 70, 101, 5, 600);
+            check("a horse is faster, " + ride + " against " + walk + " ticks", ride < walk * 0.8);
+        });
+
+        scenario("horse round corners", () -> {
+            // A gap one block wide straight ahead and one two blocks wide further away, then stairs.
+            fill(4, 1, -14, 4, 6, 14, "stone");
+            fill(4, 1, 0, 4, 6, 0, "air");
+            fill(4, 1, 8, 4, 6, 9, "air");
+            fill(8, 1, -14, 8, 1, 14, "stone");
+            fill(9, 1, -14, 9, 2, 14, "stone");
+            fill(10, 1, -14, 13, 3, 14, "stone");
+            mount("horse", 0.3, 0.7);
+            ride("horse round corners", "goto pos 12 104 -5", 12, 104, -5, 600);
+            check("nothing broken", blocks("stone", 4, 1, -14, 4, 6, 14) == 29 * 6 - 18);
+            ride("horse back down", "goto pos -5 101 0", -5, 101, 0, 600);
+        });
+
+        for (double jump : new double[] {0.5, 0.7, 1}) {
+            scenario("horse jumps with " + jump, () -> {
+                fill(-14, -9, -14, 40, 0, 14, "bedrock");
+                fill(5, -5, -14, 7, 0, 14, "air");
+                fill(14, 1, -14, 14, 1, 14, "oak_fence");
+                if (jump > 0.6) {
+                    fill(21, 1, -14, 21, 2, 14, "stone");
+                    fill(27, -5, -14, 30, 0, 14, "air");
+                }
+                mount("mule", 0.2, jump);
+                ride("jumps with " + jump, "goto pos 36 101 0", 36, 101, 0, 900);
+                ride("jumps back with " + jump, "goto pos -5 101 0", -5, 101, 0, 900);
+            });
+        }
+
+        scenario("fast horse jumps", () -> {
+            fill(-14, -9, -14, 40, 0, 14, "bedrock");
+            fill(5, -5, -14, 8, 0, 14, "air");
+            fill(14, 1, -14, 14, 2, 14, "cobblestone_wall");
+            fill(20, 1, -14, 23, 3, 14, "stone");
+            mount("horse", 0.3375, 1);
+            ride("fast horse jumps", "goto pos 36 101 0", 36, 101, 0, 900);
+            ride("fast horse jumps back", "goto pos -5 101 0", -5, 101, 0, 900);
+        });
+
+        scenario("horse jumps onto a roof", () -> {
+            fill(-14, -9, -14, 40, 0, 14, "bedrock");
+            fill(5, 3, -14, 9, 3, 14, "oak_planks");
+            fill(5, 1, 6, 9, 2, 7, "stone");
+            fill(10, 1, -14, 40, 3, 14, "stone");
+            mount("horse", 0.24, 0.85);
+            // It can't jump where there is a hollow below the edge.
+            ride("horse jumps onto a roof", "goto pos 20 104 0", 20, 104, 0, 900);
+            fill(-14, 1, -14, 40, 3, 14, "air");
+        });
+
+        scenario("horse jumps from ice", () -> {
+            fill(-14, -9, -14, 40, 0, 14, "bedrock");
+            fill(-14, 0, -14, 40, 0, 14, "packed_ice");
+            fill(8, -5, -14, 10, 0, 14, "air");
+            mount("horse", 0.225, 0.7);
+            ride("horse jumps from ice", "goto pos 30 101 0", 30, 101, 0, 900);
+        });
+
+        scenario("horse rides on behind the chat", () -> {
+            fill(-14, 0, -14, 40, 0, 14, "bedrock");
+            mount("horse", 0.225, 0.7);
+            command("goto pos 36 101 0");
+            context.waitTicks(20);
+            context.setScreen(() -> new ChatScreen("", false));
+            double x = context.computeOnClient(c -> c.player.getX());
+            context.waitTicks(20);
+            check("rides on with the chat open", context.computeOnClient(c -> c.player.getX()) > x + 4);
+            context.setScreen(() -> null);
+            command("goto stop");
+            context.waitTicks(20);
+            double stopped = context.computeOnClient(c -> c.player.getX());
+            context.waitTicks(10);
+            check("the horse stands still", Math.abs(context.computeOnClient(c -> c.player.getX()) - stopped) < 0.1);
+            check("still on the horse", context.computeOnClient(c -> Riding.horse(c.player) != null));
+        });
+
+        scenario("horse through a lake", () -> {
+            fill(-14, -5, -14, 40, 0, 14, "bedrock");
+            fill(5, -4, -14, 25, 0, 14, "water");
+            mount("horse", 0.225, 0.7);
+            ride("horse through a lake", "goto pos 32 101 0", 32, 101, 0, 900);
+        });
+
+        scenario("horse goes into water", () -> {
+            fill(-14, -9, -14, 40, 0, 14, "bedrock");
+            fill(8, -7, -14, 25, 0, 14, "water");
+            fill(-14, 1, -14, 7, 1, 14, "stone");
+            fill(5, 2, -14, 7, 5, 14, "air");
+            server("tp @p 0.5 " + (Y + 2) + " 0.5");
+            context.waitTicks(5);
+            mount("horse", 0.225, 0.7);
+            ride("horse goes into water", "goto pos 32 101 0", 32, 101, 0, 900);
+        });
+
+        scenario("horse doesn't dive", () -> {
+            fill(-14, -9, -14, 40, 0, 14, "bedrock");
+            fill(8, -7, -14, 25, 0, 14, "water");
+            fill(-14, 1, -14, 7, 3, 14, "stone");
+            // A way down at the side.
+            fill(5, 2, 10, 7, 3, 14, "air");
+            server("tp @p 0.5 " + (Y + 4) + " 0.5");
+            context.waitTicks(5);
+            mount("horse", 0.225, 0.7);
+            ride("horse doesn't dive", "goto pos 32 101 0", 32, 101, 0, 900);
+            fill(-14, 1, -14, 40, 4, 14, "air");
+        });
+
+        scenario("horse is left outside", () -> {
+            fill(6, 1, -5, 12, 5, 5, "stone");
+            fill(7, 1, -4, 11, 4, 4, "air");
+            fill(6, 1, 0, 6, 2, 0, "air");
+            mount("horse", 0.225, 0.7);
+            go("horse is left outside", "goto pos 9 101 2", 600);
+            at("horse is left outside", 9, Y + 1, 2);
+            check("on foot at the end", context.computeOnClient(c -> !c.player.isPassenger()));
+        });
+
+        scenario("horse keeps away from lava", () -> {
+            fill(4, 0, -14, 6, 0, 14, "lava");
+            fill(4, 0, 5, 6, 0, 7, "bedrock");
+            mount("horse", 0.3375, 0.4);
+            ride("horse keeps away from lava", "goto pos 12 101 0", 12, 101, 0, 900);
+        });
+
+        scenario("gets on and off a horse on the way", () -> {
+            fill(-14, 0, -14, 40, 0, 14, "bedrock");
+            mount("horse", 0.225, 0.7);
+            command("mine coal_ore 1");
+            check("no mining on a horse", context.computeOnClient(c -> !PathwalkerClient.walker.active()));
+            command("goto pos 36 101 0");
+            context.waitTicks(20);
+            server("ride @p dismount");
+            context.waitTicks(20);
+            check("goes on without the horse", context.computeOnClient(c -> PathwalkerClient.walker.active() && !c.player.isPassenger()));
+            server("ride @p mount @e[type=minecraft:horse,limit=1]");
+            context.waitTicks(60);
+            check("rode on", context.computeOnClient(c -> Riding.horse(c.player) != null && c.player.getX() > 20));
+        });
+
+        scenario("no riding without a saddle", () -> {
+            server("summon minecraft:horse 1 101 1 {Tame:1b,NoAI:1b}");
+            context.waitTicks(5);
+            server("ride @p mount @e[type=minecraft:horse,limit=1]");
+            context.waitTicks(10);
+            command("goto pos 9 101 0");
+            check("not without a saddle", context.computeOnClient(c -> !PathwalkerClient.walker.active()));
         });
 
         scenario("boat over a lake", () -> {
@@ -1431,7 +1596,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             behind(() -> new InventoryScreen(Minecraft.getInstance().player));
             go("eats with the inventory open", "goto pos 10 101 4", 600);
             at("eats with the inventory open", 10, Y + 1, 4);
-            check("ate one steak behind the inventory", carried("cooked_beef") == 2);
+            check("ate one steak behind the chat", carried("cooked_beef") == 2);
             behind(() -> null);
         });
 
@@ -1441,7 +1606,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             go("doors with the inventory open", "goto pos 9 101 0", 400);
             at("doors with the inventory open", 9, Y + 1, 0);
             context.waitTicks(10);
-            check("closed the door behind the inventory", isClosed(5, 1, 0));
+            check("closed the door behind the chat", isClosed(5, 1, 0));
             behind(() -> null);
         });
 
@@ -2658,6 +2823,59 @@ public class WalkerGameTest implements FabricClientGameTest {
         check("there from the deep", context.computeOnClient(c -> c.player.getBlockX() == tx && c.player.getBlockZ() == z));
     }
 
+    /** On horseback through ordinary generated land, and the same on foot. */
+    private void rideTerrain() {
+        server("gamemode survival @p");
+        String ground = ground();
+        int x = Integer.parseInt(ground.split(" ")[0]), z = Integer.parseInt(ground.split(" ")[2]);
+        for (int[] to : new int[][] {{200, 60}, {-150, 200}, {-60, -220}}) {
+            for (boolean horse : new boolean[] {true, false}) {
+                server("tp @p " + ground);
+                context.waitTicks(100);
+                if (horse) {
+                    mount("horse", 0.225, 0.7);
+                }
+                int tx = x + to[0], tz = z + to[1];
+                String name = "ride terrain to " + to[0] + " " + to[1] + (horse ? " on a horse" : " on foot");
+                go(name, "goto xz " + tx + " " + tz, 4000);
+                check(name + " arrived at " + context.computeOnClient(c -> c.player.position()), context.computeOnClient(c ->
+                        Math.abs(c.player.getX() - tx - 0.5) < 1.5 && Math.abs(c.player.getZ() - tz - 0.5) < 1.5));
+                if (horse) {
+                    PathwalkerClient.LOGGER.info("SCENARIO {} still riding: {}", name, context.computeOnClient(c -> c.player.isPassenger()));
+                    server("ride @p dismount");
+                    server("kill @e[type=minecraft:horse]");
+                    context.waitTicks(10);
+                }
+            }
+        }
+    }
+
+    /** One horse after the other, from good to bad, in all directions. */
+    private void horsebackTerrain(int part) {
+        server("gamemode survival @p");
+        String ground = ground();
+        int x = Integer.parseInt(ground.split(" ")[0]), z = Integer.parseInt(ground.split(" ")[2]);
+        for (int i = part - 1; i < 24; i += 3) {
+            double angle = i * Math.PI / 12;
+            int tx = x + (int) (Math.cos(angle) * 180), tz = z + (int) (Math.sin(angle) * 180);
+            server("tp @p " + ground);
+            context.waitTicks(60);
+            mount(i % 4 == 0 ? "donkey" : "horse", i % 4 == 0 ? 0.175 : 0.15 + 0.03 * (i % 7), i % 4 == 0 ? 0.5 : 0.45 + 0.1 * (i % 6));
+            String name = "horseback terrain to " + tx + " " + tz;
+            float before = context.computeOnClient(c -> Riding.horse(c.player).getHealth());
+            go(name, "goto xz " + tx + " " + tz, 7000);
+            String at = context.computeOnClient(c -> c.player.position() + ", riding: " + c.player.isPassenger()
+                    + (Riding.horse(c.player) == null ? "" : ", lost " + (before - Riding.horse(c.player).getHealth())));
+            check(name + " arrived at " + at, context.computeOnClient(c ->
+                    Math.abs(c.player.getX() - tx - 0.5) < 1.5 && Math.abs(c.player.getZ() - tz - 0.5) < 1.5));
+            PathwalkerClient.LOGGER.info("SCENARIO {} at {}", name, at);
+            server("ride @p dismount");
+            server("kill @e[type=minecraft:horse]");
+            server("kill @e[type=minecraft:donkey]");
+            context.waitTicks(10);
+        }
+    }
+
     /** Across a real ocean, further than what is loaded, by swimming and by boat. */
     private void oceanTerrain() {
         server("gamemode survival @p");
@@ -2875,6 +3093,8 @@ public class WalkerGameTest implements FabricClientGameTest {
         });
         server("fill -14 90 -14 14 100 14 minecraft:bedrock");
         server("fill -14 101 -14 14 115 14 minecraft:air");
+        // Some scenarios need more room at this side.
+        server("fill 15 90 -14 40 107 14 minecraft:air");
         server("tp @p 0.5 101 0.5 0 0");
         context.waitTicks(25);
     }
@@ -3050,6 +3270,34 @@ public class WalkerGameTest implements FabricClientGameTest {
     }
 
     /** Makes a trip to a block in the first row and returns how long it took. */
+    /** Puts the player on an animal that is ready to ride. */
+    private void mount(String kind, double speed, double jump) {
+        String at = context.computeOnClient(c -> c.player.getX() + " " + c.player.getY() + " " + c.player.getZ());
+        server("summon minecraft:" + kind + " " + at + " {Tame:1b,equipment:{saddle:{id:\"minecraft:saddle\"}},attributes:[{id:\"minecraft:movement_speed\",base:"
+                + speed + "},{id:\"minecraft:jump_strength\",base:" + jump + "}]}");
+        context.waitTicks(5);
+        server("ride @p mount @e[type=minecraft:" + kind + ",limit=1,sort=nearest]");
+        context.waitTicks(10);
+        check("sits on a " + kind, context.computeOnClient(c -> Riding.horse(c.player) != null));
+    }
+
+    /** A trip on the horse, which ends with the horse over the target. */
+    private int ride(String name, String command, int x, int y, int z, int limit) {
+        float[] health = new float[1];
+        float before = context.computeOnClient(c -> Riding.horse(c.player).getHealth());
+        go(name, command, limit);
+        String end = context.computeOnClient(c -> {
+            health[0] = Riding.horse(c.player) == null ? 0 : Riding.horse(c.player).getHealth();
+            return c.player.position().toString();
+        });
+        check(name + " on the horse there, " + end, context.computeOnClient(c -> Riding.horse(c.player) != null
+                && Math.abs(c.player.getX() - x - 0.5) < 1.5 && Math.abs(c.player.getZ() - z - 0.5) < 1.5
+                && Math.abs(Riding.horse(c.player).getY() - y) < 1));
+        check(name + " horse was not hurt", health[0] >= before);
+        PathwalkerClient.LOGGER.info("SCENARIO {} took {} ticks", name, lastTicks);
+        return lastTicks;
+    }
+
     private int timed(String name, String command, int x) {
         go(name, command, 1200);
         int y = Integer.parseInt(command.split(" ")[3]);

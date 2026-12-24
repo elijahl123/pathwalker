@@ -55,7 +55,7 @@ class SearchTest {
     }
 
     static Search run(CellSource w, Pos from, Goal goal, Skills skills) {
-        Search s = new Search(w, from, goal, skills, 200_000, 1.2);
+        Search s = Search.create(w, from, goal, skills, 200_000, 1.2);
         while (s.advance(Long.MAX_VALUE) == Search.Status.RUNNING) { }
         return s;
     }
@@ -702,5 +702,39 @@ class SearchTest {
                 .fill(0, 0, 0, 0, 0, 0, Cell.solid(5)).fill(0, -8, 0, 0, -1, 0, Cell.AIR);
         w.fill(0, -3, 0, 0, -1, 0, Cell.LADDER);
         none(w, new Pos(0, 1, 0), new Goal.At(new Pos(0, -1, 0)));
+    }
+
+    static final Skills HORSE = new Skills(new Mount(0.225, 0.7, 0, 6, true), leap -> false);
+
+    @Test void aHorseNeedsTwoBlocksOfRoom() {
+        Grid w = new Grid().fill(4, 1, -30, 4, 9, 30, BEDROCK).fill(4, 1, 0, 4, 9, 0, Cell.AIR).fill(4, 1, 20, 4, 9, 21, Cell.AIR);
+        Search s = run(w, new Pos(0, 1, 0), new Goal.At(new Pos(9, 1, 0)), HORSE);
+        assertEquals(Search.Status.FOUND, s.status());
+        assertTrue(s.path().steps().stream().anyMatch(step -> step.pos().equals(new Pos(4, 1, 20))), s.path().toString());
+        // The rider's head needs three blocks.
+        w.fill(4, 3, 20, 4, 3, 21, BEDROCK);
+        assertTrue(run(w, new Pos(0, 1, 0), new Goal.At(new Pos(9, 1, 0)), HORSE).path().steps().stream()
+                .noneMatch(step -> step.pos().equals(new Pos(4, 1, 20))));
+    }
+
+    @Test void aHorseJumpsAsFarAsItCan() {
+        Ride strong = new Ride(new Grid().fill(4, -20, -30, 6, 0, 30, Cell.AIR), HORSE.mount());
+        // Half of the horse is over the edge at both ends.
+        assertEquals(new Pos(6, 1, 0), strong.jump(3, 1, 0, 1, 0).to());
+        assertEquals(new Pos(3, 1, 0), strong.jump(6, 1, 0, -1, 0).to());
+        Grid wall = new Grid().fill(4, 1, -30, 4, 2, 30, BEDROCK);
+        assertEquals(new Pos(4, 3, 0).x(), new Ride(wall, HORSE.mount()).jump(2, 1, 0, 1, 0).to().x(), 1);
+        assertNull(new Ride(wall, new Mount(0.225, 0.4, 0, 6, true)).jump(2, 1, 0, 1, 0));
+    }
+
+    @Test void aHorseGetsOverAFence() {
+        Cell fence = new Cell(false, 0, false, false, false, false, false, true, 5);
+        Grid w = new Grid().fill(4, 1, -30, 4, 1, 30, fence);
+        Search s = run(w, new Pos(0, 1, 0), new Goal.At(new Pos(9, 1, 0)), HORSE);
+        assertEquals(Search.Status.FOUND, s.status());
+        assertEquals(1, s.path().steps().stream().filter(step -> step.move() == Move.HURDLE).count());
+        Skills weak = new Skills(new Mount(0.225, 0.42, 0, 6, true), leap -> false);
+        assertTrue(run(w, new Pos(0, 1, 0), new Goal.At(new Pos(9, 1, 0)), weak).path().steps().stream()
+                .noneMatch(step -> step.move() == Move.HURDLE));
     }
 }
