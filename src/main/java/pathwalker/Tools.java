@@ -36,24 +36,7 @@ final class Tools {
 
     private Tools() { }
 
-    /** Share of the block broken per tick, before its hardness is taken into account. */
-    private static double speed(LocalPlayer player, ItemStack stack, BlockState state) {
-        if (stack.has(DataComponents.PIERCING_WEAPON)
-                || !stack.canDestroyBlock(state, player.level(), BlockPos.ZERO, player)
-                || stack.isDamageableItem() && stack.getMaxDamage() - stack.getDamageValue() <= SPARE_USES) {
-            return 0;
-        }
-        double speed = stack.getDestroySpeed(state);
-        if (speed > 1) {
-            Holder<Enchantment> efficiency = player.level().registryAccess()
-                    .lookupOrThrow(Registries.ENCHANTMENT).getOrThrow(Enchantments.EFFICIENCY);
-            int level = EnchantmentHelper.getItemEnchantmentLevel(efficiency, stack);
-            speed += level > 0 ? level * level + 1 : 0;
-        }
-        return speed / (dropsFrom(stack, state) ? 30 : 100);
-    }
-
-    private static boolean dropsFrom(ItemStack stack, BlockState state) {
+    static boolean dropsFrom(ItemStack stack, BlockState state) {
         return !state.requiresCorrectToolForDrops() || stack.isCorrectToolForDrops(state);
     }
 
@@ -72,9 +55,10 @@ final class Tools {
         if (player.getAbilities().instabuild) {
             return true;
         }
+        Toolbox tools = new Toolbox(player, false);
         for (int slot = 0; slot < STORAGE_SLOTS; slot++) {
             ItemStack stack = player.getInventory().getItem(slot);
-            if (dropsFrom(stack, state) && speed(player, stack, state) > 0 && !(common && hasSilkTouch(player, stack))) {
+            if (dropsFrom(stack, state) && tools.speed(stack, state) > 0 && !(common && hasSilkTouch(player, stack))) {
                 return true;
             }
         }
@@ -84,10 +68,11 @@ final class Tools {
     /** The slot with the fastest tool among those that give what is wanted, if there are any. */
     private static int bestSlot(LocalPlayer player, BlockState state, Want want) {
         Inventory inventory = player.getInventory();
+        Toolbox tools = new Toolbox(player, false);
         int best = inventory.getSelectedSlot();
-        double bestSpeed = score(player, inventory.getItem(best), state, want);
+        double bestSpeed = score(tools, player, inventory.getItem(best), state, want);
         for (int slot = 0; slot < STORAGE_SLOTS; slot++) {
-            double speed = score(player, inventory.getItem(slot), state, want);
+            double speed = score(tools, player, inventory.getItem(slot), state, want);
             if (speed > bestSpeed + 1e-6) {
                 best = slot;
                 bestSpeed = speed;
@@ -96,28 +81,14 @@ final class Tools {
         return best;
     }
 
-    private static double score(LocalPlayer player, ItemStack stack, BlockState state, Want want) {
-        double speed = speed(player, stack, state);
+    private static double score(Toolbox tools, LocalPlayer player, ItemStack stack, BlockState state, Want want) {
+        double speed = tools.speed(stack, state);
         boolean gives = dropsFrom(stack, state) && (want != Want.COMMON_DROPS || !hasSilkTouch(player, stack));
         return want != Want.NOTHING && gives ? speed * 1000 : speed;
     }
 
     static double breakTicks(LocalPlayer player, BlockState state, double hardness) {
-        if (player.getAbilities().instabuild || hardness == 0) {
-            return 1;
-        }
-        double speed = speed(player, player.getInventory().getItem(bestSlot(player, state, Want.NOTHING)), state);
-        return speed <= 0 ? Double.POSITIVE_INFINITY : Math.ceil(hardness / speed);
-    }
-
-    /** How much more to count for breaking a block, from 1 with a new tool to 4 with one that is almost used up. */
-    static double wear(LocalPlayer player, BlockState state) {
-        ItemStack tool = player.getInventory().getItem(bestSlot(player, state, Want.NOTHING));
-        if (player.getAbilities().instabuild || !tool.isDamageableItem() || tool.getDestroySpeed(state) <= 1) {
-            return 1;
-        }
-        double used = (double) tool.getDamageValue() / tool.getMaxDamage();
-        return 1 + 3 * used * used;
+        return new Toolbox(player, false).breakTicks(state, hardness);
     }
 
     /** Puts the best tool in the player's hand, moving it into the hotbar when it is stored elsewhere. */

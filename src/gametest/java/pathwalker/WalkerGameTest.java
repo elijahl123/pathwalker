@@ -88,7 +88,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             server("difficulty peaceful");
             scenarios();
         }
-        if (selected("walk terrain") || selected("deep terrain") || selected("far terrain") || selected("craft terrain") || selected("mine terrain")
+        if (selected("ocean terrain") || selected("dig terrain") || selected("walk terrain") || selected("deep terrain") || selected("far terrain") || selected("craft terrain") || selected("mine terrain")
                 || selected("build terrain") || selected("hunt terrain") || selectsPlaces()) {
             runTerrain();
         }
@@ -103,6 +103,8 @@ public class WalkerGameTest implements FabricClientGameTest {
     private void hurry() {
         Drawing.enabled = false;
         server("tick rate 500");
+        // As much as a search in the background gets done in a tick of the usual length.
+        SearchTask.patience = 45_000_000;
     }
 
     private void runTerrain() {
@@ -113,6 +115,12 @@ public class WalkerGameTest implements FabricClientGameTest {
             singleplayer.getConnection().waitForChunksRender();
             hurry();
             server("difficulty peaceful");
+            if (selected("ocean terrain")) {
+                oceanTerrain();
+            }
+            if (selected("dig terrain")) {
+                digTerrain();
+            }
             if (selected("walk terrain")) {
                 terrain();
             }
@@ -405,6 +413,53 @@ public class WalkerGameTest implements FabricClientGameTest {
             context.waitTicks(60);
         });
 
+        scenario("boat over a lake", () -> {
+            lake();
+            int swim = timed("lake without a boat", "goto pos 100 101 0", 100);
+            server("tp @p 0.5 101 0.5 0 0");
+            server("give @p minecraft:oak_boat");
+            context.waitTicks(20);
+            int boat = timed("lake with a boat", "goto pos 100 101 0", 100);
+            check("a boat is faster, " + boat + " against " + swim + " ticks", boat < swim * 0.75);
+            check("has the boat back", carried("oak_boat") == 1);
+            check("no boat left behind", boats() == 0);
+            command("goto set boat false");
+            server("tp @p 0.5 101 0.5 0 0");
+            context.waitTicks(10);
+            command("goto pos 100 101 0");
+            context.waitTicks(200);
+            check("no boat when that is off", boats() == 0 && carried("oak_boat") == 1);
+            command("goto stop");
+            command("goto set boat true");
+            server("tp @p 0.5 101 0.5 0 0");
+            context.waitTicks(10);
+            command("goto pos 100 101 0");
+            for (int i = 0; i < 400 && context.computeOnClient(c -> c.player.getX() < 40); i++) {
+                context.waitTick();
+            }
+            check("rows", context.computeOnClient(c -> Boating.isRiding(c.player)));
+            command("goto stop");
+            context.waitTicks(40);
+            check("stays in the boat when stopped", context.computeOnClient(c -> Boating.isRiding(c.player)));
+            go("goes on in the boat", "goto pos 100 101 0", 800);
+            check("got out on the other side", context.computeOnClient(c -> !c.player.isPassenger()));
+            check("has the boat back after a stop", carried("oak_boat") == 1);
+            command("goto pos 70 100 0");
+            waitForArrival(800);
+            check("gets out in the middle", context.computeOnClient(c -> !c.player.isPassenger() && c.player.getBlockX() == 70));
+            check("has the boat back in the middle", carried("oak_boat") == 1);
+            dry();
+        });
+
+        scenario("no boat for a pond", () -> {
+            fill(2, -3, -8, 12, 0, 8, "water");
+            server("give @p minecraft:oak_boat");
+            context.waitTicks(10);
+            go("pond", "goto pos 13 101 0", 300);
+            at("pond", 13, Y + 1, 0);
+            check("boat not used", carried("oak_boat") == 1);
+        });
+
         scenario("fast swimming", () -> {
             server("fill 2 97 -2 70 100 2 minecraft:bedrock");
             server("fill 3 98 -1 60 100 1 minecraft:water");
@@ -551,11 +606,41 @@ public class WalkerGameTest implements FabricClientGameTest {
             at("dig back up", 8, Y + 1, 0);
         });
 
+        scenario("dig down through rails", () -> {
+            server("item replace entity @p hotbar.3 with minecraft:diamond_pickaxe");
+            fill(-3, -9, -3, 3, 0, 3, "stone");
+            fill(0, 1, -3, 0, 1, 3, "rail");
+            go("dig down through rails", "goto pos 0 95 0", 600);
+            at("dig down through rails", 0, Y - 5, 0);
+            fill(6, -9, -3, 9, 0, 3, "stone");
+            fill(6, 1, -3, 9, 1, 3, "moss_carpet");
+            server("tp @p 7.5 102 0.5");
+            context.waitTicks(10);
+            go("dig down through a carpet", "goto pos 7 95 0", 600);
+            at("dig down through a carpet", 7, Y - 5, 0);
+        });
+
         scenario("dig through falling sand", () -> {
             wall("sand");
             server("item replace entity @p hotbar.3 with minecraft:diamond_shovel");
             go("dig through falling sand", "goto pos 9 101 0", 600);
             at("dig through falling sand", 9, Y + 1, 0);
+        });
+
+        scenario("under gravel", () -> {
+            server("item replace entity @p hotbar.3 with minecraft:diamond_shovel");
+            fill(-1, 1, -1, 1, 5, 1, "gravel");
+            fight("under gravel", "goto pos 9 101 0", 600);
+            at("under gravel", 9, Y + 1, 0);
+        });
+
+        scenario("no digging onto loose gravel", () -> {
+            server("item replace entity @p hotbar.3 with minecraft:diamond_pickaxe");
+            fill(-12, -16, -12, 12, 0, 12, "stone");
+            fill(0, -15, 0, 0, -3, 0, "air");
+            fill(0, -2, 0, 0, -2, 0, "gravel strict");
+            go("no digging onto loose gravel", "goto pos 0 91 3", 1500);
+            at("no digging onto loose gravel", 0, Y - 9, 3);
         });
 
         scenario("path on screen", () -> {
@@ -605,6 +690,52 @@ public class WalkerGameTest implements FabricClientGameTest {
             check("reached the far ore", context.computeOnClient(c -> c.player.getX() > 698));
             go("far coordinates", "goto pos 400 -60 -200", 4000);
             at("far coordinates", 400, -60, -200);
+        });
+
+        scenario("tunnel speed", () -> {
+            server("gamemode survival @p");
+            server("give @p minecraft:iron_pickaxe");
+            fill(2, 1, -14, 14, 12, 14, "stone");
+            command("goto set placing false");
+            int ticks = timed("tunnel speed", "goto pos 13 101 0", 13);
+            server("tp @p 0.5 101 0.5 0 0");
+            context.waitTicks(10);
+            int up = timed("tunnel speed up", "goto pos 12 111 4", 12);
+            command("goto set placing true");
+            check("digs upwards quickly, " + up + " ticks", up < 700);
+            check("digs a tunnel quickly, " + ticks + " ticks", ticks < 400);
+        });
+
+        scenario("pillar speed", () -> {
+            server("gamemode survival @p");
+            server("give @p minecraft:cobblestone 64");
+            int ticks = timed("pillar speed", "goto pos 0 121 0", 0);
+            check("climbs quickly, " + ticks + " ticks", ticks < 260);
+        });
+
+        scenario("soul sand speed", () -> {
+            server("fill 0 100 0 60 100 0 minecraft:bedrock");
+            int plain = timed("plain speed", "goto pos 30 101 0", 30);
+            server("tp @p 0.5 101 0.5 0 0");
+            server("fill 2 100 0 28 100 0 minecraft:soul_sand");
+            context.waitTicks(10);
+            int slow = timed("soul sand speed", "goto pos 30 101 0", 30);
+            PathwalkerClient.LOGGER.info("SCENARIO soul sand takes {} instead of {} ticks", slow, plain);
+        });
+
+        scenario("effects on digging", () -> {
+            server("gamemode survival @p");
+            server("give @p minecraft:iron_pickaxe");
+            context.waitTicks(5);
+            double plain = stoneTicks();
+            server("effect give @p minecraft:haste 100 1");
+            context.waitTicks(5);
+            double haste = stoneTicks();
+            server("effect clear @p");
+            server("effect give @p minecraft:mining_fatigue 100 0");
+            context.waitTicks(5);
+            double fatigue = stoneTicks();
+            check("counts effects, " + haste + " < " + plain + " < " + fatigue, haste < plain && fatigue > 3 * plain);
         });
 
         scenario("mine a vein and return", () -> {
@@ -669,7 +800,10 @@ public class WalkerGameTest implements FabricClientGameTest {
             server("tp @p -11.5 101 0.5");
             surpriseAt = -6;
             surprise = () -> tree("oak", 20, 1, 0);
+            // At full speed the player can be past that spot before the tree is there.
+            server("tick rate 60");
             go("a nearer tree comes into sight", "mine oak_log 1", 2000);
+            server("tick rate 500");
             check("the nearer one was cut", blocks("oak_log", 20, 1, 0, 20, 3, 0) == 1);
             check("the far one stays", blocks("oak_log", 58, 1, 0, 58, 3, 0) == 2);
             fill(14, 0, -2, 60, 6, 2, "air");
@@ -2524,6 +2658,54 @@ public class WalkerGameTest implements FabricClientGameTest {
         check("there from the deep", context.computeOnClient(c -> c.player.getBlockX() == tx && c.player.getBlockZ() == z));
     }
 
+    /** Across a real ocean, further than what is loaded, by swimming and by boat. */
+    private void oceanTerrain() {
+        server("gamemode survival @p");
+        server("give @p minecraft:cooked_beef 64");
+        context.waitTicks(100);
+        context.runOnClient(c -> c.options.renderDistance().set(6));
+        BlockPos sea = world.getServer().computeOnServer(s -> s.overworld().findClosestBiome3d(b -> b.is(net.minecraft.world.level.biome.Biomes.DEEP_OCEAN),
+                s.getPlayerList().getPlayers().get(0).blockPosition(), 6400, 32, 64).getFirst());
+        for (boolean boat : new boolean[] {false, true}) {
+            server("effect give @p minecraft:water_breathing 100");
+            server("tp @p " + sea.getX() + " 63 " + sea.getZ());
+            context.waitTicks(200);
+            // The land has to be loaded first, and the player sinks meanwhile.
+            server("tp @p " + sea.getX() + " 63 " + sea.getZ());
+            if (boat) {
+                server("give @p minecraft:oak_boat");
+            }
+            context.waitTicks(30);
+            server("effect clear @p");
+            int tx = sea.getX() + 250, tz = sea.getZ() + 40;
+            go("ocean terrain " + (boat ? "by boat" : "swimming"), "goto xz " + tx + " " + tz, 5000);
+            check("across the ocean", context.computeOnClient(c -> c.player.getBlockX() == tx && c.player.getBlockZ() == tz));
+            if (boat) {
+                check("has the boat after the ocean", carried("oak_boat") == 1);
+            }
+        }
+    }
+
+    /** To places deep in the rock, which takes long searches. */
+    private void digTerrain() {
+        server("gamemode survival @p");
+        server("give @p minecraft:diamond_pickaxe");
+        server("give @p minecraft:cobblestone 64");
+        String[] ground = ground().split(" ");
+        int x = Integer.parseInt(ground[0]), z = Integer.parseInt(ground[2]);
+        int total = 0;
+        for (int[] to : new int[][] {{90, -30, 20}, {-70, -20, 70}, {-60, -40, -40}}) {
+            server("tp @p " + String.join(" ", ground));
+            context.waitTicks(100);
+            String place = (x + to[0]) + " " + to[1] + " " + (z + to[2]);
+            go("dig terrain to " + place, "goto pos " + place, 6000);
+            check("dug to " + place, context.computeOnClient(c -> (c.player.getBlockX() + " " + c.player.getBlockY() + " "
+                    + c.player.getBlockZ()).equals(place)));
+            total += lastTicks;
+        }
+        PathwalkerClient.LOGGER.info("SCENARIO dig terrain took {} ticks in all", total);
+    }
+
     private static boolean selectsPlaces() {
         return selected("place terrain nearest") || PLACES.stream().anyMatch(kind -> selected("place terrain " + kind.split(" ")[1]));
     }
@@ -2615,6 +2797,31 @@ public class WalkerGameTest implements FabricClientGameTest {
                 .map(kinds -> kinds.set().size()).orElse(0));
     }
 
+    /** Ninety blocks of water between two banks, with an island in the way. */
+    private void lake() {
+        server("fill 0 95 -14 104 95 14 minecraft:bedrock");
+        server("fill 3 96 -14 95 100 14 minecraft:water");
+        server("fill 3 96 -15 95 101 -15 minecraft:bedrock");
+        server("fill 3 96 15 95 101 15 minecraft:bedrock");
+        server("fill 96 96 -14 104 100 14 minecraft:bedrock");
+        server("fill 45 96 -3 50 102 6 minecraft:bedrock");
+        context.waitTicks(20);
+    }
+
+    private void dry() {
+        server("fill 3 95 -15 53 102 15 minecraft:air");
+        server("fill 54 95 -15 104 102 15 minecraft:air");
+    }
+
+    private int boats() {
+        return world.getServer().computeOnServer(s -> s.overworld().getEntitiesOfClass(net.minecraft.world.entity.vehicle.boat.AbstractBoat.class,
+                new net.minecraft.world.phys.AABB(-20, 80, -20, 120, 120, 20)).size());
+    }
+
+    private double stoneTicks() {
+        return context.computeOnClient(c -> Tools.breakTicks(c.player, Blocks.STONE.defaultBlockState(), 1.5));
+    }
+
     private void waitForArrival(int limit) {
         for (int i = 0; i < limit && context.computeOnClient(c -> PathwalkerClient.walker.active()); i++) {
             context.waitTick();
@@ -2646,8 +2853,8 @@ public class WalkerGameTest implements FabricClientGameTest {
 
     private void checkTouching(String block) {
         check("touching " + block, context.computeOnClient(c -> {
-            BlockPos feet = c.player.blockPosition();
-            return BlockPos.betweenClosedStream(feet.offset(-1, -1, -1), feet.offset(1, 2, 1))
+            // The player may stand on the edge of the block next to it.
+            return BlockPos.betweenClosedStream(c.player.getBoundingBox().inflate(1))
                     .anyMatch(p -> BlockMatcher.matcher(block).test(c.level.getBlockState(p)));
         }));
     }
@@ -2846,7 +3053,7 @@ public class WalkerGameTest implements FabricClientGameTest {
     private int timed(String name, String command, int x) {
         go(name, command, 1200);
         int y = Integer.parseInt(command.split(" ")[3]);
-        at(name, x, y, 0);
+        at(name, x, y, Integer.parseInt(command.split(" ")[4]));
         PathwalkerClient.LOGGER.info("SCENARIO {} took {} ticks", name, lastTicks);
         return lastTicks;
     }

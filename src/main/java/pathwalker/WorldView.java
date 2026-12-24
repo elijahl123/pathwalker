@@ -1,15 +1,18 @@
 package pathwalker;
 
-import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.Reference2ObjectOpenHashMap;
 import java.util.List;
 import java.util.function.Predicate;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.attribute.EnvironmentAttributes;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.BaseFireBlock;
 import net.minecraft.world.level.block.Blocks;
@@ -20,19 +23,22 @@ import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.level.block.LiquidBlockContainer;
 import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.state.BlockState;
-import net.minecraft.world.level.chunk.LevelChunk;
-import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import pathwalker.core.Cell;
 import pathwalker.core.CellSource;
 import pathwalker.core.Pos;
 
-/** Translates loaded blocks for the path search. Made fresh for every search, so it can cache. */
+/**
+ * Translates loaded blocks for finding and following paths, by the settings that were in force when it was made. Always
+ * reads the blocks as they are right now. {@link SearchWorld} does the same for searches.
+ */
 final class WorldView implements CellSource {
     /** Extra times its real time that a step counts where lava will soon be. */
     private static final double LAVA_COMING = 8;
     private static final int LAVA_REACH = 4;
+    /** How many times as long it takes to cross soul sand, which has a speed factor of 0.4. */
+    private static final double DRAG = 2.1;
     private static final Cell VOID = Cell.solid(Cell.NEVER);
 
     private final Level level;
@@ -43,7 +49,9 @@ final class WorldView implements CellSource {
     private final boolean canBreak;
     private final double breakCost;
     private final boolean wearCost;
-    private final Long2ObjectOpenHashMap<Cell> byPosition = new Long2ObjectOpenHashMap<>();
+    private final Terrain.Live terrain;
+    private final double slowness;
+    private Toolbox tools;
     private final Reference2ObjectOpenHashMap<BlockState, Cell> byState = new Reference2ObjectOpenHashMap<>();
     private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
     private Risks risks = Risks.NONE;
@@ -63,6 +71,9 @@ final class WorldView implements CellSource {
         this.breakCost = config.breakCost;
         this.wearCost = config.wearCost;
         this.keep = target.or(protection(config));
+        this.terrain = new Terrain.Live((ClientLevel) level);
+        // Soul Speed takes the effect of soul sand away.
+        this.slowness = 1 - player.getAttributeValue(Attributes.MOVEMENT_EFFICIENCY);
     }
 
     /**
@@ -78,7 +89,11 @@ final class WorldView implements CellSource {
 
     @Override
     public double risk(int x, int y, int z) {
-        return risks.at(x, y, z) + (flowing && lavaIsComing(x, y, z) ? LAVA_COMING : 0);
+        return risk(terrain, level.environmentAttributes().getDimensionValue(EnvironmentAttributes.FAST_LAVA), x, y, z);
+    }
+
+    double risk(Terrain terrain, boolean fastLava, int x, int y, int z) {
+        return risks.at(x, y, z) + (flowing && lavaIsComing(terrain, fastLava, x, y, z) ? LAVA_COMING : 0);
     }
 
     double risk(Pos p) {
@@ -86,27 +101,26 @@ final class WorldView implements CellSource {
     }
 
     /** Whether lava near this place still has some way to flow, and may flow here. */
-    private boolean lavaIsComing(int x, int y, int z) {
+    private boolean lavaIsComing(Terrain terrain, boolean fast, int x, int y, int z) {
         for (int dx = -LAVA_REACH; dx <= LAVA_REACH; dx++) {
             int rest = LAVA_REACH - Math.abs(dx);
             for (int dz = -rest; dz <= rest; dz++) {
                 // One block more, because touching the side of it is enough to burn.
-                if (reach(x + dx, y, z + dz) + 1 >= Math.abs(dx) + Math.abs(dz)) {
+                if (reach(terrain, fast, x + dx, y, z + dz) + 1 >= Math.abs(dx) + Math.abs(dz)) {
                     return true;
                 }
             }
         }
-        return reach(x, y + 1, z) >= 0 || reach(x, y + 2, z) >= 0;
+        return reach(terrain, fast, x, y + 1, z) >= 0 || reach(terrain, fast, x, y + 2, z) >= 0;
     }
 
     /** How many blocks lava spreads from here, or a negative number when there is none. */
-    private int reach(int x, int y, int z) {
-        LevelChunk chunk = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
-        FluidState fluid = chunk == null ? null : chunk.getFluidState(x, y, z);
+    private int reach(Terrain terrain, boolean fast, int x, int y, int z) {
+        BlockState state = level.isOutsideBuildHeight(y) ? null : terrain.block(x, y, z);
+        FluidState fluid = state == null ? null : state.getFluidState();
         if (fluid == null || !fluid.is(FluidTags.LAVA)) {
             return -9;
         }
-        boolean fast = level.environmentAttributes().getDimensionValue(EnvironmentAttributes.FAST_LAVA);
         return fast ? fluid.getAmount() - 1 : (fluid.getAmount() - 1) / 2;
     }
 
@@ -122,20 +136,13 @@ final class WorldView implements CellSource {
 
     @Override
     public Cell get(int x, int y, int z) {
-        long key = Pos.pack(x, y, z);
-        Cell cell = byPosition.get(key);
-        if (cell == null) {
-            cell = now(x, y, z);
-            byPosition.put(key, cell);
-        }
-        return cell;
+        return now(x, y, z);
     }
 
     Cell now(Pos p) {
         return now(p.x(), p.y(), p.z());
     }
 
-    /** Reads the block as it is right now, without the position cache. */
     Cell now(int x, int y, int z) {
         if (y < level.getMinY()) {
             return VOID;
@@ -143,15 +150,17 @@ final class WorldView implements CellSource {
         if (y > level.getMaxY()) {
             return Cell.AIR;
         }
-        // Not hasChunk: on the client that is always true, even where nothing is loaded.
-        LevelChunk chunk = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
-        if (chunk == null) {
+        BlockState state = terrain.block(x, y, z);
+        if (state == null) {
             return Cell.UNLOADED;
         }
-        BlockState state = chunk.getBlockState(cursor.set(x, y, z));
+        cursor.set(x, y, z);
         Cell cell = byState.get(state);
         if (cell == null) {
-            cell = describe(state, cursor);
+            if (tools == null) {
+                tools = new Toolbox(player, true);
+            }
+            cell = describe(state, level, cursor, tools);
             byState.put(state, cell);
         }
         return isOffLimits(cursor) ? cell.unbreakable() : cell;
@@ -159,28 +168,50 @@ final class WorldView implements CellSource {
 
     @Override
     public boolean canPour(int x, int y, int z) {
-        BlockPos pos = new BlockPos(x, y, z), floor = pos.below();
-        BlockState below = level.getBlockState(floor);
+        return canPour(terrain, level.environmentAttributes().getValue(EnvironmentAttributes.WATER_EVAPORATES, new BlockPos(x, y, z)), x, y, z);
+    }
+
+    boolean canPour(Terrain terrain, boolean evaporates, int x, int y, int z) {
+        BlockPos pos = new BlockPos(x, y, z);
+        if (evaporates || isInArea(x, z) || zone != null && zone.contains(pos) || y <= level.getMinY() || y > level.getMaxY()) {
+            return false;
+        }
+        BlockState state = terrain.block(x, y, z), below = terrain.block(x, y - 1, z);
         // Water goes inside a block that can hold it, such as leaves, which leaves nothing to land in.
-        return !isInArea(x, z) && (zone == null || !zone.contains(pos)) && level.getBlockState(pos).isAir() && below.isCollisionShapeFullBlock(level, floor)
-                && !(below.getBlock() instanceof LiquidBlockContainer)
-                && !level.environmentAttributes().getValue(EnvironmentAttributes.WATER_EVAPORATES, pos);
+        return state != null && state.isAir() && below.isCollisionShapeFullBlock(EmptyBlockGetter.INSTANCE, pos.below())
+                && !(below.getBlock() instanceof LiquidBlockContainer);
     }
 
     @Override
     public boolean canPlace(int x, int y, int z) {
+        return canPlace(terrain, get(x, y, z), x, y, z);
+    }
+
+    boolean canPlace(Terrain terrain, Cell cell, int x, int y, int z) {
+        if (level.isOutsideBuildHeight(y) || !cell.passable() || cell.danger() || cell.climbable()) {
+            return false;
+        }
         BlockPos pos = new BlockPos(x, y, z);
-        BlockState state = level.getBlockState(pos);
-        return y >= level.getMinY() && y <= level.getMaxY() && state.canBeReplaced()
-                && (zone != null && zone.contains(pos) ? zone.mayPlace(pos) : !isInArea(x, z))
-                && get(x, y, z).passable() && !get(x, y, z).danger() && !get(x, y, z).climbable();
+        return terrain.block(x, y, z).canBeReplaced()
+                && (zone != null && zone.contains(pos) ? zone.mayPlace(pos) : !isInArea(x, z));
     }
 
     /** Where the open air begins, not counting leaves, or the lowest height there is where nothing is loaded. */
     int surface(int x, int z) {
-        LevelChunk chunk = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
-        return chunk == null ? level.getMinY()
-                : chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x & 15, z & 15) + 1;
+        return terrain.surface(x, z);
+    }
+
+    ClientLevel level() {
+        return (ClientLevel) level;
+    }
+
+    /** Whether everything this uses can be read on another thread. A place that is being worked on changes all the time. */
+    boolean isSteady() {
+        return zone == null;
+    }
+
+    Toolbox toolbox() {
+        return new Toolbox(player, true);
     }
 
     /** Whether the settings or a protected area forbid breaking this block. */
@@ -188,7 +219,7 @@ final class WorldView implements CellSource {
         return keep.test(state) || isOffLimits(pos);
     }
 
-    private boolean isOffLimits(BlockPos pos) {
+    boolean isOffLimits(BlockPos pos) {
         return zone != null && zone.contains(pos) ? !zone.mayBreak(pos) : isInArea(pos.getX(), pos.getZ());
     }
 
@@ -201,7 +232,8 @@ final class WorldView implements CellSource {
         return false;
     }
 
-    private Cell describe(BlockState state, BlockPos pos) {
+    /** What a kind of block is like. Uses nothing that changes, so that any thread may call this. */
+    Cell describe(BlockState state, BlockGetter level, BlockPos pos, Toolbox tools) {
         if (state.isAir()) {
             return Cell.AIR;
         }
@@ -234,8 +266,14 @@ final class WorldView implements CellSource {
         boolean breakable = canBreak && hardness >= 0 && !trapdoor && !(state.getBlock() instanceof DoorBlock)
                 && !keep.test(state);
         return new Cell(false, top, false, danger, false, state.getBlock() instanceof Fallable, false, true,
-                breakable ? Tools.breakTicks(player, state, hardness) : Cell.NEVER,
-                breakCost * (wearCost ? Tools.wear(player, state) : 1));
+                breakable ? tools.breakTicks(state, hardness) : Cell.NEVER,
+                breakCost * (wearCost ? tools.wear(state) : 1), drag(state));
+    }
+
+    /** How many times as long it takes to walk over a block. */
+    private double drag(BlockState state) {
+        double speed = state.getBlock().getSpeedFactor();
+        return 1 + (DRAG - 1) * (1 - speed) / (1 - 0.4) * slowness;
     }
 
     /** Blocks that hurt, trap or teleport the player, or give way underfoot. */

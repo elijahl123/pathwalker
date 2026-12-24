@@ -32,6 +32,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.level.block.LadderBlock;
 import net.minecraft.world.level.block.state.BlockState;
@@ -67,6 +68,8 @@ final class Walker {
     /** How many blocks deeper to fall then, and how much health that takes to try. */
     private static final int DEEPER = 3;
     private static final float HEALTHY = 14;
+    /** After this many ticks of searching, set off with the best way so far and go on searching on the way. */
+    private static final int THINKING_TICKS = 10;
     /** Steps left on a path that stops short of the goal when the search for the next part begins. */
     private static final int AHEAD = 40;
     /** How far ahead of the player the next part begins, so that it is ready when the player gets there. */
@@ -96,6 +99,8 @@ final class Walker {
     private static final int PLACE_PAUSE = 4;
     private static final int MAX_RETURNS = 5;
     private static final int EDGE_WAIT = 200;
+    /** The same when the goal is loaded, and it is most likely that there is just no way to it. */
+    private static final int EDGE_LOOK = 25;
     private static final int EDGE_RETRY = 10;
     /** How far the player slides after letting go of the keys, in ticks of the current speed. */
     private static final double SLIDE = 2.2;
@@ -104,7 +109,7 @@ final class Walker {
     /** Air is counted in ticks, from 300 when full. */
     private static final int LOW_AIR = 100;
     /** The same while working below something solid, from where the way to the air is longer. */
-    private static final int LOW_AIR_COVERED = 160;
+    private static final int LOW_AIR_COVERED = 130;
     private static final int SPARE_AIR = 160;
     private static final int THINKING_AIR = 200;
     /** This close to air, being hurt a little is better than turning back. */
@@ -120,7 +125,7 @@ final class Walker {
     private Goal goal;
     private ClientLevel level;
     private WorldView view;
-    private Search search;
+    private SearchTask search;
     private Path path;
     private int index;
     private int idleTicks;
@@ -154,13 +159,15 @@ final class Walker {
     private boolean climbed;
     private int placeCooldown;
     private Skills skills;
-    private Search ahead;
+    private SearchTask ahead;
     private int aheadWait;
     /** Whether that search begins on the way instead of at the end of the path, and with which skills. */
     private boolean rejoining;
     private Skills aheadSkills;
     private WorldView aheadView;
     private int lead = LEAD;
+    /** Whether the player set off before the search was done, so that a better path is needed soon. */
+    private boolean hasty;
     /** Set when joining on the way has not worked, so that the end of the path is next. */
     private boolean fromEnd;
     /** Whether that search is to get round a monster. */
@@ -178,6 +185,7 @@ final class Walker {
     private final Doors doors = new Doors(this);
     private final Guard guard;
     private final BucketLanding landing = new BucketLanding();
+    private final Boating boating = new Boating();
     private Vec3 troublePlace = Vec3.ZERO;
 
     Walker(Config config, Waypoints waypoints) {
@@ -233,6 +241,7 @@ final class Walker {
         anchor = null;
         waited = 0;
         spending = false;
+        boating.reset();
         refused.clear();
         failures = 0;
         edgeTicks = 0;
@@ -292,6 +301,7 @@ final class Walker {
         view = null;
         drop();
         landing.reset();
+        boating.stop();
         eating.reset(client);
         level = null;
         release(client);
@@ -312,11 +322,18 @@ final class Walker {
     /** Forgets the path, and any search for one. */
     private void drop() {
         path = null;
-        search = null;
-        ahead = null;
+        if (search != null) {
+            search.cancel();
+            search = null;
+        }
+        if (ahead != null) {
+            ahead.cancel();
+            ahead = null;
+        }
         aheadView = null;
         aheadWait = 0;
         lead = LEAD;
+        hasty = false;
         fromEnd = false;
         dodging = false;
         runner.reset();
@@ -419,6 +436,16 @@ final class Walker {
             press(client.options.keyJump, player.isInWater());
             return;
         }
+        if (boating.finish(client, player, view, target == null || !config.boat)) {
+            idleTicks = 0;
+            return;
+        }
+        if (boating.isDone()) {
+            release(client);
+            if (target != null) {
+                drop();
+            }
+        }
         doorCooldown = Math.max(0, doorCooldown - 1);
         placeCooldown = Math.max(0, placeCooldown - 1);
         if (!landing.falling() && !runner.flying()) {
@@ -426,6 +453,9 @@ final class Walker {
                 endTrip(client);
             }
             hurt = false;
+            if (digOut(client, player)) {
+                return;
+            }
         }
         if (target == null) {
             job.work(client, player);
@@ -450,6 +480,26 @@ final class Walker {
         } else {
             follow(client, player);
         }
+    }
+
+    /** Gets the player out from under sand or gravel that came down on them. True while that is going on. */
+    private boolean digOut(Minecraft client, LocalPlayer player) {
+        BlockPos feet = player.blockPosition();
+        for (BlockPos pos : List.of(BlockPos.containing(player.getEyePosition()), feet)) {
+            if (!(level.getBlockState(pos).getBlock() instanceof FallingBlock)) {
+                continue;
+            }
+            WorldView now = look(player);
+            if (now.now(pos.getX(), pos.getY(), pos.getZ()).breakTicks() == Cell.NEVER) {
+                continue;
+            }
+            view = view == null ? now : view;
+            if (dig(client, player, pos, Tools.Want.NOTHING, false)) {
+                idleTicks = 0;
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -533,8 +583,8 @@ final class Walker {
         if (!isCovered(view, start)) {
             return false;
         }
-        Skills now = new Skills(config.maxFall, false, canParkour(player), Double.POSITIVE_INFINITY, refused::contains);
-        Search way = new Search(view, start, new Goal.Air(), now, AIR_NODES, 1);
+        Skills now = new Skills(config.maxFall, false, canParkour(player), Double.POSITIVE_INFINITY, Set.copyOf(refused)::contains);
+        Search way = new Search(new SearchWorld(view), start, new Goal.Air(), now, AIR_NODES, 1);
         if (way.advance(AIR_NANOS) != Search.Status.FOUND) {
             return false;
         }
@@ -556,8 +606,8 @@ final class Walker {
     private Skills skills(LocalPlayer player) {
         boolean unhurt = player.getAbilities().invulnerable;
         return new Skills(unhurt ? 100 : config.maxFall, config.bucket && !unhurt && BucketLanding.ready(player),
-                canParkour(player) && failures < CAREFUL_FAILURES, air(player), refused::contains,
-                target.mayPlace() ? Scaffold.count(player, config, this::reserved) : 0);
+                canParkour(player) && failures < CAREFUL_FAILURES, air(player), Set.copyOf(refused)::contains,
+                target.mayPlace() ? Scaffold.count(player, config, this::reserved) : 0, config.boat && boating.isReady(player));
     }
 
     /** What is needed for the job is only placed when there is no other way. The job gets more of it later. */
@@ -596,7 +646,7 @@ final class Walker {
             if (edgeTicks > 0 && edgeTicks++ % EDGE_RETRY != 0) {
                 return;
             }
-            if (!player.onGround() && !player.isInWater() && !player.onClimbable()) {
+            if (!player.onGround() && !player.isInWater() && !player.onClimbable() && !player.isPassenger()) {
                 return;
             }
             view = survey(player);
@@ -605,15 +655,22 @@ final class Walker {
             boolean close = goal.estimate(start.x(), start.y(), start.z()) < CLOSE;
             int most = target.limit() > 0 ? target.limit() : close ? CLOSE_NODES : MAX_NODES;
             climbing = !climbed && target.limit() == 0 && isBuried(start, goal.place(start));
-            search = climbing ? new Search(view, start, new Goal.Surface(view::surface, goal), skills, MAX_NODES, GREED)
-                    : new Search(view, start, goal, skills, most, close ? 1 : GREED);
+            search = climbing ? new SearchTask(view, start, goal, true, skills, MAX_NODES, GREED)
+                    : new SearchTask(view, start, goal, false, skills, most, close ? 1 : GREED);
         }
-        if (search.advance(SEARCH_NANOS) == Search.Status.RUNNING) {
+        if (!search.work(SEARCH_NANOS)) {
+            if (search.ticks() >= THINKING_TICKS && !climbing && target.limit() == 0 && search.maxNodes() > CLOSE_NODES) {
+                setOff(player);
+            }
+            return;
+        }
+        if (search.failed()) {
+            search = null;
             return;
         }
         if (search.status() == Search.Status.LIMIT && target.limit() == 0 && search.maxNodes() == CLOSE_NODES
                 && search.expanded() >= CLOSE_NODES) {
-            search = new Search(view, startOf(player), goal, skills, MAX_NODES, GREED);
+            search = new SearchTask(view, startOf(player), goal, false, skills, MAX_NODES, GREED);
             return;
         }
         if (search.status() == Search.Status.NO_PATH && !search.sawUnloaded() && !spending && target.mayPlace()
@@ -625,13 +682,14 @@ final class Walker {
         if (isStranded(player)) {
             // A few hearts at most, and better than staying up there.
             PathwalkerClient.LOGGER.info("Stuck at {}, so falls of {} blocks are fine", player.position(), config.maxFall + DEEPER);
-            skills = new Skills(config.maxFall + DEEPER, skills.bucket(), skills.parkour(), skills.maxSubmerged(), skills.refused(), skills.blocks());
-            search = new Search(view, startOf(player), goal, skills, search.maxNodes(), 1);
+            skills = new Skills(config.maxFall + DEEPER, skills.bucket(), skills.parkour(), skills.maxSubmerged(), skills.refused(), skills.blocks(), skills.boat());
+            search = new SearchTask(view, startOf(player), goal, false, skills, search.maxNodes(), 1);
             return;
         }
         Path found = search.path();
-        int expanded = search.expanded();
+        int expanded = search.expanded(), took = search.ticks();
         boolean edge = search.sawUnloaded();
+        int wait = search.isGoalUnloaded() ? EDGE_WAIT : EDGE_LOOK;
         if (target.limit() > 0 && (found == null || !found.complete())) {
             search = null;
             fail(client, "Couldn't find a way to " + target.name() + ".");
@@ -646,7 +704,7 @@ final class Walker {
             }
             found = new Path(found.steps(), false);
         }
-        if (found == null && edge && edgeTicks < EDGE_WAIT) {
+        if (found == null && edge && edgeTicks < wait) {
             // Standing where the loaded area ends: give the next chunks a moment to arrive.
             edgeTicks = Math.max(1, edgeTicks);
             return;
@@ -670,8 +728,8 @@ final class Walker {
             fail(client, "Gave up: I keep getting stuck on the way to " + target.name() + ".");
             return;
         }
-        PathwalkerClient.LOGGER.info("Path to {}: {} steps, ends at {}, complete: {}, {} positions searched",
-                target.name(), found.steps().size(), end, found.complete(), expanded);
+        PathwalkerClient.LOGGER.info("Path to {}: {} steps, ends at {}, complete: {}, {} positions searched in {} ticks",
+                target.name(), found.steps().size(), end, found.complete(), expanded, took);
         path = found;
         index = 0;
         idleTicks = 0;
@@ -679,6 +737,27 @@ final class Walker {
         if (job != null && found.complete()) {
             job.planned(end);
         }
+    }
+
+    /** Begins to walk to the closest point that a long search has found so far. The search goes on meanwhile. */
+    private void setOff(LocalPlayer player) {
+        Path found = search.preview();
+        if (found == null || deadEnds.merge(area(found.end()), 1, Integer::sum) > MAX_RETURNS) {
+            return;
+        }
+        PathwalkerClient.LOGGER.info("Setting off to {} with {} steps to {} while still searching", target.name(),
+                found.steps().size(), found.end());
+        path = found;
+        index = 0;
+        idleTicks = 0;
+        aimFailures = 0;
+        hasty = true;
+        ahead = search;
+        search = null;
+        rejoining = true;
+        dodging = false;
+        aheadSkills = skills;
+        aheadView = view;
     }
 
     private static Pos area(Pos p) {
@@ -712,8 +791,8 @@ final class Walker {
                 return;
             }
             dodging = false;
-            if (path.complete() || steps.size() - index > AHEAD) {
-                dodging = config.avoid && ++watchTicks >= WATCH && !(job instanceof HuntJob) && target.isWary()
+            if (path.complete() || !hasty && steps.size() - index > AHEAD) {
+                dodging = config.avoid && !climbing && ++watchTicks >= WATCH && !(job instanceof HuntJob) && target.isWary()
                         && Risks.around(player).isNewOn(path, index, player, risks);
                 if (watchTicks >= WATCH) {
                     // Don't search all the time when there is no way round.
@@ -723,16 +802,21 @@ final class Walker {
                     return;
                 }
             }
-            int start = fromEnd && !dodging ? steps.size() - 1 : junction(steps);
+            // On the way into the open, the rest begins there. From down here it might lead back into the ground.
+            int start = (fromEnd || climbing) && !dodging ? steps.size() - 1 : junction(steps);
             rejoining = start < steps.size() - 1;
             if (dodging && !rejoining) {
                 return;
             }
             aheadSkills = skills(player);
             aheadView = survey(player);
-            ahead = new Search(aheadView, steps.get(start).pos(), goal, aheadSkills, MAX_NODES, GREED);
+            ahead = new SearchTask(aheadView, steps.get(start).pos(), goal, false, aheadSkills, MAX_NODES, GREED);
         }
-        if (ahead.advance(AHEAD_NANOS) == Search.Status.RUNNING) {
+        if (!ahead.work(AHEAD_NANOS)) {
+            return;
+        }
+        if (ahead.failed()) {
+            ahead = null;
             return;
         }
         if (runner.flying() || landing.falling() || index + 1 < steps.size() && (steps.get(index + 1).move() == Move.LEAP
@@ -745,6 +829,7 @@ final class Walker {
         if (rejoining) {
             if (found == null || !found.complete() && (path.complete() || !isCloser(found.end(), path.end()))) {
                 // Nothing better from here. Perhaps there is from the end.
+                hasty = false;
                 fromEnd = !dodging;
                 return;
             }
@@ -770,11 +855,15 @@ final class Walker {
             path = path.join(index, found);
         }
         lead = LEAD;
+        hasty = false;
         climbing = false;
         skills = aheadSkills;
         view = aheadView;
         index = 0;
         failures = 0;
+        if (job != null && path.complete()) {
+            job.planned(path.end());
+        }
     }
 
     private boolean isCloser(Pos a, Pos b) {
@@ -831,6 +920,15 @@ final class Walker {
     }
 
     private void follow(Minecraft client, LocalPlayer player) {
+        if (skills.boat() && !runner.flying() && !landing.falling()) {
+            int at = boating.follow(client, player, path.steps(), index, view, skills.parkour(), !path.complete());
+            if (at >= 0) {
+                index = at;
+                idleTicks = 0;
+                planAhead(player);
+                return;
+            }
+        }
         if (skills.parkour() && !runner.flying() && !canParkour(player)) {
             // Too hungry to sprint, for example.
             release(client);
@@ -914,6 +1012,10 @@ final class Walker {
                     retry(player);
                 } else {
                     mine(client, player, p, cell, from);
+                    if (striking && canPressOn(player, from, next)) {
+                        // Up against the block, so that not a moment is lost once it is gone.
+                        steer(client.options, player, next.pos().x() + 0.5, next.pos().z() + 0.5);
+                    }
                 }
                 return;
             }
@@ -936,6 +1038,34 @@ final class Walker {
             return;
         }
         move(client, player, from, next, steps);
+    }
+
+    /** Whether it is safe to keep walking while the way to the next step is being dug. */
+    private boolean canPressOn(LocalPlayer player, Pos from, Step next) {
+        Pos to = next.pos();
+        if (next.move() != Move.WALK && next.move() != Move.UP || !player.onGround() || player.isInWater()) {
+            return false;
+        }
+        Cell floor = view.now(to.x(), to.y() - 1, to.z());
+        for (Direction d : Direction.values()) {
+            // A stream that comes out of there would push the player about.
+            if (view.now(to.x() + d.getStepX(), to.y() + d.getStepY(), to.z() + d.getStepZ()).water()
+                    || view.now(to.x() + d.getStepX(), to.y() + 1 + d.getStepY(), to.z() + d.getStepZ()).water()) {
+                return false;
+            }
+        }
+        return floor.top() > 0 && !floor.danger() && !view.now(to.x(), to.y() + 1, to.z()).falling()
+                && !view.now(to.x(), to.y() + 2, to.z()).falling() && !view.now(from).door();
+    }
+
+    /** Whether the step after this one goes on in the same direction and has to be dug first. */
+    private boolean digsOn(List<Step> steps, int i) {
+        if (i + 1 >= steps.size() || steps.get(i).move() != Move.WALK || steps.get(i + 1).move() != Move.WALK) {
+            return false;
+        }
+        Pos a = steps.get(i - 1).pos(), b = steps.get(i).pos(), c = steps.get(i + 1).pos();
+        return b.x() - a.x() == c.x() - b.x() && b.z() - a.z() == c.z() - b.z()
+                && steps.get(i + 1).clearance(b).stream().anyMatch(p -> !view.now(p).passable() && !view.now(p).door());
     }
 
     /** Puts a block where the next step needs a floor: from the brink of the last one, or below the feet in a jump. */
@@ -1026,7 +1156,7 @@ final class Walker {
                     || steps.get(i).move() == Move.CLIMB_UP && player.getY() >= p.y();
             settled &= !steps.get(i).move().places() || !view.now(p.x(), p.y() - 1, p.z()).passable();
             boolean onwards = run != null && i < run.last()
-                    || skills.parkour() && i < steps.size() - 1 && steps.get(i + 1).move() == Move.LEAP;
+                    || skills.parkour() && i < steps.size() - 1 && steps.get(i + 1).move() == Move.LEAP || player.onGround() && digsOn(steps, i);
             // Not halfway in a doorway, where the door could not be closed.
             double reach = i == steps.size() - 1 ? config.closeDoors && doors.blocked(player) ? 0.2 : 0.3 : onwards ? 0.8 : 0.4;
             if (settled && p.equals(feet) && flatDistance(player, p) < reach
@@ -1486,8 +1616,11 @@ final class Walker {
                 return hit;
             }
             BlockState other = level.getBlockState(hit.getBlockPos());
-            if (clearing && plant == null && other.getDestroySpeed(level, hit.getBlockPos()) == 0
-                    && other.getCollisionShape(level, hit.getBlockPos()).isEmpty() && !view.isProtected(other, hit.getBlockPos())) {
+            // Grass and flowers, and also carpets, rails and signs, which take only a moment.
+            float hardness = other.getDestroySpeed(level, hit.getBlockPos());
+            if (clearing && plant == null && hardness >= 0 && hardness <= 1
+                    && (other.getCollisionShape(level, hit.getBlockPos()).isEmpty()
+                    || view.now(hit.getBlockPos().getX(), hit.getBlockPos().getY(), hit.getBlockPos().getZ()).passable()) && !view.isProtected(other, hit.getBlockPos())) {
                 plant = hit;
             }
         }
@@ -1532,6 +1665,9 @@ final class Walker {
 
     /** The path position for where the player stands. Slabs and similar count as the block above them. */
     static Pos feet(LocalPlayer player) {
+        if (player.getVehicle() != null) {
+            return new Pos(Mth.floor(player.getX()), Mth.floor(player.getVehicle().getY() + 0.1), Mth.floor(player.getZ()));
+        }
         boolean floating = player.isInWater() || player.onClimbable();
         double y = floating && !player.onGround() ? player.getY() : player.getY() + 0.65;
         return new Pos(Mth.floor(player.getX()), Mth.floor(y), Mth.floor(player.getZ()));

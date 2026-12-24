@@ -31,6 +31,8 @@ public final class Config {
     public boolean parkour = true;
     /** Land long falls with a water bucket when the player carries one. */
     public boolean bucket = true;
+    /** Cross wide water in a boat when the player carries one. */
+    public boolean boat = true;
     /** Eat safe food from the inventory when hungry or badly hurt. */
     public boolean eating = true;
     /** For /mine, count the items in the inventory instead of the blocks that are broken. */

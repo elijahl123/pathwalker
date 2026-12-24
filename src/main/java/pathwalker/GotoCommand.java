@@ -112,6 +112,7 @@ final class GotoCommand {
                         .then(toggle("sprint", c -> c.sprint, (c, v) -> c.sprint = v))
                         .then(toggle("parkour", c -> c.parkour, (c, v) -> c.parkour = v))
                         .then(toggle("bucket", c -> c.bucket, (c, v) -> c.bucket = v))
+                        .then(toggle("boat", c -> c.boat, (c, v) -> c.boat = v))
                         .then(toggle("eating", c -> c.eating, (c, v) -> c.eating = v))
                         .then(toggle("countitems", c -> c.countItems, (c, v) -> c.countItems = v))
                         .then(toggle("path", c -> c.showPath, (c, v) -> c.showPath = v))
@@ -132,7 +133,7 @@ final class GotoCommand {
 
     private int go(CommandContext<FabricClientCommandSource> context, String name, Consumer<Minecraft> start) {
         FabricClientCommandSource source = context.getSource();
-        if (source.getPlayer().isSpectator() || source.getPlayer().isPassenger()) {
+        if (source.getPlayer().isSpectator() || Boating.isStuckIn(source.getPlayer())) {
             return fail(source, "I can't walk while you are spectating or riding something.");
         }
         start.accept(source.getClient());

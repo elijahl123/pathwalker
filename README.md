@@ -70,6 +70,7 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/goto set sprint false` | Walk only, which also turns parkour off |
 | `/goto set parkour false` | No sprint jumping, wide leaps or fast swimming |
 | `/goto set bucket false` | No long falls that need a water bucket |
+| `/goto set boat false` | Swim across wide water, even with a boat in the inventory |
 | `/goto set eating false` | Never eat |
 | `/goto set countitems false` | `/mine` breaks that number of blocks, whatever you carry already |
 | `/goto set avoid false` | Don't go round monsters and spawners |
@@ -195,6 +196,22 @@ On by default. The route is planned for the least travel time, and these moves c
 
 Sprinting needs more than 3 food symbols, and jumping while sprinting makes you hungry faster. Below that the mod walks,
 and leaps over gaps one block wide only.
+
+## Boats
+
+With a boat in your inventory it rows over wide water, which is about twice as fast as swimming. It puts the boat on the
+water, gets in, rows, gets out, breaks the boat and picks it up again. That takes about 4 seconds, so it only does so for
+crossings of about 30 blocks or more. The boat needs open water: at least 3 blocks wide, with two blocks of air above.
+
+It breaks the boat with your sword or axe, which wears it a little. If it can't pick the boat up again in a few seconds, it
+goes on without. A boat with a chest is never used. When you stop it on the water, you stay in the boat, and the next
+command goes on from there. If you are already in a boat of your own, it rows that one and leaves it where it gets out.
+
+## Long searches
+
+Most routes are found at once. When one takes longer, the search goes on in the background, and after half a second you set
+off with the best route so far. The better one takes over on the way, so the line on the screen may change. While it
+builds from a schematic, it searches without the background, because the building changes all the time.
 
 ## Mining
 
@@ -363,7 +380,7 @@ get the kind, the place and the distance in the chat, and then the trip begins. 
 - Mobs and players are only found while the game shows them to you, which for most is 100 to 160 blocks or less.
 - On a server, blocks are only found in loaded chunks, because the server does not tell anyone its seed.
 - It avoids lava, fire and similar, and comes up for air, but it fights only during `/hunt` or with `/guard on`.
-- It opens wooden and copper doors and gates and closes them behind it, also those that were open already. It does not use iron doors, trapdoors, boats or elytra.
+- It opens wooden and copper doors and gates and closes them behind it, also those that were open already. It does not use iron doors, trapdoors or elytra.
 - Many multiplayer servers ban automatic movement. Check the rules before using it on one.
 
 ## Build and test

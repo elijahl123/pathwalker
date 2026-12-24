@@ -67,7 +67,7 @@ final class HuntCommand {
             return fail(source, "There is no mob called " + id + ".");
         }
         String name = type.get().getDescription().getString();
-        if (player.isSpectator() || player.isPassenger()) {
+        if (player.isSpectator() || Boating.isStuckIn(player)) {
             return fail(source, "I can't hunt while you are spectating or riding something.");
         }
         if (player.level().getDifficulty() == Difficulty.PEACEFUL && !type.get().isAllowedInPeaceful()) {

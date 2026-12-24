@@ -7,6 +7,10 @@ public final class Costs {
     /** Swimming at a sprint, which takes water at least two deep. */
     public static final double SWIM = 5.5;
     public static final double SUBMERGED = 6;
+    /** Rowing over open water. */
+    public static final double BOAT = 2.7;
+    /** Putting a boat on the water, getting in and out, and picking it up again. */
+    public static final double BOARDING = 80;
     public static final double JUMP = 4;
     public static final double FALL = 1.5;
     public static final double CLIMB = 8.5;
@@ -19,10 +23,12 @@ public final class Costs {
     /** Sneaking to the edge and putting a block there. Enough to make a short way round better than using up blocks. */
     public static final double BRIDGE = 26;
     /** Jumping up and putting a block underneath. */
-    public static final double PILLAR = 18;
+    public static final double PILLAR = 10;
     public static final double NEAR_DANGER = 12;
     /** Breaking a block that holds back water, which then fills the tunnel. */
     public static final double FLOODING = 200;
+    /** Digging next to sand or gravel that hangs over a hole, which brings all of it down. */
+    public static final double CAVE_IN = 40;
     /** Digging is this many times slower with the head under water, and again when not standing on anything. */
     public static final double SLOW_DIGGING = 5;
 

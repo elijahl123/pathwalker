@@ -93,7 +93,7 @@ final class CraftCommand {
             fail(source, "There is no item called " + id + ".");
             return null;
         }
-        if (source.getPlayer().isSpectator() || source.getPlayer().isPassenger()) {
+        if (source.getPlayer().isSpectator() || Boating.isStuckIn(source.getPlayer())) {
             fail(source, "I can't craft while you are spectating or riding something.");
             return null;
         }

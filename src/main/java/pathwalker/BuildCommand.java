@@ -140,7 +140,7 @@ final class BuildCommand {
     }
 
     private String problem(LocalPlayer player) {
-        return player.isSpectator() || player.isPassenger() ? "I can't build while you are spectating or riding something."
+        return player.isSpectator() || Boating.isStuckIn(player) ? "I can't build while you are spectating or riding something."
                 : !player.mayBuild() ? "You can't place blocks in this game mode."
                 : !config.breaking ? "Building needs breaking blocks, which is off. Turn it on with /goto set breaking true." : null;
     }

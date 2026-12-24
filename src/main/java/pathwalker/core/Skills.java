@@ -11,10 +11,11 @@ import java.util.function.Predicate;
  * @param maxSubmerged longest time in ticks to keep the player's head under water
  * @param refused      leaps and steps onto placed blocks that turned out not to work
  * @param blocks       how many blocks the player can place on the way
+ * @param boat         carries a boat to cross wide water with
  */
 public record Skills(int maxFall, boolean bucket, boolean parkour, double maxSubmerged, Predicate<Leap> refused,
-                     int blocks) {
+                     int blocks, boolean boat) {
     public Skills(int maxFall, boolean bucket, boolean parkour, double maxSubmerged, Predicate<Leap> refused) {
-        this(maxFall, bucket, parkour, maxSubmerged, refused, 0);
+        this(maxFall, bucket, parkour, maxSubmerged, refused, 0, false);
     }
 }

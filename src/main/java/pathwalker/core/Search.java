@@ -3,11 +3,13 @@ package pathwalker.core;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
+import java.util.stream.IntStream;
 
 /**
- * A* over standing positions. Call {@link #advance} repeatedly: the work is spread over game ticks so that
- * the world is only read from the game's own thread.
+ * A* over standing positions. Call {@link #advance} repeatedly, so that the work can be spread over time or stopped.
  */
 public final class Search {
     public enum Status { RUNNING, FOUND, NO_PATH, LIMIT }
@@ -20,9 +22,13 @@ public final class Search {
     /** Widest leap in blocks, by how much lower the landing is, starting with one block higher. */
     private static final double[] REACH = {4.15, 5.01, 5.55, 5.85, 6.45};
     private static final int WIDEST = 6;
+    /** The columns that a leap passes, by how far it goes. */
+    private static final int[][][] PASSED = passed();
     /** Part of that reach comes from jumping just past the edge, which is not safe over lava. */
     private static final double LATE = 0.4;
     private static final double MIN_PROGRESS = 3 * Costs.WALK;
+    /** Further than this, jumps onto ground one block lower are left out where the ground just goes down. */
+    private static final double DOWNHILL = 3.1;
     /** How far back to look for a dug block that a later step would need to stand on. */
     private static final int DUG_MEMORY = 24;
 
@@ -31,12 +37,16 @@ public final class Search {
     private final Skills skills;
     private final int maxNodes;
     private final double greed;
+    private final Columns columns;
+    private final double shortestCrossing;
 
     private final LongIntMap index = new LongIntMap();
     private long[] keys = new long[1024];
     private double[] g = new double[1024];
     private double[] f = new double[1024];
     private double[] submerged = new double[1024];
+    /** How far each position is across open water, or 0. */
+    private float[] afloat = new float[1024];
     private int[] parent = new int[1024];
     private int[] placed = new int[1024];
     private Move[] moves = new Move[1024];
@@ -67,6 +77,8 @@ public final class Search {
         this.skills = skills;
         this.maxNodes = maxNodes;
         this.greed = greed;
+        columns = new Columns(world);
+        shortestCrossing = shortestCrossing(skills.parkour());
         Pos place = goal.place(start);
         goalUnloaded = !world.get(place.x(), place.y(), place.z()).loaded();
         startEstimate = goal.estimate(start.x(), start.y(), start.z());
@@ -82,6 +94,11 @@ public final class Search {
     /** Whether the search came up against chunks that are not loaded. */
     public boolean sawUnloaded() {
         return sawUnloaded;
+    }
+
+    /** Whether the goal itself was outside the loaded chunks. */
+    public boolean isGoalUnloaded() {
+        return goalUnloaded;
     }
 
     public int maxNodes() {
@@ -103,6 +120,11 @@ public final class Search {
             expandNext();
         }
         return status;
+    }
+
+    /** The way to the closest point so far, while still searching. Null when that is no real progress. */
+    public Path preview() {
+        return startEstimate - closestEstimate >= MIN_PROGRESS ? build(closest, false) : null;
     }
 
     /**
@@ -236,8 +258,8 @@ public final class Search {
 
     /** Jumps that start by crossing the edge on one side of the block. */
     private void leaps(int x, int y, int z, int[] d, double top) {
-        if (top < 0.9 || cell(x, y, z).water() || cell(x + d[0], y - 1, z + d[1]).top() > 0
-                || !open(x, y + 2, z) || !rising(x + d[0], y, z + d[1])) {
+        if (top < Columns.LANDING || cell(x, y, z).water() || cell(x + d[0], y - 1, z + d[1]).top() > 0
+                || !open(x, y + 2, z) || !columns.isFree(x + d[0], y, z + d[1])) {
             return;
         }
         if (!skills.parkour()) {
@@ -246,48 +268,49 @@ public final class Search {
         }
         // The highest point of a jump is over a block up, which counts towards the damage.
         int lowest = Math.max(2 - REACH.length, Math.min(0, 2 - skills.maxFall()));
+        // Running down such a slope is about as fast, and there are a great many of these jumps to look at.
+        boolean downhill = columns.landings(x + d[0], y - 2, z + d[1], 1) != 0;
         for (int along = 2; along <= WIDEST; along++) {
             for (int across = -along; across <= along; across++) {
                 int dx = along * d[0] + across * d[1], dz = along * d[1] + across * d[0];
-                double distance = Math.hypot(along, across);
+                int found = columns.landings(x + dx, y, z + dz, 2 - lowest);
+                if (found == 0) {
+                    continue;
+                }
+                double distance = Math.sqrt(along * along + across * across);
+                if (downhill && distance > DOWNHILL) {
+                    found &= ~4;
+                }
                 for (int dy = 1; dy >= lowest; dy--) {
-                    if (distance <= REACH[1 - dy]) {
+                    if ((found >> 1 - dy & 1) != 0 && distance <= REACH[1 - dy]) {
                         leap(x, y, z, dx, dy, dz);
                     }
                 }
             }
+        }
+        if (columns.sawUnloaded()) {
+            sawUnloaded = true;
+            atEdge = true;
         }
     }
 
     private void leap(int x, int y, int z, int dx, int dy, int dz) {
         int nx = x + dx, ny = y + dy, nz = z + dz;
         Cell landing = cell(nx, ny - 1, nz);
-        if (landing.top() < 0.9 || landing.danger() || !open(nx, ny, nz) || !open(nx, ny + 1, nz)
+        if (landing.top() < Columns.LANDING || landing.danger() || !open(nx, ny, nz) || !open(nx, ny + 1, nz)
                 || skills.refused().test(new Leap(new Pos(x, y, z), new Pos(nx, ny, nz)))) {
             return;
         }
-        double distance = Math.hypot(dx, dz);
+        double distance = Math.sqrt(dx * dx + dz * dz);
         boolean risky = false;
-        int samples = (int) Math.ceil(distance * 4);
-        int lastX = x, lastZ = z;
-        for (int i = 1; i <= samples; i++) {
-            double px = x + 0.5 + dx * (double) i / samples, pz = z + 0.5 + dz * (double) i / samples;
-            for (int corner = 0; corner < 4; corner++) {
-                int cx = (int) Math.floor(px + (corner < 2 ? -0.31 : 0.31));
-                int cz = (int) Math.floor(pz + (corner % 2 == 0 ? -0.31 : 0.31));
-                if (cx == x && cz == z || cx == lastX && cz == lastZ) {
-                    continue;
-                }
-                lastX = cx;
-                lastZ = cz;
-                boolean target = cx == nx && cz == nz;
-                if (!(target && dy > 0) && !rising(cx, y, cz) || dy < 0 && !target && !open(cx, y - 1, cz)) {
-                    return;
-                }
-                for (int below = 1; below <= 4 && !risky; below++) {
-                    risky = cell(cx, y - below, cz).danger();
-                }
+        int[] passed = PASSED[dx + WIDEST][dz + WIDEST];
+        for (int i = 0; i < passed.length; i += 2) {
+            int cx = x + passed[i], cz = z + passed[i + 1];
+            boolean target = cx == nx && cz == nz;
+            if (!(target && dy > 0) && !columns.isFree(cx, y, cz) || dy < 0 && !target && !open(cx, y - 1, cz)) {
+                return;
             }
+            risky |= columns.hasDanger(cx, y - 1, cz, 4);
         }
         if (risky && (!skills.parkour() || distance > REACH[1 - dy] - LATE)) {
             return;
@@ -296,14 +319,29 @@ public final class Search {
                 + (risky ? Costs.NEAR_DANGER : nearDanger(nx, ny, nz)), Move.LEAP);
     }
 
-    /** Whether a jumping player fits through a column, from the feet at take-off to the head at the top. */
-    private boolean rising(int x, int y, int z) {
-        for (int h = 0; h <= 2; h++) {
-            if (!open(x, y + h, z) || cell(x, y + h, z).water()) {
-                return false;
+    private static int[][][] passed() {
+        int[][][] all = new int[2 * WIDEST + 1][2 * WIDEST + 1][];
+        for (int dx = -WIDEST; dx <= WIDEST; dx++) {
+            for (int dz = -WIDEST; dz <= WIDEST; dz++) {
+                all[dx + WIDEST][dz + WIDEST] = passed(dx, dz);
             }
         }
-        return true;
+        return all;
+    }
+
+    /** The columns that the player's body touches on a straight line from the middle of a block, without that block. */
+    private static int[] passed(int dx, int dz) {
+        Set<Pos> found = new LinkedHashSet<>();
+        int samples = (int) Math.ceil(Math.hypot(dx, dz) * 4);
+        for (int i = 1; i <= samples; i++) {
+            double x = 0.5 + dx * (double) i / samples, z = 0.5 + dz * (double) i / samples;
+            for (int corner = 0; corner < 4; corner++) {
+                found.add(new Pos((int) Math.floor(x + (corner < 2 ? -0.31 : 0.31)), 0,
+                        (int) Math.floor(z + (corner % 2 == 0 ? -0.31 : 0.31))));
+            }
+        }
+        found.remove(new Pos(0, 0, 0));
+        return found.stream().flatMapToInt(p -> IntStream.of(p.x(), p.z())).toArray();
     }
 
     private void vertical(int x, int y, int z, Cell feet) {
@@ -325,7 +363,8 @@ public final class Search {
             offer(x, y - 1, z, Costs.CLIMB, Move.CLIMB_DOWN);
         } else if (!below.passable() && !below.door()) {
             double dig = clear(x, y - 1, z);
-            if (dig < INF) {
+            // Vines that hang from this block go with it, so there is nothing to hold on to.
+            if (dig < INF && !cell(x, y - 2, z).climbable()) {
                 land(x, y, z, dig, Move.DIG_DOWN);
             }
         }
@@ -350,11 +389,37 @@ public final class Search {
     private double ground(int x, int y, int z) {
         // Under water, count on the slow way, so that the player's air is sure to last.
         boolean deep = skills.parkour() && cell(x, y - 1, z).water() && !cell(x, y + 1, z).water();
-        double cost = !cell(x, y, z).water() ? Costs.WALK : deep ? Costs.SWIM : Costs.WATER;
+        double cost = !cell(x, y, z).water() ? Costs.WALK * cell(x, y - 1, z).drag() : deep ? Costs.SWIM : Costs.WATER;
         if (cell(x, y + 1, z).water()) {
             cost += Costs.SUBMERGED;
+        } else if (skills.boat() && afloat[current] >= shortestCrossing && isOpenWater(world, x, y, z)) {
+            // Up to there it takes as long as swimming would, counting the time to get the boat out and pack it up.
+            return Costs.BOAT;
         }
         return cost + nearDanger(x, y, z);
+    }
+
+    private static boolean isFlat(Move move) {
+        return move == Move.WALK || move == Move.DIAGONAL;
+    }
+
+    /** Whether a boat fits here, on water with air above. */
+    public static boolean isOpenWater(CellSource world, int x, int y, int z) {
+        for (int dx = -1; dx <= 1; dx++) {
+            for (int dz = -1; dz <= 1; dz++) {
+                Cell above = world.get(x + dx, y + 1, z + dz), over = world.get(x + dx, y + 2, z + dz);
+                if (!world.get(x + dx, y, z + dz).water() || !above.passable() || above.water() || above.danger()
+                        || !over.passable() || over.danger()) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /** How long a crossing has to be for a boat to be worth getting out, in blocks. */
+    public static double shortestCrossing(boolean parkour) {
+        return Costs.BOARDING / ((parkour ? Costs.SWIM : Costs.WATER) - Costs.BOAT);
     }
 
     private double nearDanger(int x, int y, int z) {
@@ -391,6 +456,9 @@ public final class Search {
             }
             cost += effort(above);
         }
+        if (isLoose(x, y - 1, z)) {
+            return INF;
+        }
         boolean flood = false;
         for (int i = 0; i < 5; i++) {
             Cell side = i == 4 ? cell(x, up, z) : cell(x + SIDES[i][0], y, z + SIDES[i][1]);
@@ -398,8 +466,20 @@ public final class Search {
                 return INF;
             }
             flood |= side.water();
+            if (i < 4 && side.falling() && isLoose(x + SIDES[i][0], y, z + SIDES[i][1])) {
+                cost += Costs.CAVE_IN;
+            }
         }
         return flood ? cost + Costs.FLOODING : cost;
+    }
+
+    /** Whether this is sand or gravel over a hole, which stays up only until a block next to it changes. */
+    private boolean isLoose(int x, int y, int z) {
+        int down = y;
+        while (cell(x, down, z).falling()) {
+            down--;
+        }
+        return down < y && cell(x, down, z).passable();
     }
 
     private double effort(Cell c) {
@@ -438,6 +518,8 @@ public final class Search {
         g[n] = total;
         f[n] = total + greed * goal.estimate(x, y, z);
         submerged[n] = held;
+        afloat[n] = current >= 0 && skills.boat() && isFlat(move) && isOpenWater(world, x, y, z)
+                ? afloat[current] + (move == Move.WALK ? 1 : 1.414F) : 0;
         parent[n] = current;
         placed[n] = current < 0 ? 0 : placed[current] + (move.places() ? 1 : 0);
         moves[n] = move;
@@ -477,6 +559,7 @@ public final class Search {
         g = Arrays.copyOf(g, size);
         f = Arrays.copyOf(f, size);
         submerged = Arrays.copyOf(submerged, size);
+        afloat = Arrays.copyOf(afloat, size);
         parent = Arrays.copyOf(parent, size);
         placed = Arrays.copyOf(placed, size);
         moves = Arrays.copyOf(moves, size);

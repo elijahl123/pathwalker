@@ -56,7 +56,7 @@ final class MineCommand {
         FabricClientCommandSource source = context.getSource();
         LocalPlayer player = source.getPlayer();
         String name = context.getArgument("block", String.class);
-        if (player.isSpectator() || player.isPassenger()) {
+        if (player.isSpectator() || Boating.isStuckIn(player)) {
             return fail(source, "I can't mine while you are spectating or riding something.");
         }
         if (!config.breaking || !player.mayBuild()) {

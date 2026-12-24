@@ -63,7 +63,7 @@ final class ChestCommands {
             return null;
         }
         LocalPlayer player = source.getPlayer();
-        if (player.isSpectator() || player.isPassenger()) {
+        if (player.isSpectator() || Boating.isStuckIn(player)) {
             fail(source, "I can't use chests while you are spectating or riding something.");
             return null;
         }

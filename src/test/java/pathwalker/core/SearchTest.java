@@ -145,7 +145,7 @@ class SearchTest {
                 w.fill(x, y, z, x + r.nextInt(2), y, z + r.nextInt(2), c);
             }
             w.fill(0, 0, 0, 0, 0, 0, BEDROCK).fill(0, 1, 0, 0, 2, 0, Cell.AIR);
-            for (Skills skills : List.of(WALKER, new Skills(3, true, true, 180, leap -> false, 20))) {
+            for (Skills skills : List.of(WALKER, new Skills(3, true, true, 180, leap -> false, 20, false))) {
                 Search s = run(w, A, new Goal.Column(24, 0), skills);
                 if (s.status() == Search.Status.FOUND) {
                     int broken = s.path().broken(w, 0, 1000);
@@ -524,7 +524,7 @@ class SearchTest {
     }
 
     static Skills builder(int blocks) {
-        return new Skills(3, false, false, 180, leap -> false, blocks);
+        return new Skills(3, false, false, 180, leap -> false, blocks, false);
     }
 
     static long placed(Path p) {
@@ -571,7 +571,7 @@ class SearchTest {
     @Test void worthwhileDiggingDependsOnTheEffort() {
         Goal goal = new Goal.At(new Pos(6, 1, 0));
         for (double effort : new double[] {1, 5}) {
-            Cell wall = new Cell(false, 1, false, false, false, false, false, true, 10, effort);
+            Cell wall = new Cell(false, 1, false, false, false, false, false, true, 10, effort, 1);
             Grid w = new Grid().fill(3, 1, -9, 3, 9, 9, wall);
             Path p = find(w, new Pos(0, 1, 0), goal);
             assertEquals(effort == 1, !broken(w, p).isEmpty(), "effort " + effort);
@@ -593,5 +593,114 @@ class SearchTest {
         Goal out = new Goal.Surface(heights, new Goal.At(new Pos(75, 40, 0)));
         assertFalse(out.reached(0, 1, 0));
         assertTrue(out.reached(0, 40, 5));
+    }
+
+    /** A lake with a way round it along one side. */
+    private static Grid lake(int length, int width) {
+        return new Grid().fill(3, -3, -4, 3 + length, 0, width, Cell.WATER);
+    }
+
+    @Test void crossesALakeInABoat() {
+        Grid w = lake(80, 60);
+        Goal goal = new Goal.At(new Pos(90, 1, 25));
+        Search swims = run(w, new Pos(0, 1, 25), goal, PARKOUR);
+        Search rows = run(w, new Pos(0, 1, 25), goal, new Skills(3, false, true, 180, leap -> false, 0, true));
+        assertEquals(Search.Status.FOUND, rows.status());
+        long wet = rows.path().steps().stream().filter(s -> w.get(s.pos().x(), s.pos().y(), s.pos().z()).water()).count();
+        long before = swims.path().steps().stream().filter(s -> w.get(s.pos().x(), s.pos().y(), s.pos().z()).water()).count();
+        assertTrue(wet >= 70, wet + " steps in the water with a boat");
+        assertTrue(before <= wet, before + " steps in the water without");
+    }
+
+    @Test void aBoatNeedsOpenWater() {
+        Grid w = lake(10, 10).fill(6, 2, 3, 6, 2, 3, STONE);
+        assertTrue(Search.isOpenWater(w, 8, 0, 6));
+        assertFalse(Search.isOpenWater(w, 3, 0, 6), "beside the bank");
+        assertFalse(Search.isOpenWater(w, 7, 0, 4), "something overhead");
+        assertFalse(Search.isOpenWater(w, 8, -1, 6), "below the surface");
+    }
+
+    @Test void goesRoundSoulSand() {
+        Cell soulSand = new Cell(false, 0.875, false, false, false, false, false, true, Cell.NEVER, 1, 2.1);
+        Grid w = new Grid().fill(2, 0, -3, 30, 0, 3, soulSand);
+        Path p = find(w, new Pos(0, 1, 0), new Goal.At(new Pos(32, 1, 0)));
+        long slow = p.steps().stream().filter(s -> w.get(s.pos().x(), 0, s.pos().z()) == soulSand).count();
+        assertTrue(slow < 4, slow + " steps on soul sand");
+    }
+
+    @Test void climbsRatherThanGoingALongWayRound() {
+        Grid w = new Grid().fill(4, 1, -40, 5, 3, 40, BEDROCK);
+        assertTrue(placed(run(w, new Pos(0, 1, 0), new Goal.At(new Pos(9, 1, 0)), builder(64)).path()) > 0);
+    }
+
+    @Test void columnsAgreeWithTheBlocks() {
+        Random random = new Random(7);
+        Cell[] kinds = {Cell.AIR, Cell.AIR, STONE, SLAB, Cell.WATER, Cell.LAVA, Cell.DOOR};
+        Grid w = new Grid();
+        for (int i = 0; i < 4000; i++) {
+            w.cells.put(new Pos(random.nextInt(40) - 20, random.nextInt(60) - 30, random.nextInt(40) - 20), kinds[random.nextInt(kinds.length)]);
+        }
+        Columns columns = new Columns(w);
+        CellCache cache = new CellCache();
+        for (int i = 0; i < 20_000; i++) {
+            int x = random.nextInt(40) - 20, y = random.nextInt(60) - 30, z = random.nextInt(40) - 20;
+            int landings = columns.landings(x, y, z, 5);
+            boolean free = true, danger = false;
+            for (int n = 0; n < 5; n++) {
+                Cell c = w.get(x, y - n, z);
+                assertEquals(c.top() >= 0.9 && !c.danger(), (landings >> n & 1) != 0);
+                danger |= n < 4 && c.danger();
+                Cell up = w.get(x, y + n, z);
+                free &= n > 2 || up.passable() && !up.danger() && !up.water();
+            }
+            assertEquals(free, columns.isFree(x, y, z));
+            assertEquals(danger, columns.hasDanger(x, y, z, 4));
+            Cell kept = cache.get(x, y, z);
+            assertTrue(kept == null || kept == w.get(x, y, z));
+            cache.put(x, y, z, w.get(x, y, z));
+            assertSame(w.get(x, y, z), cache.get(x, y, z));
+        }
+    }
+
+    @Test void columnsNoticeWhatIsNotLoaded() {
+        Grid w = new Grid();
+        w.limit = 10;
+        Columns columns = new Columns(w);
+        columns.landings(5, 1, 5, 5);
+        assertFalse(columns.sawUnloaded());
+        columns.landings(11, 1, 5, 5);
+        assertTrue(columns.sawUnloaded());
+        assertFalse(columns.sawUnloaded());
+    }
+
+    @Test void knowsAWayToSetOffOnBeforeItIsDone() {
+        Grid w = new Grid().fill(40, 1, -60, 40, 9, 60, BEDROCK);
+        Search s = new Search(w, new Pos(0, 1, 0), new Goal.At(new Pos(60, 1, 0)), WALKER, 200_000, 1.2);
+        assertNull(s.preview());
+        while (s.expanded() < 300) {
+            assertEquals(Search.Status.RUNNING, s.advance(0));
+        }
+        Path early = s.preview();
+        assertFalse(early.complete());
+        assertTrue(early.end().x() > 20);
+        while (s.advance(Long.MAX_VALUE) == Search.Status.RUNNING) { }
+        assertEquals(Search.Status.FOUND, s.status());
+    }
+
+    @Test void doesNotDigDownOntoLooseGravel() {
+        Cell gravel = new Cell(false, 1, false, false, false, true, false, true, 5);
+        Grid w = new Grid().fill(-1, -9, -1, 1, 4, 1, BEDROCK).fill(0, 1, 0, 0, 3, 0, Cell.AIR)
+                .fill(0, 0, 0, 0, 0, 0, Cell.solid(5)).fill(0, -1, 0, 0, -1, 0, gravel);
+        Pos from = new Pos(0, 1, 0), to = new Pos(0, 0, 0);
+        assertTrue(uses(find(w, from, new Goal.At(to)), Move.DIG_DOWN));
+        w.fill(0, -8, 0, 0, -2, 0, Cell.AIR);
+        none(w, from, new Goal.At(to));
+    }
+
+    @Test void doesNotDigAwayWhatAVineHangsFrom() {
+        Grid w = new Grid().fill(-1, -9, -1, 1, 4, 1, BEDROCK).fill(0, 1, 0, 0, 3, 0, Cell.AIR)
+                .fill(0, 0, 0, 0, 0, 0, Cell.solid(5)).fill(0, -8, 0, 0, -1, 0, Cell.AIR);
+        w.fill(0, -3, 0, 0, -1, 0, Cell.LADDER);
+        none(w, new Pos(0, 1, 0), new Goal.At(new Pos(0, -1, 0)));
     }
 }

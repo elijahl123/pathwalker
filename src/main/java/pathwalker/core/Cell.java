@@ -13,9 +13,10 @@ package pathwalker.core;
  * @param loaded     false when the chunk is not available
  * @param breakTicks time to break it with the best available tool, infinite when it must not be broken
  * @param effort     how many times that time to count when choosing a path
+ * @param drag       how many times as long as usual it takes to walk over it, more than 1 for soul sand and similar
  */
 public record Cell(boolean passable, double top, boolean water, boolean danger, boolean climbable,
-                   boolean falling, boolean door, boolean loaded, double breakTicks, double effort) {
+                   boolean falling, boolean door, boolean loaded, double breakTicks, double effort, double drag) {
     public static final double NEVER = Double.POSITIVE_INFINITY;
     public static final Cell AIR = new Cell(true, 0, false, false, false, false, false, true, NEVER);
     public static final Cell WATER = new Cell(true, 0, true, false, false, false, false, true, NEVER);
@@ -26,13 +27,13 @@ public record Cell(boolean passable, double top, boolean water, boolean danger, 
 
     public Cell(boolean passable, double top, boolean water, boolean danger, boolean climbable, boolean falling,
                 boolean door, boolean loaded, double breakTicks) {
-        this(passable, top, water, danger, climbable, falling, door, loaded, breakTicks, 1);
+        this(passable, top, water, danger, climbable, falling, door, loaded, breakTicks, 1, 1);
     }
 
     /** The same block, but one that must not be broken. */
     public Cell unbreakable() {
         return breakTicks == NEVER ? this
-                : new Cell(passable, top, water, danger, climbable, falling, door, loaded, NEVER);
+                : new Cell(passable, top, water, danger, climbable, falling, door, loaded, NEVER, 1, drag);
     }
 
     public static Cell solid(double breakTicks) {
