@@ -23,6 +23,8 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/goto player Name` | Go to a player |
 | `/goto pos 100 64 -20` | Go to exact coordinates. `~` works |
 | `/goto xz 100 -20` | Go to a column at any height |
+| `/goto structure village` | Find the nearest village, stronghold, mineshaft or other structure and go there. Single player only |
+| `/goto biome desert` | Find the nearest place in a biome and go there |
 | `/goto waypoint home` | Go to a waypoint |
 | `/goto waypoint death` | Go back to where you last died and pick up your items |
 | `/goto stop` | Take back control, also from mining |
@@ -36,6 +38,7 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/sortchests home` | Sort what is in those chests |
 | `/craft stone_pickaxe` | Craft an item. Gets the materials that are missing, or tells you which it can't get |
 | `/craft ladder 9` | Craft at least 9 |
+| `/craft ladder 9 home` | The same, using the materials in the chests around the waypoint `home` first |
 | `/craft stop` | Take back control |
 | `/build starter_home home` | Build a small house at the waypoint `home`, getting whatever is missing |
 | `/build schematic house.schem home` | Build a schematic at the waypoint `home`, getting whatever is missing |
@@ -61,6 +64,7 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/goto set torches false` | Don't place torches while mining |
 | `/guard on`, `/guard off` | Hit hostile mobs that come within reach with your sword. Off by default |
 | `/guard radius 2` | How close they may come, 1 to 3 blocks. 3 is the default and as far as a player can hit |
+| `/goto set batch 8` | Line up 8 blocks at a time while mining. 1 to 64, 16 by default |
 | `/goto set breaking false` | Turn digging off completely |
 | `/goto set containers false` | Allow breaking chests, furnaces, beds and similar (protected by default) |
 | `/goto set sprint false` | Walk only, which also turns parkour off |
@@ -71,7 +75,7 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/goto set avoid false` | Don't go round monsters and spawners |
 | `/goto set pauseonscreen true` | Wait while any screen is open, also your inventory or the chat |
 | `/goto set closedoors false` | Leave doors and gates open after going through |
-| `/goto set path false` | Hide the route drawn on screen |
+| `/goto set path false` | Hide the route and the blocks lined up for mining |
 | `/goto set maxfall 3` | Longest drop onto land, 1 to 20 blocks. Above 3 will hurt. When stuck somewhere high up with 7 hearts or more, it drops up to 3 further |
 | `/goto set range 500` | Only look for blocks and mobs within this many blocks, 16 or more |
 | `/goto set range unlimited` | No limit, which is the default |
@@ -201,8 +205,14 @@ another one that works, it uses the other. With Silk Touch only, it counts the o
 drops is chosen from your inventory. Mining ends early when nothing is left to find, no suitable tool is left or your
 inventory is full, and then it still returns to the waypoint. It does not return when you stop it or your health gets low.
 
-Once it has begun a vein or a tree, it finishes everything that is connected to it, also across corners, before it goes to
-another one, unless it has enough or can't get to the rest. If the top of a tree is out of reach and you carry nothing to climb
+It mines in batches. Before it sets off it lines up as many as 16 blocks that are close together, and breaks no others of
+that kind until these are done. Yellow boxes show them through walls, and the one it is breaking is pink. It takes the batch
+with the least walking for each block, so a vein comes before a single block that is up to 8 blocks closer. No batch has more
+blocks than you still need. `/goto set batch 8` changes the size, from 1 to 64. A tree always counts as one batch, whatever
+its size, and it goes to the nearest one.
+
+Once it has begun a vein, it lines up the rest of it, also across corners, before anything else, unless it has enough or
+can't get to it. It may still dig through other blocks on the way, which are orange. If the top of a tree is out of reach and you carry nothing to climb
 on, it digs up some dirt nearby first.
 
 If something much closer comes into sight on the way, it goes there instead.
@@ -255,6 +265,12 @@ Recipes that fit the inventory's own 2 by 2 grid are made on the spot. For the o
 table within 64 blocks. If there is none it can reach, it places one that you carry or makes one, and if there is no
 wood to spare it first gets a log from a tree. The new table stays where it was placed, unless it has to go elsewhere for more materials. Logs only count as a tree when
 leaves that grew naturally are at the top, so log houses are left alone.
+
+With a waypoint at the end, such as `/craft iron_pickaxe home` or `/craft ladder 9 home`, it also uses what is in the chests
+in the protected area around that waypoint (see `/wp protect`), up to 20 blocks above and below it. If you carry everything
+already, it crafts right away. Otherwise it goes there, looks into the chests until it has found enough, takes what it needs and
+crafts. Only what isn't there either is gathered elsewhere, if need be with a tool from the chests. If the materials don't fit in
+your inventory, it goes back for more. What is left over is put back. Trapped chests, barrels and shulker boxes are left alone.
 
 Named, enchanted, damaged or filled items are never used up. Closing the crafting table stops it. In single player it
 knows every recipe of the world. On a server it knows the ones that come with the game.
@@ -324,6 +340,21 @@ where they will really be. You stand still meanwhile, and the distance reached i
 
 Generating land keeps the processor busy and adds it to the world save, as if you had explored it. A block that does not
 exist in this dimension is searched for until you stop it.
+
+## Structures and biomes
+
+In single player the world's seed tells where structures and biomes are, so nothing has to be generated to find them. You
+get the kind, the place and the distance in the chat, and then the trip begins. `/goto stop` ends the search or the trip.
+
+- Families such as `village`, `mineshaft`, `shipwreck` and `ruined_portal` stand for all of their kinds. For one kind, use its
+  own name, such as `village_desert`. Tags work with `#`, such as `/goto biome #minecraft:is_forest`.
+- At the surface you arrive next to the building, or in the middle of a village. Strongholds, mineshafts, trial chambers,
+  ancient cities and everything in the Nether are entered, digging if needed. For buried treasure you arrive above it.
+- A structure under water is reached at the surface of the water.
+- The nearest one counts, also when you have been there before. Structures and biomes of another dimension can't be found from here.
+- Biomes are searched for up to 6400 blocks away, structures as far as Minecraft's own `/locate` looks. `/goto set range`
+  can make that less.
+- A server doesn't tell where its structures are, so there `/goto structure` can't work, and `/goto biome` only knows the area that is loaded.
 
 ## Limits
 

@@ -16,6 +16,7 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.server.IntegratedServer;
 import net.minecraft.commands.arguments.BooleanArgument;
 import net.minecraft.commands.arguments.DoubleArgument;
 import net.minecraft.commands.arguments.IdentifierArgument;
@@ -26,12 +27,16 @@ import net.minecraft.commands.arguments.coordinates.ColumnPosArgument;
 import net.minecraft.commands.arguments.coordinates.Coordinates;
 import net.minecraft.commands.arguments.coordinates.WorldCoordinates;
 import net.minecraft.commands.suggestions.SuggestionContext;
+import net.minecraft.core.HolderLookup;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.biome.Biome;
+import net.minecraft.world.level.levelgen.structure.Structure;
 import pathwalker.core.Goal;
 import pathwalker.core.Pos;
 
@@ -64,6 +69,10 @@ final class GotoCommand {
                         .executes(this::player)))
                 .then(literal("pos").then(argument("position", BlockPosArgument.blockPos()).executes(this::position)))
                 .then(literal("xz").then(argument("column", ColumnPosArgument.columnPos()).executes(this::column)))
+                .then(literal("structure").then(argument("structure", StringArgument.greedyString())
+                        .suggests((c, b) -> Kinds.suggest(structures(c), b)).executes(this::structure)))
+                .then(literal("biome").then(argument("biome", StringArgument.greedyString())
+                        .suggests((c, b) -> Kinds.suggest(biomes(c), b)).executes(this::biome)))
                 .then(literal("waypoint").then(WaypointCommand.name(waypoints).executes(this::waypoint)))
                 .then(literal("stop").executes(c -> stop(c, walker)))
                 .then(literal("protect")
@@ -84,6 +93,7 @@ final class GotoCommand {
                         .then(literal("reset").executes(this::resetPlaceable)))
                 .then(literal("set")
                         .then(toggle("breaking", c -> c.breaking, (c, v) -> c.breaking = v))
+                        .then(number("batch", 1, 64, c -> c.batch, (c, v) -> c.batch = v))
                         .then(literal("breakcost")
                                 .executes(c -> tell(c.getSource(), "breakcost is " + config.breakCost + "."))
                                 .then(argument("value", DoubleArgument.doubleArg(0.1, 1000)).executes(c -> {
@@ -192,6 +202,43 @@ final class GotoCommand {
         Player player = context.getSource().getPlayer();
         int x = Mth.floor(at.x().get(player.getX())), z = Mth.floor(at.z().get(player.getZ()));
         return go(context, new Target.Place("x " + x + ", z " + z, new Goal.Column(x, z)));
+    }
+
+    private int structure(CommandContext<FabricClientCommandSource> context) {
+        FabricClientCommandSource source = context.getSource();
+        HolderLookup<Structure> all = structures(context);
+        if (all == null) {
+            return fail(source, "Only the server knows where its structures are, so I can only find them in single player. "
+                    + "Try a block that is found there, such as /goto block bell for a village.");
+        }
+        String text = StringArgument.getString(context, "structure").trim();
+        Optional<Kinds<Structure>> wanted = Kinds.find(all, Registries.STRUCTURE, text);
+        if (wanted.isEmpty()) {
+            return fail(source, "There is no structure or tag called " + text + ".");
+        }
+        return go(context, new Destination(wanted.get().name(),
+                StructureSearch.create(source.getClient(), wanted.get()), config.maxRange));
+    }
+
+    private int biome(CommandContext<FabricClientCommandSource> context) {
+        FabricClientCommandSource source = context.getSource();
+        String text = StringArgument.getString(context, "biome").trim();
+        Optional<Kinds<Biome>> wanted = Kinds.find(biomes(context), Registries.BIOME, text);
+        if (wanted.isEmpty()) {
+            return fail(source, "There is no biome or tag called " + text + ".");
+        }
+        return go(context, new Destination(wanted.get().name(),
+                new BiomeSearch(source.getClient(), wanted.get(), config.maxRange), config.maxRange));
+    }
+
+    /** All structures of this world, or null on a server, which doesn't tell. */
+    private static HolderLookup<Structure> structures(CommandContext<FabricClientCommandSource> context) {
+        IntegratedServer server = context.getSource().getClient().getSingleplayerServer();
+        return server == null ? null : server.registryAccess().lookupOrThrow(Registries.STRUCTURE);
+    }
+
+    private static HolderLookup<Biome> biomes(CommandContext<FabricClientCommandSource> context) {
+        return context.getSource().getClient().level.registryAccess().lookupOrThrow(Registries.BIOME);
     }
 
     static int stop(CommandContext<FabricClientCommandSource> context, Walker walker) {

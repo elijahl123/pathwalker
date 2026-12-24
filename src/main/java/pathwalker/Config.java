@@ -53,6 +53,8 @@ public final class Config {
     public boolean wearCost = true;
     /** Light up dark places while mining. */
     public boolean torches = true;
+    /** How many blocks to line up at a time while mining. A tree always counts as one. */
+    public int batch = 16;
     /** Hit hostile mobs that come within this many blocks, also while the player is in control. */
     public boolean guard = false;
     public double guardRadius = 3;

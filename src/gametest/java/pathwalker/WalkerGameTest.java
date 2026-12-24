@@ -8,6 +8,8 @@ import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -27,8 +29,11 @@ import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.Registry;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.stats.Stats;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.Container;
@@ -50,6 +55,8 @@ public class WalkerGameTest implements FabricClientGameTest {
     /** Floor height of the arena. The player stands at Y + 1. */
     private static final int Y = 100;
     private static final String ONLY = System.getProperty("pathwalker.scenario", "");
+    private static final List<String> PLACES = List.of("structure village", "structure mineshaft", "structure stronghold",
+            "structure shipwreck", "biome beach", "biome lush_caves", "biome river");
     private static final boolean PHOTOS = Boolean.getBoolean("pathwalker.photos");
 
     private ClientGameTestContext context;
@@ -57,6 +64,7 @@ public class WalkerGameTest implements FabricClientGameTest {
     private final List<String> failures = new ArrayList<>();
     private int passed;
     private long stonesPlaced;
+    private final List<Integer> batches = new ArrayList<>();
     private float lowestHealth;
     private int lowestAir;
     /** Something to do once during the next run, when the player has come this far along x. */
@@ -81,7 +89,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             scenarios();
         }
         if (selected("walk terrain") || selected("deep terrain") || selected("far terrain") || selected("craft terrain") || selected("mine terrain")
-                || selected("build terrain") || selected("hunt terrain")) {
+                || selected("build terrain") || selected("hunt terrain") || selectsPlaces()) {
             runTerrain();
         }
         Drawing.enabled = true;
@@ -122,6 +130,9 @@ public class WalkerGameTest implements FabricClientGameTest {
             }
             if (selected("build terrain")) {
                 buildTerrain();
+            }
+            if (selectsPlaces()) {
+                placeTerrain();
             }
             if (selected("hunt terrain")) {
                 huntTerrain();
@@ -714,6 +725,55 @@ public class WalkerGameTest implements FabricClientGameTest {
                     + blocks("spruce_log", -14, 1, -14, 14, 14, 14) == 0);
         });
 
+        scenario("mine in batches", () -> {
+            meadow();
+            // One lies on its own close by, the others are together a little further away.
+            fill(-3, 1, 4, -3, 1, 4, "iron_ore");
+            int[][] vein = {{6, 1, 0}, {6, 1, 1}, {7, 1, 1}, {7, 2, 1}, {8, 1, 3}, {9, 1, 3}, {9, 2, 3}, {10, 1, 5}, {10, 1, 6}};
+            for (int[] p : vein) {
+                fill(p[0], p[1], p[2], p[0], p[1], p[2], "iron_ore");
+            }
+            server("give @p minecraft:iron_pickaxe");
+            command("goto set batch 4");
+            queues("mine in batches", "mine iron_ore 9", "iron_ore", 2000);
+            check("four at a time, but " + batches, batches.equals(List.of(4, 4, 1)));
+            check("the single one stands", blocks("iron_ore", -3, 1, 4, -3, 1, 4) == 1);
+            command("goto set batch 16");
+        });
+        scenario("mine only what is lined up", () -> {
+            meadow();
+            fill(3, 1, -3, 7, 2, 3, "stone");
+            server("give @p minecraft:iron_pickaxe");
+            command("goto set batch 10");
+            queues("mine only what is lined up", "mine stone 25", "stone", 3000);
+            check("ten at a time, but " + batches, batches.size() == 3
+                    && batches.get(0) == 10 && batches.get(1) == 10 && batches.get(2) <= 6);
+            command("goto set batch 16");
+        });
+        scenario("a tree is one batch", () -> {
+            meadow();
+            grove(new int[][] {{5, 0, 5}, {10, 6, 5}});
+            command("goto set batch 2");
+            queues("a tree is one batch", "mine oak_log 10", "oak_log", 3000);
+            check("one tree at a time, but " + batches, batches.equals(List.of(5, 5)));
+            command("goto set batch 16");
+        });
+        scenario("pictures of a batch", () -> {
+            meadow();
+            for (int[] p : new int[][] {{9, 1, 0}, {9, 1, 1}, {10, 1, 1}, {10, 2, 1}, {10, 1, 3}, {8, 1, 4}}) {
+                fill(p[0], p[1], p[2], p[0], p[1], p[2], "iron_ore");
+            }
+            server("give @p minecraft:iron_pickaxe");
+            server("tp @p -3.5 101 -1.5 -70 12");
+            server("effect give @p minecraft:slowness 60 4 true");
+            command("mine iron_ore 6");
+            context.waitTicks(10);
+            check("the batch is there on the way", context.computeOnClient(c -> PathwalkerClient.walker.queue().size()) == 6);
+            photo("batch-on-the-way");
+            server("effect clear @p");
+            context.waitFor(c -> !PathwalkerClient.walker.active(), 1200);
+            check("nothing is lined up any more", context.computeOnClient(c -> PathwalkerClient.walker.queue().isEmpty()));
+        });
         scenario("mine a vein before the next one", () -> {
             fill(5, 1, 0, 7, 3, 3, "stone");
             fill(5, 1, 1, 5, 3, 1, "iron_ore");
@@ -809,6 +869,105 @@ public class WalkerGameTest implements FabricClientGameTest {
             go("craft in the inventory", "craft stick 8", 200);
             check("eight sticks", carried("stick") == 8 && carried("birch_planks") == 0);
             check("no table needed", blocks("crafting_table", -14, 1, -14, 14, 5, 14) == 0);
+        });
+
+        scenario("craft from chests at a waypoint", () -> {
+            depot("craft-stock");
+            store(6, 1, 5, 4, "iron_ingot", 10);
+            store(9, 1, 0, 2, "stick", 5);
+            store(6, 1, -5, 0, "oak_planks", 8);
+            server("tp @p -11.5 101 -11.5");
+            go("craft from chests", "craft iron_pickaxe depot", 1500);
+            check("an iron pickaxe from chests", carried("iron_pickaxe") == 1);
+            check("a table from what is in the chests", blocks("crafting_table", -14, 1, -14, 14, 5, 14) == 1);
+            check("the rest is back " + storedInDepot(), storedInDepot().equals(Map.of("iron_ingot", 7, "stick", 3, "oak_planks", 4)));
+            check("nothing else is carried", filled() == 1);
+            inStep("craft from chests");
+            check("no screen is left open after crafting", context.computeOnClient(c -> c.gui.screen() == null));
+            command("wp remove depot");
+        });
+
+        scenario("craft from chests with what is missing from elsewhere", () -> {
+            depot("craft-part");
+            fill(8, 1, 3, 8, 1, 3, "crafting_table");
+            store(6, 1, 5, 0, "stick", 2);
+            store(6, 1, -5, 7, "wooden_pickaxe", 1);
+            fill(-10, 1, -8, -8, 1, -8, "stone");
+            go("craft with a tool from a chest", "craft stone_pickaxe depot", 1500);
+            check("a stone pickaxe", carried("stone_pickaxe") == 1);
+            check("stone was dug", blocks("stone", -10, 1, -8, -8, 1, -8) == 0);
+            command("wp remove depot");
+        });
+
+        scenario("craft from chests in batches", () -> {
+            depot("craft-batches");
+            fill(8, 1, 3, 8, 1, 3, "crafting_table");
+            for (int i = 0; i < 5; i++) {
+                store(6, 1, i < 3 ? 5 : -5, i, "oak_planks", 64);
+            }
+            for (int i = 0; i < 33; i++) {
+                server("item replace entity @p " + (i < 9 ? "hotbar." + i : "inventory." + (i - 9)) + " with minecraft:cobblestone 9");
+            }
+            go("craft in batches", "craft chest 40 depot", 6000);
+            check("forty chests, got " + carried("chest"), carried("chest") == 40);
+            check("own things are untouched", carried("cobblestone") == 33 * 9);
+            check("all planks used " + storedInDepot(), storedInDepot().isEmpty() && carried("oak_planks") == 0);
+            command("wp remove depot");
+        });
+
+        scenario("craft from chests that don't have it", () -> {
+            depot("craft-lacking");
+            store(6, 1, 5, 0, "stick", 9);
+            store(9, 1, 0, 0, "bow", 1);
+            go("craft what the chests lack", "craft bow depot", 1500);
+            check("nothing was taken " + storedInDepot(), storedInDepot().equals(Map.of("stick", 9, "bow", 1)) && filled() == 0);
+            server("tp @p -11.5 101 -11.5");
+            server("give @p minecraft:oak_planks 2");
+            go("craft with own things", "craft stick 4 depot", 300);
+            check("stayed there", carried("stick") == 4 && context.computeOnClient(c -> c.player.getX() < -9));
+            command("wp remove depot");
+            command("wp add open 5 101 0");
+            command("craft bow open");
+            check("needs a protected area", context.computeOnClient(c -> !PathwalkerClient.walker.active()));
+            command("wp remove open");
+        });
+
+        scenario("biome that is loaded", () -> {
+            server("fillbiome 6 96 6 13 111 13 minecraft:desert");
+            // As on a server, where nothing but the loaded area is known.
+            context.runOnClient(c -> {
+                var kinds = Kinds.find(c.level.registryAccess().lookupOrThrow(Registries.BIOME), Registries.BIOME, "desert").orElseThrow();
+                PathwalkerClient.walker.start(c, new Destination("desert", new BiomeSearch(c, kinds, 0, null), 0));
+            });
+            waitForArrival(400);
+            check("in the desert", inBiome("desert"));
+            check("took the near edge", context.computeOnClient(c -> c.player.getX() < 12 && c.player.getZ() < 12));
+            server("tp @p 0.5 101 0.5");
+            go("biome by command", "goto biome desert", 400);
+            check("in the desert again", inBiome("desert"));
+            context.runOnClient(c -> {
+                var kinds = Kinds.find(c.level.registryAccess().lookupOrThrow(Registries.BIOME), Registries.BIOME, "jungle").orElseThrow();
+                PathwalkerClient.walker.start(c, new Destination("jungle", new BiomeSearch(c, kinds, 0, null), 0));
+            });
+            waitForArrival(100);
+            check("gives up on a server", context.computeOnClient(c -> !PathwalkerClient.walker.active()));
+            server("fillbiome 6 96 6 13 111 13 minecraft:plains");
+        });
+
+        scenario("names of structures and biomes", () -> {
+            check("village is a family", found(Registries.STRUCTURE, "village") > 3);
+            check("one village", found(Registries.STRUCTURE, "minecraft:village_plains") == 1);
+            check("all mineshafts", found(Registries.STRUCTURE, "mineshaft") == 2);
+            check("one stronghold", found(Registries.STRUCTURE, "stronghold") == 1);
+            check("a forest is one biome", found(Registries.BIOME, "forest") == 1);
+            check("a tag of biomes", found(Registries.BIOME, "#is_forest") > 3 && found(Registries.BIOME, "is_forest") > 3);
+            check("no such structure", found(Registries.STRUCTURE, "nonsense") == 0);
+            check("no such biome", found(Registries.BIOME, "#nonsense") == 0);
+            check("suggests villages", suggestions("goto structure vill").contains("minecraft:village"));
+            check("suggests biomes", suggestions("goto biome des").contains("minecraft:desert"));
+            command("goto structure fortress");
+            waitForArrival(400);
+            check("a fortress is elsewhere", context.computeOnClient(c -> !PathwalkerClient.walker.active()));
         });
 
         scenario("craft lists what it can't get", () -> {
@@ -1068,6 +1227,20 @@ public class WalkerGameTest implements FabricClientGameTest {
             context.waitTicks(15);
             go("mines under water", "mine iron_ore 3", 3000);
             check("three iron from the bottom", carried("raw_iron") >= 3);
+        });
+
+        scenario("mines under water below a ceiling", () -> {
+            fill(-14, 1, -14, 14, 8, 14, "bedrock");
+            fill(-13, 1, -13, 13, 8, 13, "air");
+            fill(-13, 1, -13, 13, 7, 13, "water");
+            fill(3, 3, -5, 13, 3, 5, "bedrock");
+            fill(8, 1, 0, 8, 1, 4, "iron_ore");
+            server("give @p minecraft:iron_pickaxe");
+            server("tp @p -3.5 108 0.5");
+            context.waitTicks(15);
+            run("mines below a ceiling", "mine iron_ore 5", 6000);
+            check("five iron from below a ceiling", carried("raw_iron") >= 5);
+            check("did not run out of air below the ceiling, lowest " + lowestAir, lowestAir > 0 && lowestHealth == 20);
         });
 
         scenario("travels with the inventory open", () -> {
@@ -2328,6 +2501,8 @@ public class WalkerGameTest implements FabricClientGameTest {
         String[] ground = ground().split(" ");
         int x = Integer.parseInt(ground[0]), z = Integer.parseInt(ground[2]);
         server("tp @p " + x + ".5 -20 " + z + ".5");
+        // Nothing can be changed there until that land is loaded.
+        context.waitTicks(100);
         server("fill " + (x - 1) + " -20 " + (z - 1) + " " + (x + 1) + " -18 " + (z + 1) + " minecraft:air");
         server("fill " + (x - 1) + " -21 " + (z - 1) + " " + (x + 1) + " -21 " + (z + 1) + " minecraft:stone");
         server("tp @p " + x + ".5 -20 " + z + ".5");
@@ -2347,6 +2522,103 @@ public class WalkerGameTest implements FabricClientGameTest {
         check("up first, " + away + " blocks on", inTheOpen > 0 && away < 60);
         int tx = x + 150;
         check("there from the deep", context.computeOnClient(c -> c.player.getBlockX() == tx && c.player.getBlockZ() == z));
+    }
+
+    private static boolean selectsPlaces() {
+        return selected("place terrain nearest") || PLACES.stream().anyMatch(kind -> selected("place terrain " + kind.split(" ")[1]));
+    }
+
+    /** Structures and biomes of an ordinary generated world. */
+    private void placeTerrain() {
+        server("gamemode survival @p");
+        server("clear @p");
+        server("give @p minecraft:diamond_pickaxe");
+        server("give @p minecraft:cobblestone 192");
+        server("give @p minecraft:cooked_beef 64");
+        context.waitTicks(100);
+        context.runOnClient(c -> c.options.renderDistance().set(5));
+        if (selected("place terrain nearest")) {
+            for (String kind : List.of("village", "mineshaft", "ruined_portal", "shipwreck", "stronghold", "trial_chambers",
+                    "buried_treasure", "mansion")) {
+                nearest(kind);
+            }
+        }
+        for (String kind : PLACES) {
+            String name = kind.split(" ")[1];
+            if (!selected("place terrain " + name)) {
+                continue;
+            }
+            run("to " + name, "goto " + kind, 30000);
+            PathwalkerClient.LOGGER.info("SCENARIO to {} took {} ticks, now at {}", name, lastTicks,
+                    context.computeOnClient(c -> c.player.blockPosition().toShortString()));
+            photo("place-" + name);
+            check("at " + name, kind.startsWith("biome") ? inBiome(name) : inStructure(name, name.equals("mineshaft") || name.equals("stronghold")));
+        }
+        command("goto structure end_city");
+        waitForArrival(1000);
+        check("an end city is elsewhere", context.computeOnClient(c -> !PathwalkerClient.walker.active()));
+    }
+
+    /** Compares what is found with the game's own search. */
+    private void nearest(String name) {
+        StructureSearch search = context.computeOnClient(c -> StructureSearch.create(c, Kinds.find(c.getSingleplayerServer()
+                .registryAccess().lookupOrThrow(Registries.STRUCTURE), Registries.STRUCTURE, name).orElseThrow()));
+        long began = System.nanoTime();
+        while (search.advance() && System.nanoTime() - began < 120_000_000_000L) {
+            context.waitTick();
+        }
+        long time = (System.nanoTime() - began) / 1_000_000;
+        BlockPos from = context.computeOnClient(c -> c.player.blockPosition());
+        BlockPos theirs = world.getServer().computeOnServer(server -> {
+            var set = Kinds.find(server.registryAccess().lookupOrThrow(Registries.STRUCTURE), Registries.STRUCTURE, name).orElseThrow().set();
+            var level = server.overworld();
+            var pair = level.getChunkSource().getGenerator().findNearestMapStructure(level, set, from, 100, false);
+            return pair == null ? null : pair.getFirst();
+        });
+        Destination.Found mine = search.found();
+        double my = mine == null ? -1 : Math.hypot(mine.x() - from.getX(), mine.z() - from.getZ());
+        double their = theirs == null ? -1 : Math.hypot(theirs.getX() - from.getX(), theirs.getZ() - from.getZ());
+        PathwalkerClient.LOGGER.info("SCENARIO nearest {}: {} blocks in {} ms, the game says {}", name, my, time, their);
+        // A structure reaches further than the corner that the game names.
+        check("nearest " + name, mine == null ? theirs == null : theirs == null || my <= their + 120);
+    }
+
+    private boolean inStructure(String name, boolean buried) {
+        BlockPos feet = context.computeOnClient(c -> c.player.blockPosition());
+        return world.getServer().computeOnServer(server -> {
+            var set = Kinds.find(server.registryAccess().lookupOrThrow(Registries.STRUCTURE), Registries.STRUCTURE, name).orElseThrow().set();
+            var level = server.overworld();
+            var found = level.getChunkSource().getGenerator().findNearestMapStructure(level, set, feet, 100, false);
+            for (var structure : set) {
+                var start = level.structureManager().getStartForStructure(structure.value(), level.getChunk(found.getFirst()));
+                if (start != null) {
+                    var box = start.getBoundingBox();
+                    PathwalkerClient.LOGGER.info("SCENARIO {} from {}: {}", name, feet, box);
+                    // At the surface the height isn't always final, and being next to it is enough.
+                    boolean beside = feet.getX() >= box.minX() - 3 && feet.getX() <= box.maxX() + 3
+                            && feet.getZ() >= box.minZ() - 3 && feet.getZ() <= box.maxZ() + 3;
+                    return beside && (!buried || box.isInside(feet));
+                }
+            }
+            return false;
+        });
+    }
+
+    private boolean inBiome(String name) {
+        return context.computeOnClient(c -> c.level.getBiome(c.player.blockPosition()).unwrapKey().orElseThrow()
+                .identifier().getPath().equals(name));
+    }
+
+    /** How many kinds a name stands for. */
+    private <T> int found(ResourceKey<Registry<T>> registry, String name) {
+        return context.computeOnClient(c -> Kinds.find(c.getSingleplayerServer().registryAccess().lookupOrThrow(registry), registry, name)
+                .map(kinds -> kinds.set().size()).orElse(0));
+    }
+
+    private void waitForArrival(int limit) {
+        for (int i = 0; i < limit && context.computeOnClient(c -> PathwalkerClient.walker.active()); i++) {
+            context.waitTick();
+        }
     }
 
     /** Targets far beyond the loaded area of an ordinary generated world. */
@@ -2723,6 +2995,38 @@ public class WalkerGameTest implements FabricClientGameTest {
     private void behind(Supplier<Screen> screen) {
         context.setScreen(screen);
         context.waitTicks(2);
+    }
+
+    /** Checks that only blocks that were lined up are broken, and notes the size of each batch when it begins. */
+    private void queues(String name, String command, String block, int limit) {
+        batches.clear();
+        List<String> others = new ArrayList<>();
+        Set<BlockPos> all = new HashSet<>();
+        Map<BlockPos, Integer> seen = new HashMap<>();
+        int[] tick = {0};
+        BlockPos.betweenClosedStream(-14, Y + 1, -14, 14, Y + 14, 14).filter(p -> isThere(p, block)).forEach(p -> all.add(p.immutable()));
+        watch = () -> {
+            tick[0]++;
+            List<BlockPos> queue = context.computeOnClient(c -> List.copyOf(PathwalkerClient.walker.queue()));
+            if (!queue.isEmpty() && queue.stream().noneMatch(seen::containsKey)) {
+                batches.add(queue.size());
+            }
+            queue.forEach(p -> seen.put(p, tick[0]));
+            all.removeIf(p -> {
+                boolean gone = !isThere(p, block);
+                if (gone && !seen.containsKey(p)) {
+                    others.add(p.toShortString());
+                }
+                return gone;
+            });
+        };
+        go(name, command, limit);
+        watch = null;
+        check("nothing else was broken: " + others, others.isEmpty());
+    }
+
+    private boolean isThere(BlockPos p, String block) {
+        return context.computeOnClient(c -> BlockMatcher.matcher("minecraft:" + block).test(c.level.getBlockState(p)));
     }
 
     /** A small tree with two logs. */

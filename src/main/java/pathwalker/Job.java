@@ -1,10 +1,12 @@
 package pathwalker;
 
+import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.Item;
+import pathwalker.core.Pos;
 
 /** Something that takes several journeys, with other work in between. */
 interface Job {
@@ -54,6 +56,14 @@ interface Job {
 
     /** Called when a block was placed on the way to walk on it. */
     default void placed(BlockPos pos) { }
+
+    /** Called when a way to the current target was found. {@code end} is where it leads. */
+    default void planned(Pos end) { }
+
+    /** The blocks that will be broken next, to show them. The first one is being worked on. */
+    default List<BlockPos> queue() {
+        return List.of();
+    }
 
     /** Called when the job ends for any reason. */
     void close();

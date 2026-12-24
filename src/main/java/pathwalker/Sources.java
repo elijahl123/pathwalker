@@ -217,6 +217,12 @@ final class Sources {
         return null;
     }
 
+    /** One of these tools that the player could get it with, or null when it takes none or none of them will do. */
+    Item toolAmong(Item item, Set<Item> tools) {
+        return toolFor(item) == null ? null : tools.stream().filter(tool -> blocks.get(item).stream()
+                .anyMatch(b -> new ItemStack(tool).isCorrectToolForDrops(b.defaultBlockState()))).findFirst().orElse(null);
+    }
+
     private Set<Block> harvestable(Item item) {
         Set<Block> from = new HashSet<>(blocks.getOrDefault(item, Set.of()));
         from.removeIf(b -> !Tools.canHarvest(player, b.defaultBlockState(), b.asItem() != item));

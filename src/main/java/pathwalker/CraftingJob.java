@@ -127,6 +127,18 @@ final class CraftingJob implements Job {
     }
 
     @Override
+    public void planned(Pos end) {
+        if (wood != null) {
+            wood.planned(end);
+        }
+    }
+
+    @Override
+    public List<BlockPos> queue() {
+        return wood == null ? List.of() : wood.queue();
+    }
+
+    @Override
     public int reserved(Item what) {
         return what == item || wood != null && wood.reserved(what) > 0 ? Integer.MAX_VALUE : reserved.getOrDefault(what, 0);
     }

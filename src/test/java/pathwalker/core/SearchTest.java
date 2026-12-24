@@ -418,6 +418,18 @@ class SearchTest {
                 new Goal.Touching(List.of(new Pos(10, 1, 0)))).end());
     }
 
+    @Test void entersABoxAtItsNearestSide() {
+        Goal room = new Goal.Within(new Pos(8, 1, -3), new Pos(12, 3, 3), false);
+        assertEquals(new Pos(8, 1, 0), find(new Grid(), A, room).end());
+        assertFalse(room.reached(8, 4, 0));
+        assertEquals(new Pos(8, 1, 0), room.place(new Pos(0, 1, 0)));
+        Goal open = Goal.Within.above(8, -3, 12, 3, 0);
+        assertEquals(new Pos(8, 1, 0), find(new Grid(), A, open).end());
+        assertFalse(open.reached(9, -1, 0));
+        assertEquals(new Pos(8, 70, 3), open.place(new Pos(-5, 70, 9)));
+        assertEquals(0, open.estimate(9, 200, 0));
+    }
+
     @Test void givesPartialPathAtEdgeOfLoadedWorld() {
         Grid w = new Grid();
         w.limit = 20;

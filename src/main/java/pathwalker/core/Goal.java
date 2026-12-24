@@ -137,6 +137,37 @@ public interface Goal {
         }
     }
 
+    /**
+     * Anywhere in a box, both corners included.
+     *
+     * @param open for places under the open sky, of which only the lowest height that counts is known. The player must
+     *             be able to breathe there.
+     */
+    record Within(Pos min, Pos max, boolean open) implements Goal {
+        /** Every height from the lowest one that counts. */
+        public static Within above(int minX, int minZ, int maxX, int maxZ, int floor) {
+            return new Within(new Pos(minX, floor, minZ), new Pos(maxX, Integer.MAX_VALUE, maxZ), true);
+        }
+
+        public Pos place(Pos from) {
+            return new Pos(Math.clamp(from.x(), min.x(), max.x()), Math.clamp(from.y(), min.y(), max.y()),
+                    Math.clamp(from.z(), min.z(), max.z()));
+        }
+
+        public boolean reached(int x, int y, int z) {
+            return x >= min.x() && x <= max.x() && y >= min.y() && y <= max.y() && z >= min.z() && z <= max.z();
+        }
+
+        public boolean needsAir() {
+            return open;
+        }
+
+        public double estimate(int x, int y, int z) {
+            return travel(Math.clamp(x, min.x(), max.x()) - x, Math.clamp(y, min.y(), max.y()) - y,
+                    Math.clamp(z, min.z(), max.z()) - z);
+        }
+    }
+
     /** Within a radius of a position, for mobs and players. */
     record Near(Pos target, double radius) implements Goal {
         public Pos place(Pos from) {

@@ -199,7 +199,8 @@ final class Chests {
     }
 
     private Result waitForMenu(LocalPlayer player, Chest chest) {
-        if (player.containerMenu instanceof ChestMenu menu) {
+        // It has a number from the moment that the server has sent what is inside. Until then it looks empty.
+        if (player.containerMenu instanceof ChestMenu menu && menu.getStateId() != 0) {
             opening = false;
             open = true;
             pause = PAUSE_TICKS;

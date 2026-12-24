@@ -21,6 +21,10 @@ final class PathDrawer {
     private static final int DIG_FILL = 0x40FF7733;
     private static final int GOAL = 0xFF44FF66;
     private static final int GOAL_FILL = 0x4044FF66;
+    private static final int QUEUE = 0xFFFFDD33;
+    private static final int QUEUE_FILL = 0x30FFDD33;
+    private static final int NOW = 0xFFFF55CC;
+    private static final int NOW_FILL = 0x50FF55CC;
     /** Keeps the line just clear of the ground. */
     private static final double LIFT = 0.15;
     private static final int MAX_STEPS = 256;
@@ -57,6 +61,23 @@ final class PathDrawer {
             }
             if (goal != null) {
                 Gizmos.cuboid(goal.inflate(0.03), GizmoStyle.strokeAndFill(GOAL, 3, GOAL_FILL)).setAlwaysOnTop();
+            }
+        }
+    }
+
+    /**
+     * Marks the blocks that will be mined together, and call once per tick.
+     *
+     * @param working whether the first of them is being broken, which gets another colour
+     */
+    static void drawQueue(Minecraft client, List<BlockPos> queue, boolean working) {
+        if (queue.isEmpty() || !client.level.tickRateManager().runsNormally()) {
+            return;
+        }
+        try (Gizmos.TemporaryCollection ignored = client.collectPerTickGizmos()) {
+            for (int i = 0; i < queue.size(); i++) {
+                Gizmos.cuboid(queue.get(i), 0.02F, i == 0 && working ? GizmoStyle.strokeAndFill(NOW, 3, NOW_FILL)
+                        : GizmoStyle.strokeAndFill(QUEUE, 2, QUEUE_FILL)).setAlwaysOnTop();
             }
         }
     }

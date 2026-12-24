@@ -91,14 +91,16 @@ final class SupplyJob implements Job {
     }
 
     private SupplyPlanner.Plan<Item> plan(LocalPlayer player, Sources sources) {
-        return plan(player, sources, CraftingJob.carried(player), Set.of());
+        return plan(player, sources, CraftingJob.carried(player), Set.of(), Set.of());
     }
 
     /**
      * @param carried what to use up first
      * @param stored  what can be had from chests with hardly any work
+     * @param tools   what the player could take out of chests to mine with
      */
-    private SupplyPlanner.Plan<Item> plan(LocalPlayer player, Sources sources, Map<Item, Integer> carried, Set<Item> stored) {
+    private SupplyPlanner.Plan<Item> plan(LocalPlayer player, Sources sources, Map<Item, Integer> carried, Set<Item> stored,
+                                          Set<Item> tools) {
         List<SupplyPlanner.Fuel<Item>> fuels = new ArrayList<>();
         for (Item i : BuiltInRegistries.ITEM) {
             ItemStack stack = new ItemStack(i);
@@ -122,7 +124,7 @@ final class SupplyJob implements Job {
             }
 
             public Item toolFor(Item i) {
-                return stored.contains(i) ? null : sources.toolFor(i);
+                return stored.contains(i) || sources.toolAmong(i, tools) != null ? null : sources.toolFor(i);
             }
         }, Items.CRAFTING_TABLE, Items.FURNACE, fuels);
         boolean hasTable = Station.isNear(player, Blocks.CRAFTING_TABLE, p -> true);
@@ -162,8 +164,41 @@ final class SupplyJob implements Job {
         if (now != null && now.isPossible()) {
             return null;
         }
-        SupplyPlanner.Plan<Item> plan = plan(player, new Sources(player, config, waypoints, unavailable.keySet(), usable), all, Set.of());
+        SupplyPlanner.Plan<Item> plan = plan(player, new Sources(player, config, waypoints, unavailable.keySet(), usable), all, Set.of(), Set.of());
         return plan != null && plan.isPossible() ? null : problem(player);
+    }
+
+    /**
+     * How to make it with the things in chests.
+     *
+     * @param take    what to take out of them
+     * @param gather  what is still lacking then and has to be found elsewhere
+     * @param problem why it can't be made even so, or null
+     */
+    record Stocked(Map<Item, Integer> take, Map<Item, Integer> gather, String problem) { }
+
+    /** Works out how to make it with what is carried and everything in chests, and only the rest from elsewhere. */
+    Stocked withStock(LocalPlayer player, Map<Item, Integer> stock) {
+        Map<Item, Integer> carried = CraftingJob.carried(player), all = new LinkedHashMap<>(carried), take = new LinkedHashMap<>();
+        stock.forEach((i, count) -> all.merge(i, count, Integer::sum));
+        Sources sources = new Sources(player, config, waypoints, unavailable.keySet(), usable);
+        SupplyPlanner.Plan<Item> plan = plan(player, sources, all, Set.of(), stock.keySet());
+        if (plan == null || !plan.isPossible()) {
+            return new Stocked(Map.of(), Map.of(), plan == null ? problem(player) : problem(plan));
+        }
+        plan.used().forEach((i, count) -> {
+            int more = count - carried.getOrDefault(i, 0);
+            if (more > 0) {
+                take.put(i, more);
+            }
+        });
+        for (Item i : plan.gather().keySet()) {
+            Item tool = sources.toolAmong(i, stock.keySet());
+            if (tool != null) {
+                take.putIfAbsent(tool, 1);
+            }
+        }
+        return new Stocked(take, plan.gather(), null);
     }
 
     /** What to take for it out of the things in chests. */
@@ -171,7 +206,7 @@ final class SupplyJob implements Job {
         Map<Item, Integer> items = new LinkedHashMap<>();
         if (!stock.isEmpty() && !canCraftNow(player)) {
             SupplyPlanner.Plan<Item> plan = plan(player, new Sources(player, config, waypoints, unavailable.keySet(), usable),
-                    CraftingJob.carried(player), stock.keySet());
+                    CraftingJob.carried(player), stock.keySet(), Set.of());
             if (plan != null) {
                 plan.gather().forEach((i, count) -> {
                     if (stock.containsKey(i)) {
@@ -222,6 +257,18 @@ final class SupplyJob implements Job {
     @Override
     public boolean interrupts(LocalPlayer player, boolean hurt) {
         return part != null && part.interrupts(player, hurt);
+    }
+
+    @Override
+    public void planned(Pos end) {
+        if (part != null) {
+            part.planned(end);
+        }
+    }
+
+    @Override
+    public List<BlockPos> queue() {
+        return part == null ? List.of() : part.queue();
     }
 
     @Override
@@ -291,6 +338,11 @@ final class SupplyJob implements Job {
         Item next = task.gather().keySet().stream().filter(sources::isReady).min(Comparator.comparingDouble(sources::cost))
                 .orElse(task.gather().keySet().iterator().next());
         gather(client, player, sources, next, plan.gather().get(next));
+    }
+
+    /** How many are finished. */
+    int made() {
+        return made;
     }
 
     private void stop(Minecraft client, String reason) {

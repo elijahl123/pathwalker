@@ -32,7 +32,7 @@ final class ChestCommands {
 
     private int putAway(CommandContext<FabricClientCommandSource> context) {
         FabricClientCommandSource source = context.getSource();
-        Waypoints.Waypoint waypoint = area(context);
+        Waypoints.Waypoint waypoint = area(context, waypoints);
         if (waypoint == null) {
             return 0;
         }
@@ -46,7 +46,7 @@ final class ChestCommands {
     }
 
     private int sort(CommandContext<FabricClientCommandSource> context) {
-        Waypoints.Waypoint waypoint = area(context);
+        Waypoints.Waypoint waypoint = area(context, waypoints);
         if (waypoint == null) {
             return 0;
         }
@@ -56,7 +56,7 @@ final class ChestCommands {
     }
 
     /** The waypoint named in the command. Tells the player and returns null when its chests can't be used. */
-    private Waypoints.Waypoint area(CommandContext<FabricClientCommandSource> context) {
+    static Waypoints.Waypoint area(CommandContext<FabricClientCommandSource> context, Waypoints waypoints) {
         FabricClientCommandSource source = context.getSource();
         Waypoints.Waypoint waypoint = WaypointCommand.find(context, waypoints);
         if (waypoint == null) {

@@ -103,6 +103,8 @@ final class Walker {
     private static final float LOW_HEALTH = 6;
     /** Air is counted in ticks, from 300 when full. */
     private static final int LOW_AIR = 100;
+    /** The same while working below something solid, from where the way to the air is longer. */
+    private static final int LOW_AIR_COVERED = 160;
     private static final int SPARE_AIR = 160;
     private static final int THINKING_AIR = 200;
     /** This close to air, being hurt a little is better than turning back. */
@@ -144,6 +146,9 @@ final class Walker {
     private boolean surfacing;
     /** Whether the current path only leads to the nearest air. */
     private boolean gasping;
+    /** Whether the air was not straight up this time, so that there is no going back before it is full. */
+    private boolean wentRound;
+    private boolean displaced;
     /** On the way out into the open before heading for the goal, and whether that is over for this trip. */
     private boolean climbing;
     private boolean climbed;
@@ -188,6 +193,11 @@ final class Walker {
     /** Whether the target has not been found yet. */
     boolean looksForTarget() {
         return target != null && goal == null;
+    }
+
+    /** The blocks that the current job will break next. */
+    List<BlockPos> queue() {
+        return job == null ? List.of() : job.queue();
     }
 
     /** Makes a single journey. */
@@ -287,6 +297,18 @@ final class Walker {
         release(client);
     }
 
+    /** Whether the player had to leave a place to breathe elsewhere since this was last asked. */
+    boolean wasDisplaced() {
+        boolean was = displaced;
+        displaced = false;
+        return was;
+    }
+
+    /** Where the path leads. Between journeys that can only be a place to breathe. */
+    private String where() {
+        return target == null ? "some air" : target.name();
+    }
+
     /** Forgets the path, and any search for one. */
     private void drop() {
         path = null;
@@ -331,8 +353,11 @@ final class Walker {
                     : path == null ? List.of() : path.steps().subList(index, path.steps().size()),
                     active() ? isPausedBy(client.gui.screen(), player) : client.gui.screen() != null);
         }
+        if (config.showPath && job != null && active()) {
+            PathDrawer.drawQueue(client, queue(), path == null);
+        }
         if (config.showPath && active() && path != null) {
-            PathDrawer.draw(client, view, path, index, target.marker(client.player, path));
+            PathDrawer.draw(client, view, path, index, target == null ? null : target.marker(client.player, path));
         }
     }
 
@@ -456,9 +481,11 @@ final class Walker {
             surfacing = false;
             return false;
         }
-        if (!surfacing && player.isUnderWater() && player.getAirSupply() < LOW_AIR) {
+        if (!surfacing && player.isUnderWater() && (player.getAirSupply() < LOW_AIR
+                || target == null && player.getAirSupply() < LOW_AIR_COVERED && isCovered(look(player), feet(player)))) {
             surfacing = true;
-            gasping = target != null && findAir(player);
+            gasping = findAir(player);
+            wentRound = gasping;
             PathwalkerClient.LOGGER.info("Low on air at {}, {}", player.position(),
                     gasping ? "going round to the air at " + path.end() : "going straight up");
         }
@@ -476,27 +503,34 @@ final class Walker {
             stop(client, "Stopped: you are out of air and I can't reach the surface. You have control.");
         } else if (player.getAirSupply() >= player.getMaxAirSupply()) {
             surfacing = false;
+            displaced = wentRound;
+            anchor = wentRound ? null : anchor;
             failures += goal == null ? 0 : 1;
             drop();
         } else {
             press(client.options.keyJump, player.isInWater());
-            if (target == null && anchor != null && player.isInWater() && flatDistance(player, anchor) < WASHED_AWAY) {
+            if (target == null && anchor != null && !wentRound && player.isInWater() && flatDistance(player, anchor) < WASHED_AWAY) {
                 steer(client.options, player, anchor.x, anchor.z);
             }
         }
         return true;
     }
 
+    /** Whether swimming straight up doesn't lead to the air. */
+    private static boolean isCovered(WorldView view, Pos from) {
+        int y = from.y();
+        while (view.now(from.x(), y, from.z()).water()) {
+            y++;
+        }
+        Cell above = view.now(from.x(), y, from.z());
+        return !above.passable() || above.danger();
+    }
+
     /** Looks for the quickest way to breathe when there is something overhead. False when it is straight up. */
     private boolean findAir(LocalPlayer player) {
         view = look(player);
         Pos start = feet(player);
-        int y = start.y();
-        while (view.now(start.x(), y, start.z()).water()) {
-            y++;
-        }
-        Cell above = view.now(start.x(), y, start.z());
-        if (above.passable() && !above.danger()) {
+        if (!isCovered(view, start)) {
             return false;
         }
         Skills now = new Skills(config.maxFall, false, canParkour(player), Double.POSITIVE_INFINITY, refused::contains);
@@ -546,6 +580,10 @@ final class Walker {
         }
         if (target.lookFurther(client)) {
             client.gui.hud.setOverlayMessage(Component.literal(target.progress()), false);
+            return;
+        }
+        if (target.failure() != null) {
+            fail(client, target.failure());
             return;
         }
         String where = config.maxRange > 0 ? " within " + config.maxRange + " blocks."
@@ -638,6 +676,9 @@ final class Walker {
         index = 0;
         idleTicks = 0;
         aimFailures = 0;
+        if (job != null && found.complete()) {
+            job.planned(end);
+        }
     }
 
     private static Pos area(Pos p) {
@@ -651,7 +692,7 @@ final class Walker {
             return false;
         }
         Goal.Heights heights = view::surface;
-        boolean outside = goal instanceof Goal.Column || (view.now(to).loaded()
+        boolean outside = goal instanceof Goal.Column || goal instanceof Goal.Within w && w.open() || (view.now(to).loaded()
                 ? to.y() >= heights.around(to.x(), to.z()) - SHALLOW : to.y() >= level.getSeaLevel() - SHALLOW);
         return outside && start.y() <= heights.around(start.x(), start.z()) - DEEP;
     }
@@ -836,7 +877,7 @@ final class Walker {
                 // Not even one step was possible since the last time, so don't go on like this for ever.
                 retry(player);
                 if (failures > MAX_FAILURES) {
-                    fail(client, "Gave up: the way to " + target.name() + " keeps changing.");
+                    fail(client, "Gave up: the way to " + where() + " keeps changing.");
                 }
             } else {
                 drop();
@@ -854,7 +895,7 @@ final class Walker {
             release(client);
             retry(player);
             if (failures > MAX_FAILURES) {
-                fail(client, "Gave up: I keep getting stuck on the way to " + target.name() + ".");
+                fail(client, "Gave up: I keep getting stuck on the way to " + where() + ".");
             }
             return;
         }

@@ -461,6 +461,18 @@ final class SchematicJob implements Job, Zone {
     }
 
     @Override
+    public void planned(Pos end) {
+        if (part != null) {
+            part.planned(end);
+        }
+    }
+
+    @Override
+    public List<BlockPos> queue() {
+        return part == null ? List.of() : part.queue();
+    }
+
+    @Override
     public int reserved(Item item) {
         return need.containsKey(item) ? Integer.MAX_VALUE : part != null ? part.reserved(item) : 0;
     }

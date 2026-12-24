@@ -46,6 +46,11 @@ interface Target {
         return "";
     }
 
+    /** Why nothing was found, or null when there is nothing special to say about it. */
+    default String failure() {
+        return null;
+    }
+
     /** True when the target has changed so much that the path should be planned again. */
     default boolean moved(LocalPlayer player) {
         return false;
@@ -155,6 +160,8 @@ interface Target {
         private List<Pos> found = List.of();
         /** The blocks to go for before any others. */
         private List<Pos> group = List.of();
+        /** Whether they are so close by that a long search for a way isn't worth it. */
+        private boolean near;
         private boolean grouped;
         /** Places from which nothing of the group could be broken. */
         private final Set<Pos> avoid = new HashSet<>();
@@ -188,8 +195,8 @@ interface Target {
             }
             BlockPos from = player.blockPosition();
             found = nearest(group.stream().filter(p -> !unreachable.contains(p) && !isGone(player, p)).toList(), from);
-            grouped = !found.isEmpty();
-            if (grouped) {
+            grouped = near && !found.isEmpty();
+            if (!found.isEmpty()) {
                 return touching(player);
             }
             found = nearest(findLoaded((ClientLevel) player.level(), from), from);
@@ -223,10 +230,21 @@ interface Target {
             return grouped && avoid.size() < MAX_AVOID && avoid.add(new Pos(feet.getX(), feet.getY(), feet.getZ()));
         }
 
-        /** Sets the blocks to go for before any others. */
-        void prefer(List<Pos> group) {
+        /**
+         * Sets the blocks to go for before any others.
+         *
+         * @param near whether to give them up when there is no short way
+         */
+        void prefer(List<Pos> group, boolean near) {
             this.group = group;
-            grouped = !group.isEmpty();
+            this.near = near;
+            grouped = near && !group.isEmpty();
+        }
+
+        /** The closest ones in the loaded area, the nearest first. */
+        List<Pos> around(LocalPlayer player, int most) {
+            BlockPos from = player.blockPosition();
+            return nearest(findLoaded((ClientLevel) player.level(), from), from, most);
         }
 
         public int limit() {
@@ -301,7 +319,15 @@ interface Target {
             if (found.isEmpty() || ++ticks % CHECK_TICKS != 0) {
                 return false;
             }
-            return found.stream().allMatch(p -> isGone(player, p)) || !grouped && ticks % LOOK_TICKS == 0 && isNearerNow(player);
+            return found.stream().allMatch(p -> isGone(player, p)) || !grouped && ticks % LOOK_TICKS == 0 && turn(player);
+        }
+
+        private boolean turn(LocalPlayer player) {
+            if (isNearerNow(player)) {
+                group = List.of();
+                return true;
+            }
+            return false;
         }
 
         /** Whether something much closer than all that were known when setting off has come into sight. */
@@ -339,8 +365,12 @@ interface Target {
         }
 
         private static List<Pos> nearest(List<Pos> matches, BlockPos from) {
+            return nearest(matches, from, MAX_CANDIDATES);
+        }
+
+        private static List<Pos> nearest(List<Pos> matches, BlockPos from, int most) {
             return matches.stream().sorted(Comparator.comparingDouble(p -> distance(p, from)))
-                    .limit(MAX_CANDIDATES).toList();
+                    .limit(most).toList();
         }
 
         /** Matches in loaded chunks, ring by ring outwards so that common blocks are found quickly. */

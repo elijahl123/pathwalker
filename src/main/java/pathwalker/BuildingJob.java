@@ -227,6 +227,18 @@ final class BuildingJob implements Job {
     }
 
     @Override
+    public void planned(Pos end) {
+        if (part != null) {
+            part.planned(end);
+        }
+    }
+
+    @Override
+    public List<BlockPos> queue() {
+        return part == null ? List.of() : part.queue();
+    }
+
+    @Override
     public int reserved(Item item) {
         if (item == Items.OAK_LOG || item == Items.OAK_PLANKS) {
             return Integer.MAX_VALUE;
