@@ -1,5 +1,7 @@
 package pathwalker;
 
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -83,14 +85,19 @@ final class Sources {
     private final Map<Item, Set<Block>> blocks = new HashMap<>();
     private final Map<Item, Double> costs = new HashMap<>();
     private final LocalPlayer player;
+    private final Waypoints waypoints;
+    private final Predicate<Pos> usable;
 
     /**
      * Looks at what there is around the player.
      *
      * @param unavailable what has been looked for in vain
+     * @param usable      which blocks may be mined
      */
-    Sources(LocalPlayer player, Config config, Set<Item> unavailable) {
+    Sources(LocalPlayer player, Config config, Waypoints waypoints, Set<Item> unavailable, Predicate<Pos> usable) {
         this.player = player;
+        this.waypoints = waypoints;
+        this.usable = usable;
         ResourceKey<Level> dimension = player.level().dimension();
         boolean overworld = dimension == Level.OVERWORLD;
         Map<String, Double> all = overworld ? OVERWORLD : dimension == Level.NETHER ? NETHER : dimension == Level.END ? END : Map.of();
@@ -123,9 +130,13 @@ final class Sources {
         return BuiltInRegistries.ITEM.getOptional(Identifier.withDefaultNamespace(name)).orElse(Items.AIR);
     }
 
+    /** A part of the world with logs in it, and how far away it is at least. */
+    private record Wood(LevelChunk chunk, int index, Set<Block> kinds, double distance) { }
+
     /** About how far away the nearest one of each kind is, as far as the loaded chunks go. */
     private Map<Block, Double> distances(Set<Block> wanted) {
         Map<Block, Double> nearest = new HashMap<>();
+        List<Wood> woods = new ArrayList<>();
         BlockPos from = player.blockPosition();
         int view = Minecraft.getInstance().options.getEffectiveRenderDistance() + 3;
         for (int dx = -view; dx <= view; dx++) {
@@ -140,18 +151,52 @@ final class Sources {
                     int y = SectionPos.sectionToBlockCoord(chunk.getSectionYFromSectionIndex(i)) + 8;
                     double distance = 16 * Math.hypot(dx, dz) + Math.abs(y - from.getY());
                     if (!sections[i].hasOnlyAir()) {
+                        Set<Block> logs = new HashSet<>();
                         sections[i].maybeHas(state -> {
-                            if (wanted.contains(state.getBlock())) {
+                            if (wanted.contains(state.getBlock()) && state.is(BlockTags.LOGS)) {
+                                logs.add(state.getBlock());
+                            } else if (wanted.contains(state.getBlock())) {
                                 nearest.merge(state.getBlock(), distance, Math::min);
                             }
                             // Goes through all kinds of blocks this way.
                             return false;
                         });
+                        if (!logs.isEmpty()) {
+                            woods.add(new Wood(chunk, i, logs, gap(chunk, y - 8, from)));
+                        }
                     }
                 }
             }
         }
+        // Logs are often part of a house. Only trees count, and they can be close together, so this has to be exact.
+        woods.sort(Comparator.comparingDouble(Wood::distance));
+        for (Wood wood : woods) {
+            if (wood.kinds.stream().allMatch(b -> nearest.getOrDefault(b, Double.POSITIVE_INFINITY) <= wood.distance)) {
+                continue;
+            }
+            int baseX = wood.chunk.getPos().getMinBlockX(), baseZ = wood.chunk.getPos().getMinBlockZ();
+            int baseY = SectionPos.sectionToBlockCoord(wood.chunk.getSectionYFromSectionIndex(wood.index));
+            for (int n = 0; n < 4096; n++) {
+                Block block = wood.chunk.getSection(wood.index).getBlockState(n & 15, n >> 8, n >> 4 & 15).getBlock();
+                if (!wood.kinds.contains(block)) {
+                    continue;
+                }
+                Pos p = new Pos(baseX + (n & 15), baseY + (n >> 8), baseZ + (n >> 4 & 15));
+                double distance = Math.sqrt(from.distSqr(new BlockPos(p.x(), p.y(), p.z())));
+                if (distance < nearest.getOrDefault(block, Double.POSITIVE_INFINITY) && usable.test(p)
+                        && MiningJob.isOutside(waypoints, p) && CraftingJob.isTree(player.level(), p)) {
+                    nearest.put(block, distance);
+                }
+            }
+        }
         return nearest;
+    }
+
+    /** How far away the closest corner of a part of a chunk is. */
+    private static double gap(LevelChunk chunk, int bottom, BlockPos from) {
+        int x = chunk.getPos().getMinBlockX(), z = chunk.getPos().getMinBlockZ();
+        return Math.sqrt(from.distSqr(new BlockPos(Math.clamp(from.getX(), x, x + 15), Math.clamp(from.getY(), bottom, bottom + 15),
+                Math.clamp(from.getZ(), z, z + 15))));
     }
 
     double cost(Item item) {

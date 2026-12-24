@@ -95,6 +95,8 @@ final class SchematicJob implements Job, Zone {
     private static final int MAX_SCAFFOLD = 64;
     private static final int HELPER_SEARCH = 4096;
     private static final int RETRY_AFTER = 12;
+    /** Chests may take a moment to show after a long trip. */
+    private static final int LOOK_TICKS = 10;
     private static final int SAFE_FALL = 3;
     private static final int NAMES = 12;
     private static final List<Item> SCAFFOLDING = List.of(Items.DIRT, Items.COBBLESTONE, Items.COBBLED_DEEPSLATE, Items.ANDESITE,
@@ -133,6 +135,7 @@ final class SchematicJob implements Job, Zone {
     private int ticks;
     private boolean onTheWay;
     private boolean looked;
+    private int looking;
 
     // What the world is like
     private final Set<Long> surveyed = new HashSet<>();
@@ -163,6 +166,10 @@ final class SchematicJob implements Job, Zone {
     private final Set<BlockPos> badSpots = new HashSet<>();
     private boolean full;
     private Map<Item, Integer> lastTaken = Map.of();
+    private Map<Item, Integer> lastIngredients = Map.of();
+    /** Whether the player has just taken what the next thing is made of. */
+    private boolean supplied;
+    private int closedChests;
 
     // Building
     private Stage stage = Stage.DIG;
@@ -181,6 +188,7 @@ final class SchematicJob implements Job, Zone {
     private int progress;
     private int progressAtRetry = -1;
     private int progressAtTake = -1;
+    private int progressAtRoom = -1;
     private Task lastPlaced;
     private Item used;
     private int signPlaced = -SIGN_TICKS;
@@ -278,7 +286,8 @@ final class SchematicJob implements Job, Zone {
                     scaffold.put(p, state.getBlock());
                 }
             }
-            extras.chests().stream().filter(p -> level.getBlockState(p).is(Blocks.CHEST)).forEach(p -> depot.add(p, false));
+            extras.chests().stream().filter(p -> level.getBlockState(p).is(Blocks.CHEST))
+                    .forEach(p -> depot.add(Chests.at(level, p), false));
         }
         Predicate<BlockState> isProtected = WorldView.protection(config);
         int obstacles = 0;
@@ -452,8 +461,8 @@ final class SchematicJob implements Job, Zone {
     }
 
     @Override
-    public boolean keeps(Item item) {
-        return need.containsKey(item) || part != null && part.keeps(item);
+    public int reserved(Item item) {
+        return need.containsKey(item) ? Integer.MAX_VALUE : part != null ? part.reserved(item) : 0;
     }
 
     // The job
@@ -538,6 +547,8 @@ final class SchematicJob implements Job, Zone {
             if (!depot.work(client, player)) {
                 walker.stop(client, "Stopped because the chest was closed. Use " + command + " to go on.");
             }
+            // The chest may have been far from the site.
+            onTheWay = false;
             return;
         }
         if (digging != null) {
@@ -580,9 +591,14 @@ final class SchematicJob implements Job, Zone {
             refresh(player);
         }
         if (!looked) {
+            if (looking++ < LOOK_TICKS) {
+                return;
+            }
             looked = true;
             atStart = CraftingJob.carried(player);
-            depot.look();
+            depot.addFound(Chests.find(client.level, player, waypoint));
+            // The others only matter if something is lacking.
+            depot.look(() -> true);
             return;
         }
         if (!player.getAbilities().instabuild && !prepare(client, player)) {
@@ -666,6 +682,16 @@ final class SchematicJob implements Job, Zone {
     /** Gets the materials ready. True when building can go on. */
     private boolean prepare(Minecraft client, LocalPlayer player) {
         Map<Item, Integer> lacking = shortfall(player);
+        if (!lacking.isEmpty() && depot.unknown() > 0) {
+            Walker.say(client, "Looking for materials in the chests around " + name + ".");
+            depot.look(() -> shortfall(player).isEmpty());
+            return false;
+        }
+        if (depot.closed() > closedChests) {
+            int more = depot.closed() - closedChests;
+            closedChests = depot.closed();
+            Walker.say(client, "I couldn't get to or open " + more + (more == 1 ? " chest." : " chests."));
+        }
         if (!inspect(client, player, lacking)) {
             return false;
         }
@@ -677,7 +703,7 @@ final class SchematicJob implements Job, Zone {
             return true;
         }
         if (!lacking.isEmpty()) {
-            if (needsChests(client, player, lacking) || isCrammed(player) && makeRoom(client, player)) {
+            if (needsChests(client, player, lacking) || !supplied && isCrammed(player) && makeRoom(client, player)) {
                 return false;
             }
             gather(client, player, lacking);
@@ -695,9 +721,10 @@ final class SchematicJob implements Job, Zone {
             return true;
         }
         Item item = toInspect.remove(toInspect.size() - 1);
-        Sources sources = new Sources(player, config, Set.of());
+        Sources sources = new Sources(player, config, waypoints, Set.of(), this::isAway);
         if (sources.cost(item) == Double.POSITIVE_INFINITY) {
-            String problem = supply(item, Math.min(lacking.getOrDefault(item, 1), new ItemStack(item).getMaxStackSize()), null).problem(player);
+            String problem = supply(item, Math.min(lacking.getOrDefault(item, 1), new ItemStack(item).getMaxStackSize()), null)
+                    .problem(player, spare(player));
             if (problem != null) {
                 unavailable.put(item, "");
             }
@@ -710,7 +737,8 @@ final class SchematicJob implements Job, Zone {
             }
             if (!cannot.isEmpty()) {
                 Walker.say(client, "I can't get " + list(cannot) + ". I'll build the rest and leave those places open. "
-                        + "If you have them, put them in your inventory and use " + command + " again.");
+                        + "If you have them, put them in your inventory" + (waypoint.isProtecting() ? " or a chest in the protected area" : "")
+                        + " and use " + command + " again.");
             }
         }
         return false;
@@ -723,12 +751,17 @@ final class SchematicJob implements Job, Zone {
         return lacking;
     }
 
+    /** Whether it is far enough from the site to dig there. */
+    private boolean isAway(Pos p) {
+        return !contains(p.x(), p.z());
+    }
+
     private SupplyJob supply(Item item, int amount, Consumer<String> then) {
-        return new SupplyJob(walker, config, waypoints, recipes, item, amount, p -> !contains(p.x(), p.z()), then);
+        return new SupplyJob(walker, config, waypoints, recipes, item, amount, this::isAway, then);
     }
 
     private void gather(Minecraft client, LocalPlayer player, Map<Item, Integer> lacking) {
-        Sources sources = new Sources(player, config, unavailable.keySet());
+        Sources sources = new Sources(player, config, waypoints, unavailable.keySet(), this::isAway);
         // What is made of other things comes first, since that may use up some of those.
         Item item = lacking.keySet().stream().filter(i -> sources.cost(i) == Double.POSITIVE_INFINITY).findFirst()
                 .orElseGet(() -> lacking.keySet().stream().min(Comparator.comparingDouble(sources::cost)).orElseThrow());
@@ -738,6 +771,9 @@ final class SchematicJob implements Job, Zone {
         int before = carried(player, item);
         Item tool = sources.cost(item) == Double.POSITIVE_INFINITY ? null : sources.toolFor(item);
         if (tool != null) {
+            if (fetchFor(player, tool, 1)) {
+                return;
+            }
             Walker.say(client, "Making a " + Recipes.name(tool) + " for the " + Recipes.name(item) + ".");
             part = supply(tool, 1, reason -> {
                 finishPart();
@@ -766,7 +802,13 @@ final class SchematicJob implements Job, Zone {
         if (sources.cost(item) < Double.POSITIVE_INFINITY) {
             Walker.say(client, "Getting " + amount + " " + Recipes.name(item) + ".");
             part = sources.gather(walker, config, waypoints, item, CraftingJob.carried(player).getOrDefault(item, 0) + amount,
-                    p -> !contains(p.x(), p.z()), then);
+                    this::isAway, then);
+            return;
+        }
+        while (amount > 1 && slots(supply(item, amount, null).fromStock(player, spare(player))) > room) {
+            amount = (amount + 1) / 2;
+        }
+        if (fetchFor(player, item, amount)) {
             return;
         }
         while (amount > 1 && supply(item, amount, null).stacks(player) > room) {
@@ -781,6 +823,30 @@ final class SchematicJob implements Job, Zone {
         part = supply(item, amount, then);
     }
 
+    /** What is in the chests and not needed for the building as it is. */
+    private Map<Item, Integer> spare(LocalPlayer player) {
+        Map<Item, Integer> spare = depot.contents();
+        spare.replaceAll((item, count) -> count - Math.max(0, need.getOrDefault(item, 0) - carried(player, item)));
+        spare.values().removeIf(count -> count <= 0);
+        return spare;
+    }
+
+    /** Takes what an item is made of from the chests, or the item itself. False when there is nothing to take. */
+    private boolean fetchFor(LocalPlayer player, Item item, int amount) {
+        Map<Item, Integer> spare = spare(player);
+        Map<Item, Integer> wanted = spare.containsKey(item) ? new LinkedHashMap<>(Map.of(item, amount))
+                : supply(item, amount, null).fromStock(player, spare);
+        Map<Item, Integer> carried = CraftingJob.carried(player);
+        wanted.replaceAll((i, count) -> count + carried.getOrDefault(i, 0));
+        if (wanted.isEmpty() || wanted.equals(lastIngredients)) {
+            return false;
+        }
+        lastIngredients = wanted;
+        supplied = true;
+        depot.take(wanted);
+        return true;
+    }
+
     private void giveUp(Minecraft client, Item item, String reason) {
         unavailable.put(item, reason);
         Walker.say(client, "I couldn't get enough " + Recipes.name(item) + ". " + reason + " I'll go on with the rest.");
@@ -789,6 +855,7 @@ final class SchematicJob implements Job, Zone {
     private void finishPart() {
         part.close();
         part = null;
+        supplied = false;
         onTheWay = false;
         dirty = true;
     }
@@ -900,7 +967,7 @@ final class SchematicJob implements Job, Zone {
             goThere(client);
             return true;
         }
-        if (depot.freeSlots() == 0) {
+        if (!depot.canPut(player, slot -> isStorable(player, slot, true))) {
             if (noChests || depot.chests().size() >= 4 * MAX_CHESTS) {
                 stop(client, "Your inventory is full, and I have no room to store materials.");
             } else {
@@ -950,7 +1017,13 @@ final class SchematicJob implements Job, Zone {
             }
         }
         if (wanted.equals(lastTaken) && progress == progressAtTake) {
-            return false;
+            if (freeSlots(player) > 0 || progress == progressAtRoom) {
+                return false;
+            }
+            // Nothing could be taken for want of room.
+            progressAtRoom = progress;
+            lastTaken = Map.of();
+            return makeRoom(Minecraft.getInstance(), player);
         }
         lastTaken = wanted;
         progressAtTake = progress;
@@ -971,11 +1044,11 @@ final class SchematicJob implements Job, Zone {
         if (noScaffolding || !config.placing || goal == 0 || missing.isEmpty()) {
             return true;
         }
-        int count = Scaffold.count(player, config, this::keeps);
+        int count = Scaffold.count(player, config, this::reserved);
         if (count >= (scaffolding == null ? goal / 2 : goal / 4)) {
             return true;
         }
-        Sources sources = new Sources(player, config, unavailable.keySet());
+        Sources sources = new Sources(player, config, waypoints, unavailable.keySet(), this::isAway);
         List<Predicate<BlockState>> placeable = config.placeableBlocks.stream().map(BlockMatcher::matcher).toList();
         scaffolding = SCAFFOLDING.stream().filter(i -> !need.containsKey(i) && sources.isReady(i) && sources.cost(i) < Double.POSITIVE_INFINITY
                 && placeable.stream().anyMatch(m -> m.test(((BlockItem) i).getBlock().defaultBlockState())))
@@ -986,7 +1059,7 @@ final class SchematicJob implements Job, Zone {
         }
         Walker.say(client, "Getting " + (goal - count) + " " + Recipes.name(scaffolding) + " to climb on.");
         part = sources.gather(walker, config, waypoints, scaffolding, CraftingJob.carried(player).getOrDefault(scaffolding, 0) + goal - count,
-                p -> !contains(p.x(), p.z()), reason -> {
+                this::isAway, reason -> {
             finishPart();
             noScaffolding = reason != null;
         });
@@ -995,7 +1068,7 @@ final class SchematicJob implements Job, Zone {
 
     /** The block to build against where there is nothing else, or null. */
     private BlockState helperBlock(LocalPlayer player) {
-        int slot = Scaffold.slot(player, config, this::keeps);
+        int slot = Scaffold.slot(player, config, this::reserved);
         if (slot < 0 || !config.placing) {
             return player.getAbilities().instabuild && config.placing ? Blocks.DIRT.defaultBlockState() : null;
         }
@@ -1013,7 +1086,7 @@ final class SchematicJob implements Job, Zone {
             tries.keySet().forEach(this::putOff);
         }
         if (player.getAbilities().instabuild && config.placing && scaffoldGoal() > 0
-                && Scaffold.count(player, config, i -> false) == 0) {
+                && Scaffold.count(player, config, i -> 0) == 0) {
             hold(client, player, new ItemStack(Items.DIRT));
         }
         client.gui.hud.setOverlayMessage(Component.literal("Built " + (total - left()) + " of " + total + " blocks"), false);
@@ -1482,7 +1555,7 @@ final class SchematicJob implements Job, Zone {
             if (task.helper) {
                 scaffold.put(task.pos, state.getBlock());
             } else {
-                depot.add(task.pos, true);
+                depot.add(new Chests.Chest(List.of(task.pos)), true);
                 chestsToPlace--;
                 save();
             }

@@ -2,11 +2,15 @@ package pathwalker;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.IntPredicate;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
@@ -17,7 +21,11 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import pathwalker.Chests.Chest;
 
-/** The chests next to a building site, for materials that don't fit in the inventory. */
+/**
+ * The chests at a building site: its own, for materials that don't fit in the inventory, and those that the player has
+ * around the waypoint. Materials are taken from both, and what is left over can go back
+ * to where it came from. Everything else is only put into its own.
+ */
 final class Depot {
     static final int SLOTS = 27;
     private static final int STORAGE_SLOTS = 36;
@@ -26,32 +34,51 @@ final class Depot {
 
     private final Chests access;
     /** All chests with what was in them when they were closed, or null where that isn't known yet. */
-    private final Map<BlockPos, List<ItemStack>> chests = new LinkedHashMap<>();
+    private final Map<Chest, List<ItemStack>> chests = new LinkedHashMap<>();
+    private final Set<Chest> own = new LinkedHashSet<>();
+    /** What was taken out of each of them. */
+    private final Map<Chest, Set<Item>> taken = new HashMap<>();
     /** Those that this order is done with. */
-    private final Set<BlockPos> visited = new HashSet<>();
+    private final Set<Chest> visited = new HashSet<>();
     private Order order = Order.NONE;
     private IntPredicate movable;
     private Map<Item, Integer> wanted = Map.of();
-    private BlockPos current;
+    private BooleanSupplier enough;
+    private Chest current;
+    private int closed;
 
     Depot(Walker walker) {
         this.access = new Chests(walker);
     }
 
-    void add(BlockPos chest, boolean empty) {
+    /** Adds one of its own. */
+    void add(Chest chest, boolean empty) {
         List<ItemStack> contents = new ArrayList<>();
         for (int i = 0; i < SLOTS; i++) {
             contents.add(ItemStack.EMPTY);
         }
         chests.put(chest, empty ? contents : null);
+        own.add(chest);
     }
 
-    void remove(BlockPos chest) {
-        chests.remove(chest);
+    /** Adds those of the player that aren't known yet. */
+    void addFound(List<Chest> found) {
+        found.stream().filter(chest -> !chests.containsKey(chest)).forEach(chest -> chests.put(chest, null));
     }
 
+    /** Where its own ones are. */
     List<BlockPos> chests() {
-        return List.copyOf(chests.keySet());
+        return own.stream().map(chest -> chest.halves().get(0)).toList();
+    }
+
+    /** How many there are that it hasn't looked into. */
+    int unknown() {
+        return (int) chests.values().stream().filter(Objects::isNull).count();
+    }
+
+    /** How many could not be reached or opened. */
+    int closed() {
+        return closed;
     }
 
     boolean isBusy() {
@@ -59,21 +86,40 @@ final class Depot {
     }
 
     int count(Item item) {
-        return chests.values().stream().filter(c -> c != null).flatMap(List::stream)
-                .filter(stack -> stack.is(item) && CraftingJob.isPlain(stack)).mapToInt(ItemStack::getCount).sum();
+        return contents().getOrDefault(item, 0);
+    }
+
+    /** What is known to be in all of them. */
+    Map<Item, Integer> contents() {
+        Map<Item, Integer> items = new LinkedHashMap<>();
+        chests.values().stream().filter(Objects::nonNull).flatMap(List::stream).filter(CraftingJob::isPlain)
+                .forEach(stack -> items.merge(stack.getItem(), stack.getCount(), Integer::sum));
+        return items;
     }
 
     int freeSlots() {
-        return (int) chests.values().stream().filter(c -> c != null).flatMap(List::stream).filter(ItemStack::isEmpty).count();
+        return (int) own.stream().map(chests::get).filter(Objects::nonNull).flatMap(List::stream).filter(ItemStack::isEmpty).count();
     }
 
+    /** Whether nothing is left in its own ones. */
     boolean isEmpty() {
-        return chests.values().stream().allMatch(c -> c != null && c.stream().allMatch(ItemStack::isEmpty));
+        return own.stream().map(chests::get).allMatch(c -> c != null && c.stream().allMatch(ItemStack::isEmpty));
     }
 
-    /** Goes to see what is in the chests that aren't known yet. */
-    void look() {
+    /**
+     * Goes to see what is in the chests that aren't known yet, its own first.
+     *
+     * @param enough whether there is no need to look into any more of the others
+     */
+    void look(BooleanSupplier enough) {
+        this.enough = enough;
         begin(Order.LOOK);
+    }
+
+    /** Whether there is a place for anything out of these slots. */
+    boolean canPut(LocalPlayer player, IntPredicate slots) {
+        movable = slots;
+        return chests.entrySet().stream().anyMatch(e -> e.getValue() != null && slotToPut(player, e.getKey(), e.getValue()) >= 0);
     }
 
     /** @param movable which slots of the inventory to empty */
@@ -110,14 +156,15 @@ final class Depot {
     /** False when the order can't be finished because the chest was closed by someone else. */
     boolean work(Minecraft client, LocalPlayer player) {
         if (current == null) {
-            current = chests.keySet().stream().filter(p -> !visited.contains(p) && isUseful(player, p))
-                    .min(Comparator.comparingDouble(p -> p.distSqr(player.blockPosition()))).orElse(null);
+            boolean others = order != Order.LOOK || !enough.getAsBoolean();
+            current = chests.keySet().stream().filter(c -> (others || own.contains(c)) && !visited.contains(c) && isUseful(player, c))
+                    .min(Comparator.comparing((Chest c) -> !own.contains(c)).thenComparingDouble(c -> c.distanceTo(player))).orElse(null);
             if (current == null) {
                 close();
                 return true;
             }
         }
-        switch (access.visit(client, player, new Chest(List.of(current)))) {
+        switch (access.visit(client, player, current)) {
             case BUSY -> { }
             case OPEN -> {
                 ChestMenu menu = access.menu(player);
@@ -130,6 +177,8 @@ final class Depot {
                 // Can't be counted on.
                 PathwalkerClient.LOGGER.info("Can't use the chest at {}", current);
                 chests.remove(current);
+                own.remove(current);
+                closed++;
                 leave();
             }
             case CLOSED -> {
@@ -145,18 +194,23 @@ final class Depot {
         current = null;
     }
 
-    private boolean isUseful(LocalPlayer player, BlockPos chest) {
+    private boolean isUseful(LocalPlayer player, Chest chest) {
         List<ItemStack> contents = chests.get(chest);
-        return contents == null || switch (order) {
-            case PUT -> slotToPut(player, contents) >= 0;
+        if (contents == null) {
+            return order == Order.LOOK;
+        }
+        return switch (order) {
+            case PUT -> slotToPut(player, chest, contents) >= 0;
             case TAKE -> slotToTake(player, contents) >= 0;
             default -> false;
         };
     }
 
-    private int slotToPut(LocalPlayer player, List<ItemStack> contents) {
+    private int slotToPut(LocalPlayer player, Chest chest, List<ItemStack> contents) {
+        Set<Item> back = taken.getOrDefault(chest, Set.of());
         for (int slot = 0; slot < STORAGE_SLOTS; slot++) {
-            if (movable.test(slot) && ChestJob.hasRoomFor(contents, player.getInventory().getItem(slot))) {
+            ItemStack stack = player.getInventory().getItem(slot);
+            if (movable.test(slot) && (own.contains(chest) || back.contains(stack.getItem())) && ChestJob.hasRoomFor(contents, stack)) {
                 return slot;
             }
         }
@@ -178,9 +232,12 @@ final class Depot {
     /** Moves one stack. False when there is nothing left to do here. */
     private boolean move(Minecraft client, LocalPlayer player, ChestMenu menu) {
         List<ItemStack> contents = ChestJob.contents(menu);
-        int slot = order == Order.PUT ? slotToPut(player, contents) : order == Order.TAKE ? slotToTake(player, contents) : -1;
+        int slot = order == Order.PUT ? slotToPut(player, current, contents) : order == Order.TAKE ? slotToTake(player, contents) : -1;
         if (slot < 0) {
             return false;
+        }
+        if (order == Order.TAKE) {
+            taken.computeIfAbsent(current, c -> new HashSet<>()).add(contents.get(slot).getItem());
         }
         ChestJob.sendOver(client, player, menu, order == Order.PUT ? ChestJob.slotOf(player, menu, slot).index : slot);
         return true;

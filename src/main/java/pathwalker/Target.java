@@ -69,6 +69,11 @@ interface Target {
         return limit() == 0;
     }
 
+    /** Whether to stay at the end of the way for a moment, until something there has happened. */
+    default boolean isWaiting(LocalPlayer player) {
+        return false;
+    }
+
     /** Whether getting there is worth using up blocks. */
     default boolean mayPlace() {
         return limit() == 0;
@@ -133,6 +138,8 @@ interface Target {
         private static final int MAX_CANDIDATES = 64;
         private static final int MAX_SKIPS = 8;
         private static final int CHECK_TICKS = 20;
+        private static final int LOOK_TICKS = 40;
+        private static final int MUCH_NEARER = 8;
         /** The feet can be this far below a block that is broken from right under it. */
         private static final int MAX_DEPTH = 5;
         /** Something close by that can't be reached within this many positions is not worth the search. */
@@ -291,7 +298,18 @@ interface Target {
         }
 
         public boolean moved(LocalPlayer player) {
-            return !found.isEmpty() && ++ticks % CHECK_TICKS == 0 && found.stream().allMatch(p -> isGone(player, p));
+            if (found.isEmpty() || ++ticks % CHECK_TICKS != 0) {
+                return false;
+            }
+            return found.stream().allMatch(p -> isGone(player, p)) || !grouped && ticks % LOOK_TICKS == 0 && isNearerNow(player);
+        }
+
+        /** Whether something much closer than all that were known when setting off has come into sight. */
+        private boolean isNearerNow(LocalPlayer player) {
+            BlockPos from = player.blockPosition();
+            double known = Math.sqrt(found.stream().mapToDouble(p -> distance(p, from)).min().orElseThrow());
+            return known > MUCH_NEARER && findLoaded((ClientLevel) player.level(), from).stream()
+                    .anyMatch(p -> Math.sqrt(distance(p, from)) < Math.min(known - MUCH_NEARER, 0.7 * known));
         }
 
         public void close() {
@@ -391,6 +409,10 @@ interface Target {
             // One that a stream carries off is followed a little at a time.
             return !item.isAlive() || !Creature.at(item).equals(plannedAt) && item.onGround()
                     || item.isInWater() && item.distanceToSqr(plannedAt.x() + 0.5, item.getY(), plannedAt.z() + 0.5) > DRIFT * DRIFT;
+        }
+
+        public boolean isWaiting(LocalPlayer player) {
+            return item.isAlive() && player.isInWater();
         }
 
         public AABB marker(LocalPlayer player, Path path) {

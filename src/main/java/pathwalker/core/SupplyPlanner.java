@@ -53,8 +53,9 @@ public final class SupplyPlanner<I> {
     /**
      * @param tasks   what to make in this order, empty when something can't be had
      * @param missing the names and numbers of what can't be had
+     * @param used    how many of each item that is carried already are used up
      */
-    public record Plan<I>(List<Task<I>> tasks, Map<String, Integer> missing) {
+    public record Plan<I>(List<Task<I>> tasks, Map<String, Integer> missing, Map<I, Integer> used) {
         public boolean isPossible() {
             return missing.isEmpty();
         }
@@ -101,12 +102,13 @@ public final class SupplyPlanner<I> {
                 return plan;
             }
         }
-        return new Plan<>(List.of(), Map.of("a way to make it", 1));
+        return new Plan<>(List.of(), Map.of("a way to make it", 1), Map.of());
     }
 
     /** One attempt to go through a list of things to make. Adds what turns out to be needed first to the list. */
     private final class Round {
         private final I goal;
+        private final Map<I, Integer> carried;
         private final Map<I, Integer> left;
         private final Map<String, Integer> missing = new LinkedHashMap<>();
         /** All items that can play a part, directly or indirectly. */
@@ -121,6 +123,7 @@ public final class SupplyPlanner<I> {
 
         Round(I goal, Map<I, Integer> carried, boolean hasTable, boolean hasFurnace) {
             this.goal = goal;
+            this.carried = carried;
             this.left = new HashMap<>(carried);
             this.hasTable = hasTable;
             this.hasFurnace = hasFurnace;
@@ -209,11 +212,18 @@ public final class SupplyPlanner<I> {
                 }
                 tasks.add(new Task<>(making.item, making.amount, input, fuel == null ? null : fuel.item, burning, gather));
             }
-            return new Plan<>(tasks, Map.of());
+            Map<I, Integer> used = new HashMap<>();
+            carried.forEach((item, count) -> {
+                int gone = count - left.getOrDefault(item, 0);
+                if (gone > 0 && !item.equals(goal)) {
+                    used.put(item, gone);
+                }
+            });
+            return new Plan<>(tasks, Map.of(), used);
         }
 
         private Plan<I> failed() {
-            return new Plan<>(List.of(), missing);
+            return new Plan<>(List.of(), missing, Map.of());
         }
 
         private boolean take(I item) {

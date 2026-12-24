@@ -227,6 +227,16 @@ final class BuildingJob implements Job {
     }
 
     @Override
+    public int reserved(Item item) {
+        if (item == Items.OAK_LOG || item == Items.OAK_PLANKS) {
+            return Integer.MAX_VALUE;
+        }
+        boolean furnace = STONES.contains(item) && missing.stream().anyMatch(p -> p.item() == Items.FURNACE)
+                && !carries(Minecraft.getInstance().player, Items.FURNACE);
+        return Math.max(furnace ? COBBLESTONE : 0, part == null ? 0 : part.reserved(item));
+    }
+
+    @Override
     public void failed(String reason) {
         if (part != null) {
             part.failed(reason);

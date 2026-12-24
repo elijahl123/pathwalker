@@ -79,6 +79,7 @@ final class Walker {
     private static final int CHECKED = 10;
     private static final int FLOW_TICKS = 200;
     private static final int STUCK_TICKS = 60;
+    private static final int MAX_WAIT = 30;
     private static final int MAX_FAILURES = 6;
     /** After this many failures in one place, only plain steps are used to get away from there. */
     private static final int CAREFUL_FAILURES = 2;
@@ -130,6 +131,9 @@ final class Walker {
     private boolean striking;
     /** Where to stay in water that pushes the player away. */
     private Vec3 anchor;
+    /** How long the player has been held at the end of this trip. */
+    private int waited;
+    private boolean spending;
     private BlockPos anchoredFor;
     /** Whether that block can be reached from the surface there. */
     private boolean afloat;
@@ -217,6 +221,8 @@ final class Walker {
     void travel(Minecraft client, Target next) {
         target = next;
         anchor = null;
+        waited = 0;
+        spending = false;
         refused.clear();
         failures = 0;
         edgeTicks = 0;
@@ -517,11 +523,12 @@ final class Walker {
         boolean unhurt = player.getAbilities().invulnerable;
         return new Skills(unhurt ? 100 : config.maxFall, config.bucket && !unhurt && BucketLanding.ready(player),
                 canParkour(player) && failures < CAREFUL_FAILURES, air(player), refused::contains,
-                target.mayPlace() ? Scaffold.count(player, config, this::isKept) : 0);
+                target.mayPlace() ? Scaffold.count(player, config, this::reserved) : 0);
     }
 
-    private boolean isKept(Item item) {
-        return job != null && job.keeps(item);
+    /** What is needed for the job is only placed when there is no other way. The job gets more of it later. */
+    private int reserved(Item item) {
+        return job == null || spending ? 0 : job.reserved(item);
     }
 
     private boolean canParkour(LocalPlayer player) {
@@ -569,6 +576,12 @@ final class Walker {
         if (search.status() == Search.Status.LIMIT && target.limit() == 0 && search.maxNodes() == CLOSE_NODES
                 && search.expanded() >= CLOSE_NODES) {
             search = new Search(view, startOf(player), goal, skills, MAX_NODES, GREED);
+            return;
+        }
+        if (search.status() == Search.Status.NO_PATH && !search.sawUnloaded() && !spending && target.mayPlace()
+                && Scaffold.count(player, config, item -> 0) > Scaffold.count(player, config, this::reserved)) {
+            spending = true;
+            search = null;
             return;
         }
         if (isStranded(player)) {
@@ -892,7 +905,7 @@ final class Walker {
         boolean up = next.move() == Move.PILLAR;
         press(keys.keySprint, false);
         player.setSprinting(false);
-        int slot = Scaffold.slot(player, config, this::isKept);
+        int slot = Scaffold.slot(player, config, this::reserved);
         if (slot < 0) {
             // Used up sooner than planned. Find a way without, or with what is left.
             release(client);
@@ -941,6 +954,13 @@ final class Walker {
     }
 
     private void arrive(Minecraft client, LocalPlayer player) {
+        if (target.isWaiting(player) && waited++ < MAX_WAIT) {
+            // Under water, letting go would carry the player up and away.
+            Pos end = path.end();
+            steer(client.options, player, end.x() + 0.5, end.z() + 0.5);
+            press(client.options.keyShift, !player.onGround() && player.getY() > end.y() + 0.2);
+            return;
+        }
         if (job != null) {
             endTrip(client);
             return;
@@ -1044,7 +1064,8 @@ final class Walker {
             case DIG_DOWN, CLIMB_DOWN -> careful = true;
             case SWIM_DOWN -> {
                 careful = true;
-                sneak = player.getY() > to.y() + 0.2;
+                // On a ledge that would only keep the player from slipping off it.
+                sneak = !ground && player.getY() > to.y() + 0.2;
             }
             case SWIM_UP, CLIMB_UP -> {
                 careful = true;

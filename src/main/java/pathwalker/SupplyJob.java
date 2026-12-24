@@ -2,6 +2,7 @@ package pathwalker;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -35,6 +36,8 @@ final class SupplyJob implements Job {
     private static final int TAKE_RANGE = 6;
     /** Getting something that takes this much work may lead far away. */
     private static final double FAR = 10;
+    /** Less than anything else, but more than using what is carried. */
+    private static final double STORED = 0.002;
     private static final double LOG_SMELTS = 1.5;
     private static final double COAL_SMELTS = 8;
 
@@ -50,6 +53,8 @@ final class SupplyJob implements Job {
     /** What was looked for in vain, with the reason. */
     private final Map<Item, String> unavailable = new LinkedHashMap<>();
     private Job part;
+    /** What is carried and will be used up. */
+    private Map<Item, Integer> reserved = Map.of();
     private int made;
     private int trouble;
     private boolean noFurnace;
@@ -86,6 +91,14 @@ final class SupplyJob implements Job {
     }
 
     private SupplyPlanner.Plan<Item> plan(LocalPlayer player, Sources sources) {
+        return plan(player, sources, CraftingJob.carried(player), Set.of());
+    }
+
+    /**
+     * @param carried what to use up first
+     * @param stored  what can be had from chests with hardly any work
+     */
+    private SupplyPlanner.Plan<Item> plan(LocalPlayer player, Sources sources, Map<Item, Integer> carried, Set<Item> stored) {
         List<SupplyPlanner.Fuel<Item>> fuels = new ArrayList<>();
         for (Item i : BuiltInRegistries.ITEM) {
             ItemStack stack = new ItemStack(i);
@@ -105,18 +118,17 @@ final class SupplyJob implements Job {
             }
 
             public double cost(Item i) {
-                return sources.cost(i);
+                return stored.contains(i) ? STORED : sources.cost(i);
             }
 
             public Item toolFor(Item i) {
-                return sources.toolFor(i);
+                return stored.contains(i) ? null : sources.toolFor(i);
             }
         }, Items.CRAFTING_TABLE, Items.FURNACE, fuels);
-        Map<Item, Integer> carried = CraftingJob.carried(player);
         boolean hasTable = Station.isNear(player, Blocks.CRAFTING_TABLE, p -> true);
         boolean hasFurnace = !noFurnace && Station.isNear(player, Blocks.FURNACE, p -> true);
         SupplyPlanner.Plan<Item> plan = planner.plan(item, amount - made, carried, hasTable, hasFurnace);
-        if (hasTable && plan != null && plan.gather().keySet().stream().anyMatch(i -> sources.cost(i) > FAR)) {
+        if (hasTable && plan != null && plan.gather().keySet().stream().anyMatch(i -> !stored.contains(i) && sources.cost(i) > FAR)) {
             // That table will be out of reach by then, so take one along.
             SupplyPlanner.Plan<Item> withTable = planner.plan(item, amount - made, carried, false, hasFurnace);
             return withTable.isPossible() ? withTable : plan;
@@ -134,12 +146,41 @@ final class SupplyJob implements Job {
             return null;
         }
         SupplyPlanner.Plan<Item> plan = player.getAbilities().instabuild ? null
-                : plan(player, new Sources(player, config, unavailable.keySet()));
+                : plan(player, new Sources(player, config, waypoints, unavailable.keySet(), usable));
         if (plan == null) {
             // This says what is missing, or that there is no recipe at all.
             return new CraftingJob(walker, config, waypoints, recipes.planner(), item, amount - made).problem(player);
         }
         return plan.isPossible() ? null : problem(plan);
+    }
+
+    /** The same if the player had these things from chests too. */
+    String problem(LocalPlayer player, Map<Item, Integer> stock) {
+        Map<Item, Integer> all = new LinkedHashMap<>(CraftingJob.carried(player));
+        stock.forEach((i, count) -> all.merge(i, count, Integer::sum));
+        CraftPlanner.Plan<Item> now = recipes.planner().plan(item, amount, all);
+        if (now != null && now.isPossible()) {
+            return null;
+        }
+        SupplyPlanner.Plan<Item> plan = plan(player, new Sources(player, config, waypoints, unavailable.keySet(), usable), all, Set.of());
+        return plan != null && plan.isPossible() ? null : problem(player);
+    }
+
+    /** What to take for it out of the things in chests. */
+    Map<Item, Integer> fromStock(LocalPlayer player, Map<Item, Integer> stock) {
+        Map<Item, Integer> items = new LinkedHashMap<>();
+        if (!stock.isEmpty() && !canCraftNow(player)) {
+            SupplyPlanner.Plan<Item> plan = plan(player, new Sources(player, config, waypoints, unavailable.keySet(), usable),
+                    CraftingJob.carried(player), stock.keySet());
+            if (plan != null) {
+                plan.gather().forEach((i, count) -> {
+                    if (stock.containsKey(i)) {
+                        items.put(i, Math.min(count, stock.get(i)));
+                    }
+                });
+            }
+        }
+        return items;
     }
 
     private String problem(SupplyPlanner.Plan<Item> plan) {
@@ -151,12 +192,12 @@ final class SupplyJob implements Job {
 
     /** What has to be gathered, such as "3 Raw Iron, 2 Oak Log", or nothing. */
     String shopping(LocalPlayer player) {
-        return canCraftNow(player) ? "" : list(plan(player, new Sources(player, config, unavailable.keySet())).gather());
+        return canCraftNow(player) ? "" : list(plan(player, new Sources(player, config, waypoints, unavailable.keySet(), usable)).gather());
     }
 
     /** How many slots the raw materials take up. */
     int stacks(LocalPlayer player) {
-        SupplyPlanner.Plan<Item> plan = canCraftNow(player) ? null : plan(player, new Sources(player, config, unavailable.keySet()));
+        SupplyPlanner.Plan<Item> plan = canCraftNow(player) ? null : plan(player, new Sources(player, config, waypoints, unavailable.keySet(), usable));
         return plan == null ? 0 : plan.gather().entrySet().stream()
                 .mapToInt(e -> (e.getValue() - 1) / new ItemStack(e.getKey()).getMaxStackSize() + 1).sum();
     }
@@ -184,8 +225,9 @@ final class SupplyJob implements Job {
     }
 
     @Override
-    public boolean keeps(Item item) {
-        return part != null && part.keeps(item);
+    public int reserved(Item what) {
+        // Also what was gathered earlier, not only what is being gathered now.
+        return what == item ? Integer.MAX_VALUE : Math.max(reserved.getOrDefault(what, 0), part == null ? 0 : part.reserved(what));
     }
 
     @Override
@@ -226,12 +268,13 @@ final class SupplyJob implements Job {
             craft(client, item, amount - made);
             return;
         }
-        Sources sources = new Sources(player, config, unavailable.keySet());
+        Sources sources = new Sources(player, config, waypoints, unavailable.keySet(), usable);
         SupplyPlanner.Plan<Item> plan = plan(player, sources);
         if (plan == null || !plan.isPossible()) {
             stop(client, plan == null ? "I can't make it." : problem(plan));
             return;
         }
+        reserved = plan.used();
         SupplyPlanner.Task<Item> task = plan.tasks().get(0);
         if (task.gather().isEmpty()) {
             if (task.input() == null) {
@@ -245,7 +288,7 @@ final class SupplyJob implements Job {
             return;
         }
         // While getting something, get enough of it for everything.
-        Item next = task.gather().keySet().stream().filter(sources::isReady).findFirst()
+        Item next = task.gather().keySet().stream().filter(sources::isReady).min(Comparator.comparingDouble(sources::cost))
                 .orElse(task.gather().keySet().iterator().next());
         gather(client, player, sources, next, plan.gather().get(next));
     }
@@ -296,14 +339,22 @@ final class SupplyJob implements Job {
         }
         part = sources.gather(walker, config, waypoints, what, before + count, usable, reason -> {
             finishPart();
-            if (reason == null) {
+            boolean more = MiningJob.carried(player, Set.of(what)) > before;
+            if (reason == null && more) {
                 trouble = 0;
+            } else if (reason == null) {
+                if (++trouble > MAX_TROUBLE) {
+                    unavailable.put(what, "What I break doesn't give any.");
+                }
             } else if (reason.startsWith("Your inventory is full")) {
                 stop(client, reason);
-            } else if (MiningJob.carried(player, Set.of(what)) <= before || ++trouble > MAX_TROUBLE) {
+            } else if (!more || ++trouble > MAX_TROUBLE) {
                 unavailable.put(what, reason);
             }
         });
+        if (part instanceof MiningJob mining && new ItemStack(what).is(ItemTags.LOGS)) {
+            mining.oneTree();
+        }
     }
 
     /** Takes along the crafting table that was placed here, since the next one is needed somewhere else. */

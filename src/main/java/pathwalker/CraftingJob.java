@@ -3,6 +3,7 @@ package pathwalker;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -62,6 +63,8 @@ final class CraftingJob implements Job {
 
     private final Deque<CraftPlanner.Step<Item>> steps = new ArrayDeque<>();
     private MiningJob wood;
+    /** What is carried and will be used up. */
+    private final Map<Item, Integer> reserved = new HashMap<>();
     private Stage stage = Stage.FILL;
     private int timer;
     private int pause;
@@ -124,6 +127,11 @@ final class CraftingJob implements Job {
     }
 
     @Override
+    public int reserved(Item what) {
+        return what == item || wood != null && wood.reserved(what) > 0 ? Integer.MAX_VALUE : reserved.getOrDefault(what, 0);
+    }
+
+    @Override
     public void failed(String reason) {
         if (wood != null) {
             wood.failed(reason);
@@ -180,7 +188,10 @@ final class CraftingJob implements Job {
             stop(client, problem);
             return;
         }
-        CraftPlanner.Plan<Item> plan = planner.plan(item, amount - made, carried(player));
+        Map<Item, Integer> carried = carried(player);
+        CraftPlanner.Plan<Item> plan = planner.plan(item, amount - made, carried);
+        reserved.clear();
+        carried.forEach((i, count) -> reserved.put(i, count - Math.min(count, plan.left().getOrDefault(i, 0))));
         if (table.isOpen() || plan.steps().stream().allMatch(s -> s.recipe().fits(2, 2))) {
             steps.addAll(plan.steps());
         } else {

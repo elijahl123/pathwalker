@@ -35,6 +35,7 @@ final class Chests {
     private static final int MAX_CENTERING = 20;
     private static final double CENTERED = 0.06;
     private static final int REACH = 5;
+    private static final int CLOSE = 8;
 
     /** A chest, or both halves of a large one. */
     record Chest(List<BlockPos> halves) {
@@ -108,7 +109,8 @@ final class Chests {
         return state.getBlock() instanceof ChestBlock && !state.is(Blocks.TRAPPED_CHEST);
     }
 
-    private static Chest at(Level level, BlockPos pos) {
+    /** The chest that this block is a part of. */
+    static Chest at(Level level, BlockPos pos) {
         BlockState state = level.getBlockState(pos);
         BlockPos other = state.getValue(ChestBlock.TYPE) == ChestType.SINGLE ? pos : ChestBlock.getConnectedBlockPos(pos, state);
         BlockState beside = level.getBlockState(other);
@@ -166,6 +168,15 @@ final class Chests {
         }
         if (opening) {
             return waitForMenu(player, chest);
+        }
+        BlockPos first = chest.halves.get(0);
+        if (!unreachable && client.level.getChunkSource().getChunkNow(first.getX() >> 4, first.getZ() >> 4) == null) {
+            // Too far away to see whether it is still there.
+            if (++trips > MAX_TRIPS) {
+                return fail();
+            }
+            walker.travel(client, new Target.Place("a chest", new Goal.Near(new Pos(first.getX(), first.getY(), first.getZ()), CLOSE)));
+            return Result.BUSY;
         }
         if (unreachable || !chest.isThere(player.level())
                 || chest.halves.stream().anyMatch(p -> ChestBlock.isChestBlockedAt(player.level(), p))) {

@@ -134,6 +134,9 @@ It places nothing in protected areas, never directly into lava, and not just to 
 When you are 12 blocks or more below the open air and the destination is at the surface at least 16 blocks away, it first
 finds the best way out and then travels above ground.
 
+While it crafts or builds, it doesn't place what it still needs for that, such as the cobblestone for a furnace. It digs its
+way out instead. Only when there is no other way does it use them, and then it gets more.
+
 ## What breaking costs
 
 Routes are compared by time. `/goto set breakcost` multiplies the time that breaking a block takes in that comparison: with 5
@@ -202,6 +205,8 @@ Once it has begun a vein or a tree, it finishes everything that is connected to 
 another one, unless it has enough or can't get to the rest. If the top of a tree is out of reach and you carry nothing to climb
 on, it digs up some dirt nearby first.
 
+If something much closer comes into sight on the way, it goes there instead.
+
 It leaves blocks that touch lava, that would drop you further than `maxfall`, or that would bring sand down on your head.
 Blocks on the never-break list are never mined.
 
@@ -234,6 +239,7 @@ enough. At 3 hearts it stops where it is and does not return, so watch it at nig
 Parts you don't carry, such as planks and sticks, are made from what you do carry. The amount is rounded up to what the
 recipe gives. If something is missing, it lists what it will get and then goes out for it:
 
+- When any wood will do, it goes to the nearest tree of any kind, and looks again after each tree.
 - It chops trees, digs stone, sand, clay and other natural blocks, mines ores and picks flowers and the like. It mines in the
   Nether and the End only what is found there, while you are there.
 - It makes the pickaxe that an ore needs first, so `/craft iron_pickaxe` works with an empty inventory.
@@ -281,12 +287,18 @@ work: open such a file in WorldEdit and save it again. A name with a folder or a
 
 `/build schematic` puts the middle of the building at the waypoint and its lowest layer at the waypoint's height. Then it
 
-1. checks which materials you carry and tells you at once if there are some that it can't get. It builds the rest without
-   them. Once you have them, give the same command again.
-2. gathers and crafts what is missing, in the same way as `/craft`. If that is more than fits in your inventory, it makes
+1. checks which materials you carry. If something is missing, it looks into the chests in the protected area around the
+   waypoint (see `/wp protect`) and uses what it finds there, also to craft the rest. So you can put materials there
+   before you start, or go on later without carrying them.
+2. tells you if there are things that it can't get. It builds the rest without them. Once you have them, carry them or put
+   them in one of those chests and give the same command again.
+3. gathers and crafts what is still missing, in the same way as `/craft`. If that is more than fits in your inventory, it makes
    chests, places them next to the building and keeps the materials there.
-3. clears the ground, builds layer by layer from the bottom and climbs on dirt or similar blocks, which it takes away in
+4. clears the ground, builds layer by layer from the bottom and climbs on dirt or similar blocks, which it takes away in
    the end. The chests stay.
+
+From your own chests it only takes what the building needs. It doesn't look into trapped chests, barrels, shulker boxes or
+chests more than 20 blocks above or below the waypoint, and it leaves named, enchanted and worn items alone.
 
 It only clears away natural blocks. If something else is in the way it says so and doesn't build. When it stops for any reason, the
 same command goes on where it was, also after a restart. In creative mode it needs no materials.

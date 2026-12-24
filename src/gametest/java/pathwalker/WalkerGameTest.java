@@ -56,6 +56,7 @@ public class WalkerGameTest implements FabricClientGameTest {
     private TestSingleplayerContext world;
     private final List<String> failures = new ArrayList<>();
     private int passed;
+    private long stonesPlaced;
     private float lowestHealth;
     private int lowestAir;
     /** Something to do once during the next run, when the player has come this far along x. */
@@ -609,6 +610,59 @@ public class WalkerGameTest implements FabricClientGameTest {
             at("back home", -9, Y + 1, 0);
         });
 
+        scenario("materials are not used to climb", () -> {
+            // At the bottom of a pit, with only just enough stone for the furnace.
+            fill(-14, 1, -14, 14, 5, 14, "stone");
+            fill(-6, 1, -1, -4, 5, 1, "air");
+            fill(-14, 5, -14, 14, 5, 14, "grass_block");
+            fill(-6, 5, -1, -4, 5, 1, "air");
+            tree("oak", 6, 6, 0);
+            server("tp @p -4.5 101 0.5");
+            server("give @p minecraft:cobblestone 8");
+            server("give @p minecraft:wooden_pickaxe");
+            watch = () -> stonesPlaced = Math.max(stonesPlaced, blocks("cobblestone", -14, 1, -14, 14, 12, 14));
+            stonesPlaced = 0;
+            go("materials are not used to climb", "craft furnace", 3000);
+            check("a furnace", carried("furnace") == 1);
+            check("no cobblestone was placed, but " + stonesPlaced, stonesPlaced == 0);
+            watch = null;
+        });
+        scenario("materials bridge a gap when nothing else can", () -> {
+            fill(-14, 0, -14, 14, 0, 14, "air");
+            fill(-14, 0, -2, -4, 0, 2, "bedrock");
+            fill(4, 0, -2, 14, 0, 2, "bedrock");
+            tree("oak", 10, 1, 0);
+            server("tp @p -8.5 101 0.5");
+            server("give @p minecraft:cobblestone 20");
+            go("materials bridge a gap when nothing else can", "craft furnace", 3000);
+            check("a furnace from the other side", carried("furnace") == 1);
+        });
+        scenario("nearest kind of tree", () -> {
+            meadow();
+            // The logs of a house, which are not for cutting.
+            fill(-3, 1, 5, -3, 3, 5, "oak_log");
+            tree("oak", 12, 1, -8);
+            tree("birch", -9, 1, 0);
+            tree("spruce", -9, 1, -9);
+            // Three logs are needed, and each tree has two.
+            go("nearest kind of tree", "craft chest", 3000);
+            check("a chest", carried("chest") == 1);
+            check("the house stays", blocks("oak_log", -3, 1, 5, -3, 3, 5) == 3);
+            check("the birch was cut", blocks("birch_log", -14, 1, -14, 14, 6, 14) == 0);
+            check("then the spruce", blocks("spruce_log", -14, 1, -14, 14, 6, 14) < 2);
+            check("the far oak stays", blocks("oak_log", 12, 1, -8, 12, 6, -8) == 2);
+        });
+        scenario("a nearer tree comes into sight", () -> {
+            fill(14, 0, -2, 60, 0, 2, "stone");
+            tree("oak", 58, 1, 0);
+            server("tp @p -11.5 101 0.5");
+            surpriseAt = -6;
+            surprise = () -> tree("oak", 20, 1, 0);
+            go("a nearer tree comes into sight", "mine oak_log 1", 2000);
+            check("the nearer one was cut", blocks("oak_log", 20, 1, 0, 20, 3, 0) == 1);
+            check("the far one stays", blocks("oak_log", 58, 1, 0, 58, 3, 0) == 2);
+            fill(14, 0, -2, 60, 6, 2, "air");
+        });
         scenario("mine one tree after the other", () -> {
             meadow();
             grove(new int[][] {{5, 0, 6}, {5, 5, 5}, {9, 2, 6}, {-6, -4, 5}, {1, -8, 6}});
@@ -1456,6 +1510,26 @@ public class WalkerGameTest implements FabricClientGameTest {
             command("wp protect home off");
         });
 
+        scenario("build keeps its stone", () -> {
+            meadow();
+            // The stone for the furnace lies at the bottom of a pit, and the dirt was used up.
+            fill(5, -5, -13, 13, 0, -5, "bedrock");
+            fill(6, -4, -12, 12, 0, -6, "sandstone");
+            fill(8, -3, -10, 10, 0, -8, "air");
+            fill(8, -4, -10, 10, -4, -8, "stone");
+            server("tp @p 0.5 101 9.5");
+            for (String item : List.of("oak_planks 84", "oak_log 12", "chest 2", "crafting_table", "oak_door", "white_bed",
+                    "stone_pickaxe")) {
+                server("give @p minecraft:" + item);
+            }
+            command("wp add home 0 101 2");
+            stonesPlaced = 0;
+            watch = () -> stonesPlaced = Math.max(stonesPlaced, blocks("cobblestone", -14, -5, -14, 14, 12, 14));
+            go("build keeps its stone", "build starter_home home", 6000);
+            watch = null;
+            house("home with a mined furnace", 0, 1, 2);
+            check("no stone of the furnace was placed, but " + stonesPlaced, stonesPlaced == 0);
+        });
         scenario("build in creative mode", () -> {
             meadow();
             server("gamemode creative @p");
@@ -1587,6 +1661,61 @@ public class WalkerGameTest implements FabricClientGameTest {
             command("wp protect home off");
         });
 
+        scenario("schematic out of chests", () -> {
+            meadow();
+            SchematicFiles.Design shed = new SchematicFiles.Design().box(0, 0, 0, 4, 2, 4, "bricks").box(1, 0, 1, 3, 2, 3, "air")
+                    .box(0, 3, 0, 4, 3, 4, "oak_slab[type=bottom]").box(2, 0, 4, 2, 1, 4, "air").at(1, 0, 1, "glowstone");
+            shed.blocks.values().removeIf(BlockState::isAir);
+            SchematicFiles.write("test/shed.schem", shed);
+            server("setblock 10 101 10 minecraft:chest");
+            server("setblock -10 101 9 minecraft:chest[facing=north,type=left]");
+            server("setblock -9 101 9 minecraft:chest[facing=north,type=right]");
+            server("setblock 13 101 -13 minecraft:chest");
+            store(10, 1, 10, 3, "bricks", 30);
+            store(10, 1, 10, 7, "diamond", 5);
+            store(-10, 1, 9, 2, "bricks", 64);
+            // The slabs and the table for them have to be made of these.
+            store(-9, 1, 9, 20, "oak_log", 16);
+            store(-9, 1, 9, 21, "glowstone", 1);
+            store(13, 1, -13, 0, "bricks", 64);
+            server("give @p minecraft:dirt 40");
+            command("wp add home 0 101 -5");
+            command("wp protect home 11 16");
+            go("schematic out of chests", "build schematic \"test/shed.schem\" home", 9000);
+            built("shed", shed, "test/shed.schem", 0, 0, 1, -5);
+            check("diamonds stay " + stored(10, 1, 10), stored(10, 1, 10).getOrDefault("diamond", 0) == 5);
+            check("chests outside the area are left alone", stored(13, 1, -13).equals(Map.of("bricks", 64)));
+            check("no chest of its own", blocks("chest", -14, 1, -14, 14, 5, 14) == 4);
+            command("wp protect home off");
+        });
+        scenario("schematic goes on out of chests", () -> {
+            meadow();
+            SchematicFiles.Design wall = new SchematicFiles.Design().box(0, 0, 0, 9, 1, 2, "bricks").at(4, 1, 1, "glowstone");
+            SchematicFiles.write("test/wall.schem", wall);
+            // Far enough from the site that it has to come back.
+            fill(14, 0, -2, 50, 0, 2, "stone");
+            server("setblock 48 101 0 minecraft:chest");
+            supply(wall);
+            command("wp add home 0 101 -5");
+            command("wp protect home 50");
+            command("build schematic \"test/wall.schem\" home");
+            context.waitTicks(250);
+            command("build stop");
+            long before = blocks("bricks", -14, 1, -14, 14, 4, 14);
+            check("stopped half way at " + before, before > 5 && before < 55);
+            // The rest is in the chest now, and there is only one free slot to carry it in.
+            server("clear @p");
+            store(48, 1, 0, 0, "bricks", 64);
+            store(48, 1, 0, 1, "glowstone", 1);
+            for (int i = 0; i < 35; i++) {
+                server("item replace entity @p " + (i < 9 ? "hotbar." + i : "inventory." + (i - 9)) + " with minecraft:diamond_hoe");
+            }
+            go("schematic goes on out of chests", "build schematic \"test/wall.schem\" home", 5000);
+            built("wall", wall, "test/wall.schem", 0, 0, 1, -5);
+            check("own things stay", carried("diamond_hoe") == 35);
+            command("wp protect home off");
+            fill(14, 0, -2, 50, 1, 2, "air");
+        });
         scenario("schematic goes on where it stopped", () -> {
             meadow();
             SchematicFiles.Design arch = new SchematicFiles.Design().box(0, 0, 0, 1, 7, 1, "bricks").box(7, 0, 0, 8, 7, 1, "bricks")
@@ -2594,6 +2723,12 @@ public class WalkerGameTest implements FabricClientGameTest {
     private void behind(Supplier<Screen> screen) {
         context.setScreen(screen);
         context.waitTicks(2);
+    }
+
+    /** A small tree with two logs. */
+    private void tree(String kind, int x, int y, int z) {
+        fill(x - 1, y + 2, z - 1, x + 1, y + 2, z + 1, kind + "_leaves");
+        fill(x, y, z, x, y + 1, z, kind + "_log");
     }
 
     /** Trees that are always the same: x, z and how many logs high. */

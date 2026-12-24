@@ -111,6 +111,7 @@ final class MiningJob implements Job {
     /** Why mining ended before the amount was reached, or null. */
     private String ended;
     private boolean announced;
+    private boolean oneTree;
     private boolean homeFailed;
     /** Whether a block was left because the player can't hold their breath for that long. */
     private boolean tooDeep;
@@ -158,7 +159,13 @@ final class MiningJob implements Job {
         this.target = new Target.Block(name, this::wanted, p -> isOutside(waypoints, p) && usable.test(p), config.maxRange);
     }
 
-    private static boolean isOutside(Waypoints waypoints, Pos p) {
+    /** Has the job end after each tree, since another kind may be closer by then. */
+    MiningJob oneTree() {
+        oneTree = true;
+        return this;
+    }
+
+    static boolean isOutside(Waypoints waypoints, Pos p) {
         return waypoints.protecting(Minecraft.getInstance()).stream().noneMatch(w -> w.protects(p.x(), p.z()));
     }
 
@@ -196,11 +203,13 @@ final class MiningJob implements Job {
     }
 
     @Override
-    public boolean keeps(Item item) {
-        if (climbing != null && climbing.keeps(item)) {
-            return true;
+    public int reserved(Item item) {
+        if (climbing != null && climbing.reserved(item) > 0) {
+            return Integer.MAX_VALUE;
         }
-        return items != null ? items.contains(item) : item instanceof BlockItem i && blocks.contains(i.getBlock());
+        boolean mine = items != null ? items.contains(item)
+                : item instanceof BlockItem i && blocks.contains(i.getBlock()) || blocks.stream().anyMatch(b -> Drops.of(b) == item);
+        return mine ? Integer.MAX_VALUE : 0;
     }
 
     @Override
@@ -299,6 +308,10 @@ final class MiningJob implements Job {
         if (!isEnough() && ended == null && finishGroup(client, player)) {
             return;
         }
+        if (oneTree && mined > 0 && !isEnough() && ended == null) {
+            then.accept(null);
+            return;
+        }
         if (!isEnough() && ended == null) {
             target.prefer(List.of());
             trip = Trip.BLOCKS;
@@ -393,7 +406,7 @@ final class MiningJob implements Job {
     /** Fetches dirt from close by when the top of the tree is out of reach and there is nothing to climb on. */
     private boolean getDirt(Minecraft client, LocalPlayer player) {
         int top = group.stream().mapToInt(BlockPos::getY).max().orElseThrow();
-        int missing = Math.min(MAX_CLIMB, top - LOG_REACH - (stuck ? Math.min(base, player.getBlockY()) : player.getBlockY()) + (stuck ? SPARE_DIRT : 0)) - Scaffold.count(player, config, this::keeps);
+        int missing = Math.min(MAX_CLIMB, top - LOG_REACH - (stuck ? Math.min(base, player.getBlockY()) : player.getBlockY()) + (stuck ? SPARE_DIRT : 0)) - Scaffold.count(player, config, this::reserved);
         if (missing <= 0 || climbs >= MAX_CLIMBS || !config.placing || !config.breaking || player.getAbilities().instabuild
                 || config.placeableBlocks.stream().noneMatch(n -> BlockMatcher.matcher(n).test(Blocks.DIRT.defaultBlockState()))) {
             return false;

@@ -37,9 +37,9 @@ interface Job {
         return false;
     }
 
-    /** Whether this must not be used up by placing it on the way. */
-    default boolean keeps(Item item) {
-        return false;
+    /** How many of these that the player carries must not be used up by placing them on the way. */
+    default int reserved(Item item) {
+        return 0;
     }
 
     /** An area in which nothing may be dug out while travelling, or null. */
