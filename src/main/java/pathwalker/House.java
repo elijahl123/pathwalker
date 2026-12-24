@@ -250,7 +250,7 @@ final class House {
     }
 
     /** Whether a block is part of the landscape, as opposed to something that a player may have put there. */
-    private static boolean isNatural(Level level, BlockPos p, BlockState state) {
+    static boolean isNatural(Level level, BlockPos p, BlockState state) {
         if (state.is(BlockTags.LOGS)) {
             return CraftingJob.isTree(level, new Pos(p.getX(), p.getY(), p.getZ()));
         }

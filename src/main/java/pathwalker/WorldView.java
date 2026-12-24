@@ -39,6 +39,7 @@ final class WorldView implements CellSource {
     private final LocalPlayer player;
     private final Predicate<BlockState> keep;
     private final List<Waypoints.Waypoint> areas;
+    private final Zone zone;
     private final boolean canBreak;
     private final double breakCost;
     private final boolean wearCost;
@@ -50,13 +51,15 @@ final class WorldView implements CellSource {
 
     /**
      * @param areas  waypoints around which nothing may be broken
+     * @param zone   a place with rules of its own, or null
      * @param target blocks being walked to, which must not be dug through on the way
      */
-    WorldView(LocalPlayer player, Config config, List<Waypoints.Waypoint> areas, Predicate<BlockState> target) {
+    WorldView(LocalPlayer player, Config config, List<Waypoints.Waypoint> areas, Zone zone, Predicate<BlockState> target) {
         this.level = player.level();
         this.player = player;
         this.canBreak = config.breaking && player.mayBuild();
         this.areas = areas;
+        this.zone = zone;
         this.breakCost = config.breakCost;
         this.wearCost = config.wearCost;
         this.keep = target.or(protection(config));
@@ -151,7 +154,7 @@ final class WorldView implements CellSource {
             cell = describe(state, cursor);
             byState.put(state, cell);
         }
-        return isInArea(x, z) ? cell.unbreakable() : cell;
+        return isOffLimits(cursor) ? cell.unbreakable() : cell;
     }
 
     @Override
@@ -159,7 +162,7 @@ final class WorldView implements CellSource {
         BlockPos pos = new BlockPos(x, y, z), floor = pos.below();
         BlockState below = level.getBlockState(floor);
         // Water goes inside a block that can hold it, such as leaves, which leaves nothing to land in.
-        return !isInArea(x, z) && level.getBlockState(pos).isAir() && below.isCollisionShapeFullBlock(level, floor)
+        return !isInArea(x, z) && (zone == null || !zone.contains(pos)) && level.getBlockState(pos).isAir() && below.isCollisionShapeFullBlock(level, floor)
                 && !(below.getBlock() instanceof LiquidBlockContainer)
                 && !level.environmentAttributes().getValue(EnvironmentAttributes.WATER_EVAPORATES, pos);
     }
@@ -168,7 +171,8 @@ final class WorldView implements CellSource {
     public boolean canPlace(int x, int y, int z) {
         BlockPos pos = new BlockPos(x, y, z);
         BlockState state = level.getBlockState(pos);
-        return y >= level.getMinY() && y <= level.getMaxY() && !isInArea(x, z) && state.canBeReplaced()
+        return y >= level.getMinY() && y <= level.getMaxY() && state.canBeReplaced()
+                && (zone != null && zone.contains(pos) ? zone.mayPlace(pos) : !isInArea(x, z))
                 && get(x, y, z).passable() && !get(x, y, z).danger() && !get(x, y, z).climbable();
     }
 
@@ -181,7 +185,11 @@ final class WorldView implements CellSource {
 
     /** Whether the settings or a protected area forbid breaking this block. */
     boolean isProtected(BlockState state, BlockPos pos) {
-        return keep.test(state) || isInArea(pos.getX(), pos.getZ());
+        return keep.test(state) || isOffLimits(pos);
+    }
+
+    private boolean isOffLimits(BlockPos pos) {
+        return zone != null && zone.contains(pos) ? !zone.mayBreak(pos) : isInArea(pos.getX(), pos.getZ());
     }
 
     private boolean isInArea(int x, int z) {

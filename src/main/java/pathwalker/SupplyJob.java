@@ -7,6 +7,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
@@ -42,6 +44,9 @@ final class SupplyJob implements Job {
     private final Recipes recipes;
     private final Item item;
     private final int amount;
+    private final Predicate<Pos> usable;
+    /** Called at the end instead of telling the player, or null. */
+    private final Consumer<String> then;
     /** What was looked for in vain, with the reason. */
     private final Map<Item, String> unavailable = new LinkedHashMap<>();
     private Job part;
@@ -52,12 +57,25 @@ final class SupplyJob implements Job {
     private String announced = "";
 
     SupplyJob(Walker walker, Config config, Waypoints waypoints, Recipes recipes, Item item, int amount) {
+        this(walker, config, waypoints, recipes, item, amount, p -> true, null);
+    }
+
+    /**
+     * Crafting as a part of another job.
+     *
+     * @param usable which blocks may be mined for it
+     * @param then   called at the end, with the reason if it ended early or else null
+     */
+    SupplyJob(Walker walker, Config config, Waypoints waypoints, Recipes recipes, Item item, int amount,
+              Predicate<Pos> usable, Consumer<String> then) {
         this.walker = walker;
         this.config = config;
         this.waypoints = waypoints;
         this.recipes = recipes;
         this.item = item;
         this.amount = amount;
+        this.usable = usable;
+        this.then = then;
     }
 
     // Planning
@@ -136,7 +154,14 @@ final class SupplyJob implements Job {
         return canCraftNow(player) ? "" : list(plan(player, new Sources(player, config, unavailable.keySet())).gather());
     }
 
-    private static String list(Map<Item, Integer> items) {
+    /** How many slots the raw materials take up. */
+    int stacks(LocalPlayer player) {
+        SupplyPlanner.Plan<Item> plan = canCraftNow(player) ? null : plan(player, new Sources(player, config, unavailable.keySet()));
+        return plan == null ? 0 : plan.gather().entrySet().stream()
+                .mapToInt(e -> (e.getValue() - 1) / new ItemStack(e.getKey()).getMaxStackSize() + 1).sum();
+    }
+
+    static String list(Map<Item, Integer> items) {
         return items.entrySet().stream().map(e -> e.getValue() + " " + Recipes.name(e.getKey()))
                 .collect(Collectors.joining(", "));
     }
@@ -190,6 +215,10 @@ final class SupplyJob implements Job {
         }
         walker.rest(client);
         if (made >= amount) {
+            if (then != null) {
+                then.accept(null);
+                return;
+            }
             walker.done(client, "Crafted " + made + " " + Recipes.name(item) + ".");
             return;
         }
@@ -222,6 +251,10 @@ final class SupplyJob implements Job {
     }
 
     private void stop(Minecraft client, String reason) {
+        if (then != null) {
+            then.accept(reason);
+            return;
+        }
         walker.stop(client, (made > 0 ? "Crafted " + made + " of " + amount + " " + Recipes.name(item) + ". " : "") + reason);
     }
 
@@ -261,7 +294,7 @@ final class SupplyJob implements Job {
             announced = news;
             Walker.say(client, news);
         }
-        part = sources.gather(walker, config, waypoints, what, before + count, reason -> {
+        part = sources.gather(walker, config, waypoints, what, before + count, usable, reason -> {
             finishPart();
             if (reason == null) {
                 trouble = 0;

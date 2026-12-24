@@ -38,6 +38,10 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/craft ladder 9` | Craft at least 9 |
 | `/craft stop` | Take back control |
 | `/build starter_home home` | Build a small house at the waypoint `home`, getting whatever is missing |
+| `/build schematic house.schem home` | Build a schematic at the waypoint `home`, getting whatever is missing |
+| `/build schematic house.schem home rotate 90` | The same, turned by 90, 180 or 270 degrees |
+| `/build schematics` | List the schematics you have |
+| `/build materials house.schem` | List what a schematic takes |
 | `/build stop` | Take back control. The same command goes on later |
 | `/wp add home` | Save where you stand. Add coordinates to save another place |
 | `/wp protect home 20` | Break nothing within 20 blocks east, west, north and south of it, at any height |
@@ -68,7 +72,7 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/goto set pauseonscreen true` | Wait while any screen is open, also your inventory or the chat |
 | `/goto set closedoors false` | Leave doors and gates open after going through |
 | `/goto set path false` | Hide the route drawn on screen |
-| `/goto set maxfall 3` | Longest drop onto land, 1 to 20 blocks. Above 3 will hurt |
+| `/goto set maxfall 3` | Longest drop onto land, 1 to 20 blocks. Above 3 will hurt. When stuck somewhere high up with 7 hearts or more, it drops up to 3 further |
 | `/goto set range 500` | Only look for blocks and mobs within this many blocks, 16 or more |
 | `/goto set range unlimited` | No limit, which is the default |
 
@@ -194,6 +198,10 @@ another one that works, it uses the other. With Silk Touch only, it counts the o
 drops is chosen from your inventory. Mining ends early when nothing is left to find, no suitable tool is left or your
 inventory is full, and then it still returns to the waypoint. It does not return when you stop it or your health gets low.
 
+Once it has begun a vein or a tree, it finishes everything that is connected to it, also across corners, before it goes to
+another one, unless it has enough or can't get to the rest. If the top of a tree is out of reach and you carry nothing to climb
+on, it digs up some dirt nearby first.
+
 It leaves blocks that touch lava, that would drop you further than `maxfall`, or that would bring sand down on your head.
 Blocks on the never-break list are never mined.
 
@@ -264,6 +272,27 @@ doesn't build. It works in the Overworld only.
 
 When it stops for any reason, give the same command again: it finishes what is there. There is no light inside, so
 place a torch to keep monsters from appearing.
+
+## Building from schematics
+
+Put the files in the folder `schematics` inside your game folder, on a Mac `~/Library/Application Support/minecraft/schematics`.
+It reads `.schem` (WorldEdit), `.litematic` (Litematica) and `.nbt` (structure blocks). The old `.schematic` format doesn't
+work: open such a file in WorldEdit and save it again. A name with a folder or a space in it goes in quotes.
+
+`/build schematic` puts the middle of the building at the waypoint and its lowest layer at the waypoint's height. Then it
+
+1. checks which materials you carry and tells you at once if there are some that it can't get. It builds the rest without
+   them. Once you have them, give the same command again.
+2. gathers and crafts what is missing, in the same way as `/craft`. If that is more than fits in your inventory, it makes
+   chests, places them next to the building and keeps the materials there.
+3. clears the ground, builds layer by layer from the bottom and climbs on dirt or similar blocks, which it takes away in
+   the end. The chests stay.
+
+It only clears away natural blocks. If something else is in the way it says so and doesn't build. When it stops for any reason, the
+same command goes on where it was, also after a restart. In creative mode it needs no materials.
+
+What it can't do: water and lava, what is inside chests, the text on signs, and mobs or paintings. A block that
+could only be placed from inside the ground may face another way than planned, and it tells you where.
 
 ## Protected areas
 

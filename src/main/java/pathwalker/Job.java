@@ -3,6 +3,7 @@ package pathwalker;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.Item;
 
 /** Something that takes several journeys, with other work in between. */
@@ -45,6 +46,14 @@ interface Job {
     default Waypoints.Waypoint site() {
         return null;
     }
+
+    /** Where the job has its own rules for what may be broken and placed on the way, or null. */
+    default Zone zone() {
+        return null;
+    }
+
+    /** Called when a block was placed on the way to walk on it. */
+    default void placed(BlockPos pos) { }
 
     /** Called when the job ends for any reason. */
     void close();

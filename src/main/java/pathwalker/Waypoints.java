@@ -124,11 +124,11 @@ final class Waypoints {
         return true;
     }
 
-    private static String currentDimension(Minecraft client) {
+    static String currentDimension(Minecraft client) {
         return client.level.dimension().identifier().toString();
     }
 
-    private static String world(Minecraft client) {
+    static String world(Minecraft client) {
         if (client.getSingleplayerServer() != null) {
             Path folder = client.getSingleplayerServer().getWorldPath(LevelResource.ROOT).normalize();
             return "world " + folder.getFileName();

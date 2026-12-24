@@ -20,21 +20,26 @@ import net.minecraft.world.phys.AABB;
 final class Pickup {
     /** Dropped items can be picked up after half a second. */
     static final int DROP_TICKS = 14;
-    private static final int RADIUS = 6;
+    static final int RADIUS = 6;
     private static final int MAX_TRIPS = 2;
 
     private final Walker walker;
     private final int radius;
+    private final int below;
     private final List<BlockPos> places = new ArrayList<>();
     private final Map<Integer, Integer> trips = new HashMap<>();
     private ItemEntity current;
 
     Pickup(Walker walker) {
-        this(walker, RADIUS);
+        this(walker, RADIUS, 0);
     }
 
-    /** @param radius how far from the places to look */
-    Pickup(Walker walker, int radius) {
+    /**
+     * @param radius how far from the places to look
+     * @param below  how much further to look below them, for what falls from high up
+     */
+    Pickup(Walker walker, int radius, int below) {
+        this.below = below;
         this.walker = walker;
         this.radius = radius;
     }
@@ -87,7 +92,7 @@ final class Pickup {
         Inventory inventory = player.getInventory();
         Set<ItemEntity> items = new HashSet<>();
         for (BlockPos p : places) {
-            items.addAll(player.level().getEntitiesOfClass(ItemEntity.class, new AABB(p).inflate(radius),
+            items.addAll(player.level().getEntitiesOfClass(ItemEntity.class, new AABB(p).inflate(radius).expandTowards(0, -below, 0),
                     item -> item.isAlive() && fitting == (inventory.getFreeSlot() >= 0
                             || inventory.getSlotWithRemainingSpace(item.getItem()) >= 0)));
         }

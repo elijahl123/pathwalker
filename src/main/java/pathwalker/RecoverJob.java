@@ -23,7 +23,7 @@ final class RecoverJob implements Job {
     RecoverJob(Walker walker, Waypoints.Waypoint place) {
         this.walker = walker;
         this.place = place;
-        this.pickup = new Pickup(walker, SCATTER);
+        this.pickup = new Pickup(walker, SCATTER, 0);
         pickup.add(new BlockPos(place.x(), place.y(), place.z()));
     }
 

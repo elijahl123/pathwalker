@@ -27,6 +27,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.item.FallingBlockEntity;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
@@ -61,6 +62,11 @@ final class Walker {
     /** Targets this close, in ticks of travel, first get a search for the very fastest path. */
     private static final double CLOSE = 200;
     private static final int CLOSE_NODES = 30_000;
+    /** With fewer positions than this within reach the player is stuck. */
+    private static final int ISLAND = 500;
+    /** How many blocks deeper to fall then, and how much health that takes to try. */
+    private static final int DEEPER = 3;
+    private static final float HEALTHY = 14;
     /** Steps left on a path that stops short of the goal when the search for the next part begins. */
     private static final int AHEAD = 40;
     /** How far ahead of the player the next part begins, so that it is ready when the player gets there. */
@@ -501,6 +507,12 @@ final class Walker {
         return true;
     }
 
+    /** Whether there are only a few places to go to, such as on top of a pillar, and a deeper fall would do little harm. */
+    private boolean isStranded(LocalPlayer player) {
+        return search.status() == Search.Status.NO_PATH && !search.sawUnloaded() && search.expanded() < ISLAND
+                && skills.maxFall() <= config.maxFall && player.getHealth() >= HEALTHY && !(target instanceof Target.Perch);
+    }
+
     private Skills skills(LocalPlayer player) {
         boolean unhurt = player.getAbilities().invulnerable;
         return new Skills(unhurt ? 100 : config.maxFall, config.bucket && !unhurt && BucketLanding.ready(player),
@@ -554,9 +566,16 @@ final class Walker {
         if (search.advance(SEARCH_NANOS) == Search.Status.RUNNING) {
             return;
         }
-        if (search.status() == Search.Status.LIMIT && search.maxNodes() == CLOSE_NODES
+        if (search.status() == Search.Status.LIMIT && target.limit() == 0 && search.maxNodes() == CLOSE_NODES
                 && search.expanded() >= CLOSE_NODES) {
             search = new Search(view, startOf(player), goal, skills, MAX_NODES, GREED);
+            return;
+        }
+        if (isStranded(player)) {
+            // A few hearts at most, and better than staying up there.
+            PathwalkerClient.LOGGER.info("Stuck at {}, so falls of {} blocks are fine", player.position(), config.maxFall + DEEPER);
+            skills = new Skills(config.maxFall + DEEPER, skills.bucket(), skills.parkour(), skills.maxSubmerged(), skills.refused(), skills.blocks());
+            search = new Search(view, startOf(player), goal, skills, search.maxNodes(), 1);
             return;
         }
         Path found = search.path();
@@ -640,7 +659,7 @@ final class Walker {
             }
             dodging = false;
             if (path.complete() || steps.size() - index > AHEAD) {
-                dodging = config.avoid && ++watchTicks >= WATCH && !(job instanceof HuntJob) && target.limit() == 0
+                dodging = config.avoid && ++watchTicks >= WATCH && !(job instanceof HuntJob) && target.isWary()
                         && Risks.around(player).isNewOn(path, index, player, risks);
                 if (watchTicks >= WATCH) {
                     // Don't search all the time when there is no way round.
@@ -742,7 +761,7 @@ final class Walker {
     /** The world for a new search, with the monsters that are there now. */
     private WorldView survey(LocalPlayer player) {
         // On a hunt there is no keeping away, and a short trip with a limit must not use that up on detours.
-        risks = config.avoid && !(job instanceof HuntJob) && target.limit() == 0 ? Risks.around(player) : Risks.NONE;
+        risks = config.avoid && !(job instanceof HuntJob) && target.isWary() ? Risks.around(player) : Risks.NONE;
         return look(player, target.keep()).avoiding(risks, level.getGameTime() < flowingUntil);
     }
 
@@ -889,10 +908,22 @@ final class Walker {
         }
         var piece = new House.Piece(spot, player.getMainHandItem().getItem(), s -> true, Set.of(), false);
         BlockHitResult hit = Placer.find(player, player.getEyePosition(), player.getBoundingBox(), piece, true);
+        if (hit == null && player.getMainHandItem().getItem() instanceof BlockItem item) {
+            // On top of a slab or a crafting table, for example.
+            Placement.Click click = Placement.find(player, player.getEyePosition(), 0, player.getBoundingBox(), new Placement.Wish(spot,
+                    item.getBlock().defaultBlockState(), player.getMainHandItem(), true), true);
+            if (click != null) {
+                press(keys.keyShift, !up || click.sneak());
+                hit = !click.sneak() || player.isShiftKeyDown() ? click.hit() : null;
+            }
+        }
         if (hit != null) {
             face(player, hit.getLocation());
             client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit);
             placeCooldown = PLACE_PAUSE;
+            if (job != null) {
+                job.placed(spot);
+            }
         }
     }
 
@@ -1268,7 +1299,7 @@ final class Walker {
         if (job != null && job.site() != null) {
             areas.add(job.site());
         }
-        return new WorldView(player, config, areas, keep);
+        return new WorldView(player, config, areas, job == null ? null : job.zone(), keep);
     }
 
     /** Whether the water is deep enough for the player's head to be under when standing on the ground. */

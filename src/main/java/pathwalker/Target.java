@@ -64,6 +64,11 @@ interface Target {
         return 0;
     }
 
+    /** Whether to go round monsters on the way. */
+    default boolean isWary() {
+        return limit() == 0;
+    }
+
     /** Whether getting there is worth using up blocks. */
     default boolean mayPlace() {
         return limit() == 0;
@@ -104,10 +109,35 @@ interface Target {
         }
     }
 
+    /** Like a spot, but worth putting up blocks for to get there. */
+    record Perch(String name, Goal goal) implements Target {
+        public Goal locate(LocalPlayer player) {
+            return goal;
+        }
+
+        public int limit() {
+            return 30_000;
+        }
+
+        public boolean mayPlace() {
+            return true;
+        }
+
+        public AABB marker(LocalPlayer player, Path path) {
+            Pos p = path.end();
+            return new AABB(new BlockPos(p.x(), p.y(), p.z()));
+        }
+    }
+
     final class Block implements Target {
         private static final int MAX_CANDIDATES = 64;
         private static final int MAX_SKIPS = 8;
         private static final int CHECK_TICKS = 20;
+        /** The feet can be this far below a block that is broken from right under it. */
+        private static final int MAX_DEPTH = 5;
+        /** Something close by that can't be reached within this many positions is not worth the search. */
+        private static final int MAX_AVOID = 12;
+        private static final int GROUP_NODES = 20_000;
         private final String name;
         private final Predicate<BlockState> matcher;
         private final Predicate<Pos> usable;
@@ -116,6 +146,11 @@ interface Target {
         /** Matches outside the loaded area. */
         private final List<Pos> far = new ArrayList<>();
         private List<Pos> found = List.of();
+        /** The blocks to go for before any others. */
+        private List<Pos> group = List.of();
+        private boolean grouped;
+        /** Places from which nothing of the group could be broken. */
+        private final Set<Pos> avoid = new HashSet<>();
         private SeedSearch seedSearch;
         private boolean looking;
         private int skips;
@@ -145,12 +180,64 @@ interface Target {
                 return null;
             }
             BlockPos from = player.blockPosition();
+            found = nearest(group.stream().filter(p -> !unreachable.contains(p) && !isGone(player, p)).toList(), from);
+            grouped = !found.isEmpty();
+            if (grouped) {
+                return touching(player);
+            }
             found = nearest(findLoaded((ClientLevel) player.level(), from), from);
             if (found.isEmpty()) {
                 far.removeIf(p -> unreachable.contains(p) || !usable.test(p) || isGone(player, p));
                 found = nearest(far, from);
             }
-            return found.isEmpty() ? null : new Goal.Touching(found);
+            return found.isEmpty() ? null : touching(player);
+        }
+
+        private Goal touching(LocalPlayer player) {
+            return new Goal.Touching(found, found.stream().map(p -> depth(player, p)).toList(), grouped ? avoid : Set.of());
+        }
+
+        /** How far below a block the feet may be to break it, when there is only air or more of the same in between. */
+        private int depth(LocalPlayer player, Pos p) {
+            int depth = Goal.Touching.DEPTH;
+            LevelChunk chunk = player.level().getChunkSource().getChunkNow(p.x() >> 4, p.z() >> 4);
+            while (chunk != null && depth < MAX_DEPTH) {
+                BlockState state = chunk.getBlockState(new BlockPos(p.x(), p.y() + 1 - depth, p.z()));
+                if (!state.isAir() && !matcher.test(state)) {
+                    break;
+                }
+                depth++;
+            }
+            return depth;
+        }
+
+        /** Has the rest of the group approached from elsewhere. False when this place was left out already. */
+        boolean avoid(BlockPos feet) {
+            return grouped && avoid.size() < MAX_AVOID && avoid.add(new Pos(feet.getX(), feet.getY(), feet.getZ()));
+        }
+
+        /** Sets the blocks to go for before any others. */
+        void prefer(List<Pos> group) {
+            this.group = group;
+            grouped = !group.isEmpty();
+        }
+
+        public int limit() {
+            return grouped ? GROUP_NODES : 0;
+        }
+
+        public boolean isWary() {
+            return true;
+        }
+
+        public boolean mayPlace() {
+            return true;
+        }
+
+        /** Those that can be broken from this place as far as the search knows. */
+        List<Pos> touched(BlockPos feet) {
+            return found.stream().filter(p -> p.x() == feet.getX() && p.z() == feet.getZ()
+                    && p.y() > feet.getY() && p.y() <= feet.getY() + MAX_DEPTH).toList();
         }
 
         public boolean lookFurther(Minecraft client) {
@@ -188,6 +275,10 @@ interface Target {
             return true;
         }
 
+        boolean isUsable(Pos p) {
+            return usable.test(p) && !unreachable.contains(p);
+        }
+
         /** Leaves this block out from now on. */
         void reject(Pos p) {
             unreachable.add(p);
@@ -196,6 +287,7 @@ interface Target {
         /** Something was found and used, so failing to reach others may start counting again. */
         void progressed() {
             skips = 0;
+            avoid.clear();
         }
 
         public boolean moved(LocalPlayer player) {

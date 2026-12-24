@@ -1,6 +1,8 @@
 package pathwalker.core;
 
+import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 
 public interface Goal {
     boolean reached(int x, int y, int z);
@@ -171,10 +173,22 @@ public interface Goal {
     /**
      * Body touching any one of these blocks: beside it, on top of it, below it or inside it. The closest target
      * comes first.
+     *
+     * @param depths how far below each of them the feet may be, when there is nothing in between
+     * @param avoid  places that turned out to be no good
      */
-    record Touching(List<Pos> targets) implements Goal {
+    record Touching(List<Pos> targets, List<Integer> depths, Set<Pos> avoid) implements Goal {
+        /** Without looking for free space, the head has to touch it. */
+        public static final int DEPTH = 2;
+
+        public Touching(List<Pos> targets) {
+            this(targets, Collections.nCopies(targets.size(), DEPTH), Set.of());
+        }
+
         public Touching {
             targets = List.copyOf(targets);
+            depths = List.copyOf(depths);
+            avoid = Set.copyOf(avoid);
             if (targets.isEmpty()) {
                 throw new IllegalArgumentException("no targets");
             }
@@ -185,10 +199,14 @@ public interface Goal {
         }
 
         public boolean reached(int x, int y, int z) {
-            for (Pos t : targets) {
+            if (!avoid.isEmpty() && avoid.contains(new Pos(x, y, z))) {
+                return false;
+            }
+            for (int i = 0; i < targets.size(); i++) {
+                Pos t = targets.get(i);
                 int side = Math.abs(t.x() - x) + Math.abs(t.z() - z);
                 int dy = t.y() - y;
-                if (side == 0 && dy >= -1 && dy <= 2 || side == 1 && (dy == 0 || dy == 1)) {
+                if (side == 0 && dy >= -1 && dy <= depths.get(i) || side == 1 && (dy == 0 || dy == 1)) {
                     return true;
                 }
             }
@@ -197,10 +215,12 @@ public interface Goal {
 
         public double estimate(int x, int y, int z) {
             double best = Double.POSITIVE_INFINITY;
-            for (Pos t : targets) {
+            for (int i = 0; i < targets.size(); i++) {
+                Pos t = targets.get(i);
+                int depth = depths.get(i);
                 int dx = Math.max(0, Math.abs(t.x() - x) - 1), dz = Math.max(0, Math.abs(t.z() - z) - 1);
                 int dy = t.y() - y;
-                int rest = dy > 2 ? dy - 2 : Math.min(dy + 1, 0);
+                int rest = dy > depth ? dy - depth : Math.min(dy + 1, 0);
                 best = Math.min(best, travel(dx, rest, dz));
             }
             return best;

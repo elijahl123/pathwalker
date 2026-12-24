@@ -27,6 +27,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
+import pathwalker.core.Pos;
 
 /** Where to get the materials for crafting: from blocks that occur in nature and from animals. */
 final class Sources {
@@ -185,10 +186,11 @@ final class Sources {
     /**
      * Gets an item until the player carries this many.
      *
-     * @param then called at the end, with the reason if there is not enough or else null
+     * @param usable which blocks may be mined
+     * @param then   called at the end, with the reason if there is not enough or else null
      */
     Job gather(Walker walker, Config config, Waypoints waypoints, Item item, int amount,
-               Consumer<String> then) {
+               Predicate<Pos> usable, Consumer<String> then) {
         String name = Recipes.name(item);
         Set<Block> from = harvestable(item);
         if (from.isEmpty()) {
@@ -199,6 +201,6 @@ final class Sources {
         Level level = player.level();
         boolean isWood = from.stream().allMatch(b -> b.defaultBlockState().is(BlockTags.LOGS));
         return new MiningJob(walker, config, waypoints, name, from, Set.of(item),
-                p -> !isWood || CraftingJob.isTree(level, p), amount, then);
+                p -> usable.test(p) && (!isWood || CraftingJob.isTree(level, p)), amount, then);
     }
 }
