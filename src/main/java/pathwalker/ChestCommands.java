@@ -1,0 +1,78 @@
+package pathwalker;
+
+import static net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal;
+import static pathwalker.GotoCommand.fail;
+import static pathwalker.GotoCommand.tell;
+
+import com.mojang.brigadier.CommandDispatcher;
+import com.mojang.brigadier.context.CommandContext;
+import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.commands.arguments.StringArgument;
+
+/** The /putaway and /sortchests commands. */
+final class ChestCommands {
+    private final Walker walker;
+    private final Waypoints waypoints;
+
+    private ChestCommands(Walker walker, Waypoints waypoints) {
+        this.walker = walker;
+        this.waypoints = waypoints;
+    }
+
+    static void register(CommandDispatcher<FabricClientCommandSource> dispatcher, Walker walker, Waypoints waypoints) {
+        ChestCommands commands = new ChestCommands(walker, waypoints);
+        dispatcher.register(literal("putaway")
+                .then(literal("stop").executes(c -> GotoCommand.stop(c, walker)))
+                .then(WaypointCommand.name(waypoints).executes(commands::putAway)));
+        dispatcher.register(literal("sortchests")
+                .then(literal("stop").executes(c -> GotoCommand.stop(c, walker)))
+                .then(WaypointCommand.name(waypoints).executes(commands::sort)));
+    }
+
+    private int putAway(CommandContext<FabricClientCommandSource> context) {
+        FabricClientCommandSource source = context.getSource();
+        Waypoints.Waypoint waypoint = area(context);
+        if (waypoint == null) {
+            return 0;
+        }
+        if (!PutAwayJob.hasWork(source.getPlayer())) {
+            return tell(source, "There is nothing to put away. What is in your hotbar stays with you.");
+        }
+        String name = StringArgument.getString(context, "name");
+        walker.start(source.getClient(), new PutAwayJob(walker, name, waypoint));
+        return tell(source, "Putting everything but your hotbar into the chests around " + name
+                + ". Use /putaway stop to take back control.");
+    }
+
+    private int sort(CommandContext<FabricClientCommandSource> context) {
+        Waypoints.Waypoint waypoint = area(context);
+        if (waypoint == null) {
+            return 0;
+        }
+        String name = StringArgument.getString(context, "name");
+        walker.start(context.getSource().getClient(), new SortJob(walker, name, waypoint));
+        return tell(context.getSource(), "Sorting the chests around " + name + ". Use /sortchests stop to take back control.");
+    }
+
+    /** The waypoint named in the command. Tells the player and returns null when its chests can't be used. */
+    private Waypoints.Waypoint area(CommandContext<FabricClientCommandSource> context) {
+        FabricClientCommandSource source = context.getSource();
+        Waypoints.Waypoint waypoint = WaypointCommand.find(context, waypoints);
+        if (waypoint == null) {
+            return null;
+        }
+        LocalPlayer player = source.getPlayer();
+        if (player.isSpectator() || player.isPassenger()) {
+            fail(source, "I can't use chests while you are spectating or riding something.");
+            return null;
+        }
+        if (!waypoint.isProtecting()) {
+            String name = StringArgument.getString(context, "name");
+            fail(source, "There is no protected area around " + name + ", so I don't know which chests to use. Set it with /wp protect "
+                    + name + " 10, for example.");
+            return null;
+        }
+        return waypoint;
+    }
+}

@@ -1,0 +1,246 @@
+package pathwalker;
+
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.inventory.ContainerScreen;
+import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.inventory.ChestMenu;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.ChestType;
+import net.minecraft.world.level.chunk.LevelChunk;
+import net.minecraft.world.phys.Vec3;
+import pathwalker.core.Cell;
+import pathwalker.core.Goal;
+import pathwalker.core.Pos;
+
+/** Finds the chests around a waypoint, gets the player to them and opens them. */
+final class Chests {
+    /** How far above and below the waypoint to look, so that chests in a cave far below a house don't count. */
+    static final int HEIGHT = 20;
+    private static final int ROW = 9;
+    private static final int ROWS = 3;
+    private static final int OPEN_TICKS = 40;
+    /** Lets the server's answer arrive before the next click. */
+    private static final int PAUSE_TICKS = 3;
+    private static final int MAX_TRIPS = 4;
+    private static final int MAX_CENTERING = 20;
+    private static final double CENTERED = 0.06;
+    private static final int REACH = 5;
+
+    /** A chest, or both halves of a large one. */
+    record Chest(List<BlockPos> halves) {
+        int size() {
+            return halves.size() * ROWS * ROW;
+        }
+
+        double distanceTo(LocalPlayer player) {
+            return halves.stream().mapToDouble(p -> player.distanceToSqr(Vec3.atCenterOf(p))).min().orElseThrow();
+        }
+
+        private boolean isThere(Level level) {
+            return halves.stream().allMatch(p -> isChest(level.getBlockState(p)))
+                    && at(level, halves.get(0)).halves.size() == halves.size();
+        }
+    }
+
+    enum Result {
+        /** On the way to it, or opening it. */
+        BUSY,
+        OPEN,
+        /** It can't be reached or opened. */
+        FAILED,
+        /** It was open, but the player or something else closed it. */
+        CLOSED
+    }
+
+    private final Walker walker;
+    private final Set<BlockPos> badStands = new HashSet<>();
+    private Chest current;
+    private boolean opening;
+    private boolean open;
+    private boolean travelled;
+    private boolean unreachable;
+    private int trips;
+    private int centering;
+    private int timer;
+    private int pause;
+
+    Chests(Walker walker) {
+        this.walker = walker;
+    }
+
+    /** All chests in the protected area of a waypoint, as far as it is loaded, from the top down and row by row. */
+    static List<Chest> find(ClientLevel level, LocalPlayer player, Waypoints.Waypoint area) {
+        List<Chest> chests = new ArrayList<>();
+        Set<BlockPos> seen = new HashSet<>();
+        int view = Minecraft.getInstance().options.getEffectiveRenderDistance() + 1;
+        for (int dx = -view; dx <= view; dx++) {
+            for (int dz = -view; dz <= view; dz++) {
+                int cx = (player.getBlockX() >> 4) + dx, cz = (player.getBlockZ() >> 4) + dz;
+                LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
+                if (chunk == null) {
+                    continue;
+                }
+                BlockScan.scan(chunk, Chests::isChest, p -> {
+                    BlockPos pos = new BlockPos(p.x(), p.y(), p.z());
+                    if (area.protects(p.x(), p.z()) && Math.abs(p.y() - area.y()) <= HEIGHT && !seen.contains(pos)) {
+                        Chest chest = at(level, pos);
+                        seen.addAll(chest.halves);
+                        chests.add(chest);
+                    }
+                });
+            }
+        }
+        return chests;
+    }
+
+    /** Not trapped chests, because opening one sets something off. */
+    private static boolean isChest(BlockState state) {
+        return state.getBlock() instanceof ChestBlock && !state.is(Blocks.TRAPPED_CHEST);
+    }
+
+    private static Chest at(Level level, BlockPos pos) {
+        BlockState state = level.getBlockState(pos);
+        BlockPos other = state.getValue(ChestBlock.TYPE) == ChestType.SINGLE ? pos : ChestBlock.getConnectedBlockPos(pos, state);
+        BlockState beside = level.getBlockState(other);
+        if (!beside.is(state.getBlock()) || beside.getValue(ChestBlock.TYPE) != state.getValue(ChestBlock.TYPE).getOpposite()
+                || other.equals(pos)) {
+            return new Chest(List.of(pos));
+        }
+        return new Chest(pos.compareTo(other) < 0 ? List.of(pos, other) : List.of(other, pos));
+    }
+
+    boolean isUsing(Screen screen) {
+        return (open || opening) && screen instanceof ContainerScreen;
+    }
+
+    /** The menu of the chest that is open, or null. */
+    ChestMenu menu(LocalPlayer player) {
+        return open && player.containerMenu instanceof ChestMenu menu ? menu : null;
+    }
+
+    void failed() {
+        unreachable = true;
+    }
+
+    void close() {
+        LocalPlayer player = Minecraft.getInstance().player;
+        if (open && player != null && player.containerMenu instanceof ChestMenu) {
+            player.closeContainer();
+        }
+        open = false;
+        opening = false;
+        current = null;
+    }
+
+    /** Gets a chest open. To be called every tick until that has worked or failed. */
+    Result visit(Minecraft client, LocalPlayer player, Chest chest) {
+        if (!chest.equals(current)) {
+            close();
+            current = chest;
+            travelled = false;
+            unreachable = false;
+            trips = 0;
+            badStands.clear();
+            pause = PAUSE_TICKS;
+        }
+        if (open && !(player.containerMenu instanceof ChestMenu)) {
+            close();
+            return Result.CLOSED;
+        }
+        if (pause > 0) {
+            pause--;
+            return Result.BUSY;
+        }
+        if (open) {
+            return Result.OPEN;
+        }
+        if (opening) {
+            return waitForMenu(player, chest);
+        }
+        if (unreachable || !chest.isThere(player.level())
+                || chest.halves.stream().anyMatch(p -> ChestBlock.isChestBlockedAt(player.level(), p))) {
+            return fail();
+        }
+        for (BlockPos half : chest.halves) {
+            if (walker.canUse(player, half)) {
+                opening = true;
+                timer = OPEN_TICKS;
+                walker.use(client, player, half);
+                return Result.BUSY;
+            }
+        }
+        return approach(client, player, chest);
+    }
+
+    private Result fail() {
+        close();
+        return Result.FAILED;
+    }
+
+    private Result waitForMenu(LocalPlayer player, Chest chest) {
+        if (player.containerMenu instanceof ChestMenu menu) {
+            opening = false;
+            open = true;
+            pause = PAUSE_TICKS;
+            // Some servers show a menu of their own instead of what is in the chest.
+            return menu.getRowCount() * ROW == chest.size() ? Result.BUSY : fail();
+        }
+        return --timer > 0 ? Result.BUSY : fail();
+    }
+
+    private Result approach(Minecraft client, LocalPlayer player, Chest chest) {
+        Pos feet = Walker.feet(player);
+        if (travelled) {
+            // The place was judged from the middle of the block.
+            if (Walker.flatDistance(player, feet) > CENTERED && ++centering < MAX_CENTERING) {
+                Walker.steer(client.options, player, feet.x() + 0.5, feet.z() + 0.5);
+                return Result.BUSY;
+            }
+            badStands.add(new BlockPos(feet.x(), feet.y(), feet.z()));
+        }
+        List<Pos> stands = stands(player, chest);
+        if (stands.isEmpty() || ++trips > MAX_TRIPS) {
+            return fail();
+        }
+        travelled = true;
+        centering = 0;
+        walker.travel(client, new Target.Spot("a chest", new Goal.AnyOf(stands)));
+        return Result.BUSY;
+    }
+
+    /** The places from which the chest can be opened, the nearest to it first. */
+    private List<Pos> stands(LocalPlayer player, Chest chest) {
+        WorldView view = walker.look(player);
+        BlockPos middle = chest.halves.get(0);
+        List<Pos> stands = new ArrayList<>();
+        for (BlockPos p : BlockPos.withinManhattan(middle, 2 * REACH)) {
+            Cell floor = view.now(p.getX(), p.getY() - 1, p.getZ());
+            if (p.getX() - middle.getX() > REACH || middle.getX() - p.getX() > REACH
+                    || p.getZ() - middle.getZ() > REACH || middle.getZ() - p.getZ() > REACH
+                    || badStands.contains(p) || floor.passable() || floor.top() <= 0 || floor.danger()
+                    || !isOpen(view, p) || !isOpen(view, p.above())) {
+                continue;
+            }
+            Vec3 eye = new Vec3(p.getX() + 0.5, p.getY() - 1 + floor.top() + player.getEyeHeight(), p.getZ() + 0.5);
+            if (chest.halves.stream().anyMatch(half -> walker.canUse(player, eye, half))) {
+                stands.add(new Pos(p.getX(), p.getY(), p.getZ()));
+            }
+        }
+        return stands;
+    }
+
+    private static boolean isOpen(WorldView view, BlockPos p) {
+        Cell cell = view.now(p.getX(), p.getY(), p.getZ());
+        return cell.passable() && !cell.danger() && !cell.water();
+    }
+}

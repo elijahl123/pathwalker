@@ -9,7 +9,9 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.function.Supplier;
 import javax.imageio.ImageIO;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
@@ -28,10 +30,12 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.stats.Stats;
+import net.minecraft.world.Container;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -1050,6 +1054,209 @@ public class WalkerGameTest implements FabricClientGameTest {
             check("crafts once it is closed", carried("chest") == 1);
         });
 
+        scenario("puts away", () -> {
+            depot("puts-away");
+            store(6, 1, 5, 3, "cobblestone", 40);
+            store(6, 1, -5, 0, "oak_log", 1);
+            server("give @p minecraft:diamond_pickaxe");
+            server("item replace entity @p hotbar.4 with minecraft:cobblestone 7");
+            server("item replace entity @p armor.head with minecraft:iron_helmet");
+            server("item replace entity @p weapon.offhand with minecraft:torch 5");
+            String[] things = {"cobblestone 64", "oak_log 30", "diamond 3", "iron_sword[damage=5]", "cobblestone 20", "shulker_box", "bread 9"};
+            for (int i = 0; i < things.length; i++) {
+                server("item replace entity @p inventory." + i * 3 + " with minecraft:" + things[i]);
+            }
+            server("tp @p -11.5 101 -11.5");
+            go("puts away", "putaway depot", 900);
+            check("the hotbar stays", carried("cobblestone") == 7 && carried("diamond_pickaxe") == 1);
+            check("armor and offhand stay", context.computeOnClient(c ->
+                    c.player.getInventory().getItem(39).getCount() == 1 && c.player.getInventory().getItem(40).getCount() == 5));
+            check("nothing else is left", context.computeOnClient(c -> c.player.getInventory().getNonEquipmentItems()
+                    .stream().filter(stack -> !stack.isEmpty()).count()) == 2);
+            check("cobblestone is with cobblestone " + stored(6, 1, 5), stored(6, 1, 5).getOrDefault("cobblestone", 0) == 124);
+            check("logs are with logs " + stored(6, 1, -5), stored(6, 1, -5).getOrDefault("oak_log", 0) == 31);
+            check("everything is there " + storedInDepot(), storedInDepot().equals(Map.of("cobblestone", 124, "oak_log", 31,
+                    "diamond", 3, "iron_sword", 1, "shulker_box", 1, "bread", 9)));
+            inStep("puts away");
+            check("no screen is left open", context.computeOnClient(c -> c.gui.screen() == null));
+            check("other containers are empty", stored(-10, 1, 10).isEmpty() && stored(3, 1, 7).isEmpty() && stored(4, 1, 7).isEmpty());
+            command("putaway depot");
+            context.waitTicks(3);
+            check("nothing more to do", context.computeOnClient(c -> !PathwalkerClient.walker.active()));
+            command("wp remove depot");
+        });
+
+        scenario("puts away until the chests are full", () -> {
+            server("setblock 5 101 0 minecraft:chest");
+            command("wp add depot 5 101 2");
+            command("wp protect depot 4");
+            for (int i = 0; i < 25; i++) {
+                store(5, 1, 0, i, "stone", 64);
+            }
+            for (int i = 0; i < 4; i++) {
+                server("item replace entity @p inventory." + i + " with minecraft:dirt 64");
+            }
+            go("puts away until full", "putaway depot", 400);
+            check("two stacks fit " + stored(5, 1, 0), stored(5, 1, 0).equals(Map.of("stone", 1600, "dirt", 128)) && carried("dirt") == 128);
+            command("wp protect depot off");
+            command("putaway depot");
+            context.waitTicks(3);
+            check("needs a protected area", context.computeOnClient(c -> !PathwalkerClient.walker.active()));
+            command("wp remove depot");
+        });
+
+        scenario("sorts chests", () -> {
+            depot("sorts");
+            Map<String, Integer> all = mess(110);
+            server("give @p minecraft:diamond_pickaxe");
+            server("give @p minecraft:cobblestone 10");
+            go("sorts chests", "sortchests depot", 3000);
+            sorted("sorts chests", all);
+            inStep("sorts chests");
+            check("own things stay", carried("cobblestone") == 10 && carried("diamond_pickaxe") == 1 && filled() == 2);
+            go("sorts what is sorted", "sortchests depot", 1000);
+            sorted("sorts what is sorted", all);
+            command("wp remove depot");
+        });
+
+        scenario("sorts full chests", () -> {
+            depot("sorts-full");
+            Map<String, Integer> all = mess(5 * 27);
+            for (int i = 0; i < 35; i++) {
+                server("item replace entity @p " + (i < 9 ? "hotbar." + i : "inventory." + (i - 9)) + " with minecraft:cobblestone 9");
+            }
+            go("sorts full chests with one empty slot", "sortchests depot", 12000);
+            sorted("sorts full chests", all);
+            check("own cobblestone stays", carried("cobblestone") == 35 * 9 && filled() == 35);
+            command("wp remove depot");
+        });
+
+        scenario("sorts without room to carry", () -> {
+            depot("no-room");
+            Map<String, Integer> all = mess(60);
+            for (int i = 0; i < 36; i++) {
+                server("item replace entity @p " + (i < 9 ? "hotbar." + i : "inventory." + (i - 9)) + " with minecraft:cobblestone 9");
+            }
+            go("sorts without room to carry", "sortchests depot", 1500);
+            check("nothing is lost without room", storedInDepot().equals(all) && carried("cobblestone") == 36 * 9);
+            command("wp remove depot");
+        });
+
+        scenario("stops sorting halfway", () -> {
+            depot("stops-sorting");
+            Map<String, Integer> all = mess(110);
+            for (int round = 0; round < 6; round++) {
+                command("sortchests depot");
+                context.waitTicks(110 + 23 * round);
+                if (round % 2 == 0) {
+                    command("sortchests stop");
+                } else {
+                    context.runOnClient(c -> c.player.closeContainer());
+                }
+                context.waitTicks(20);
+                if (context.computeOnClient(c -> PathwalkerClient.walker.active())) {
+                    command("sortchests stop");
+                }
+                context.waitTicks(5);
+                // One may just have been opening.
+                context.runOnClient(c -> c.player.closeContainer());
+                context.waitTicks(5);
+                Map<String, Integer> there = new TreeMap<>(storedInDepot());
+                for (String kind : all.keySet()) {
+                    there.merge(kind, (int) carried(kind), Integer::sum);
+                }
+                check("nothing is lost when stopped, round " + round, there.equals(new TreeMap<>(all)));
+                run("puts the rest back " + round, "putaway depot", 900);
+            }
+            command("wp remove depot");
+        });
+
+        scenario("leaves chests it can't open", () -> {
+            depot("cant-open");
+            // One with a stone on it, one walled in, and one that is moved out of the way halfway.
+            server("setblock 6 102 5 minecraft:stone");
+            fill(-1, 3, 5, 1, 5, 7, "bedrock");
+            server("setblock 0 103 6 minecraft:chest");
+            Map<String, Integer> all = mess(80);
+            Map<String, Integer> blocked = stored(6, 1, 5), walled = stored(0, 3, 6);
+            go("leaves chests it can't open", "sortchests depot", 2000);
+            check("nothing is lost with chests it can't open", storedInDepot().equals(all));
+            inStep("chests it can't open");
+            check("they are as before", stored(6, 1, 5).equals(blocked) && stored(0, 3, 6).equals(walled) && !walled.isEmpty());
+            check("the walls stand", blocks("bedrock", -1, 3, 5, 1, 5, 7) == 26);
+            server("item replace entity @p inventory.3 with minecraft:emerald 5");
+            context.waitTicks(5);
+            go("puts away next to chests it can't open", "putaway depot", 900);
+            check("put in another one", storedInDepot().getOrDefault("emerald", 0) == 5 && stored(6, 1, 5).equals(blocked));
+            command("wp remove depot");
+        });
+
+        scenario("chests seen from far away", () -> {
+            depot("far");
+            command("wp add depot 100 101 0");
+            command("wp protect depot 97");
+            server("item replace entity @p inventory.3 with minecraft:emerald 5");
+            fill(-14, 1, -14, -14, 5, 14, "bedrock");
+            command("putaway depot");
+            context.waitTicks(60);
+            check("heads for the waypoint first", context.computeOnClient(c -> PathwalkerClient.walker.active()));
+            command("putaway stop");
+            // The waypoint is inside a rock, but what matters is what is around it.
+            fill(15, 0, -3, 70, 0, 3, "bedrock");
+            fill(64, 1, -1, 66, 4, 1, "bedrock");
+            server("setblock 60 101 2 minecraft:chest");
+            command("wp add faraway 65 102 0");
+            command("wp protect faraway 7");
+            context.waitTicks(20);
+            go("goes there first", "putaway faraway", 900);
+            check("put away far off", stored(60, 1, 2).equals(Map.of("emerald", 5)));
+            server("tp @p 0.5 101 0.5");
+            server("item replace entity @p inventory.3 with minecraft:emerald 5");
+            command("wp add faraway 62 101 0");
+            context.waitTicks(20);
+            go("goes to the waypoint first", "putaway faraway", 900);
+            check("put away at the waypoint", stored(60, 1, 2).equals(Map.of("emerald", 10)));
+            fill(15, 0, -3, 70, 4, 3, "air");
+            command("wp remove faraway");
+            server("tp @p 0.5 101 0.5");
+            server("item replace entity @p inventory.3 with minecraft:emerald 5");
+            command("wp add empty 0 101 0");
+            command("wp protect empty 1");
+            go("no chests there", "putaway empty", 200);
+            check("keeps things when there are no chests", carried("emerald") == 5);
+            command("wp remove empty");
+            command("wp remove depot");
+        });
+
+        scenario("a wall of chests", () -> {
+            fill(-14, 1, 6, 14, 5, 6, "stone");
+            for (int y = 1; y <= 4; y++) {
+                for (int x = -4; x <= 3; x += 2) {
+                    server("setblock " + x + " " + (Y + y) + " 5 minecraft:chest[facing=north,type=left]");
+                    server("setblock " + (x + 1) + " " + (Y + y) + " 5 minecraft:chest[facing=north,type=right]");
+                    store(x, y, 5, (3 * y + x + 40) % 27, "bread", y);
+                    store(x + 1, y, 5, 2, "stick", 1);
+                }
+            }
+            command("wp add depot 0 101 0");
+            command("wp protect depot 8");
+            check("they are large ones", context.computeOnClient(c ->
+                    Chests.find(c.level, c.player, PathwalkerClient.waypoints.here(c).get("depot")).size() == 16));
+            go("a wall of chests", "sortchests depot", 4000);
+            Map<String, Integer> first = new TreeMap<>();
+            int holding = 0;
+            for (int y = 1; y <= 4; y++) {
+                for (int x = -4; x <= 3; x += 2) {
+                    Map<String, Integer> there = new TreeMap<>(stored(x, y, 5));
+                    stored(x + 1, y, 5).forEach((kind, count) -> there.merge(kind, count, Integer::sum));
+                    holding += there.isEmpty() ? 0 : 1;
+                    there.forEach((kind, count) -> first.merge(kind, count, Integer::sum));
+                }
+            }
+            check("all in one large chest, " + holding + " " + first, holding == 1 && first.equals(Map.of("bread", 40, "stick", 16)));
+            command("wp remove depot");
+        });
+
         scenario("build from finished parts", () -> {
             meadow();
             giveHouse();
@@ -1483,7 +1690,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             Commands.registerVanillaCommands(game, Commands.CommandSelection.ALL, Commands.createValidationContext());
             List<String> builtIn = game.getRoot().getChildren().stream().map(node -> node.getName()).toList();
             check("none of the " + builtIn.size() + " built-in commands has the same name",
-                    builtIn.contains("waypoint") && List.of("goto", "mine", "wp", "craft", "build", "hunt", "guard").stream().noneMatch(builtIn::contains));
+                    builtIn.contains("waypoint") && List.of("goto", "mine", "wp", "craft", "build", "hunt", "guard", "putaway", "sortchests").stream().noneMatch(builtIn::contains));
             for (String[] c : new String[][] {{"goto", "block", "waypoint"}, {"goto protect", "add"}, {"goto place", "add", "list"}, {"guard", "on", "off", "radius"},
                     {"mine", "stop", "minecraft:stone"}, {"craft", "stop", "minecraft:ladder"},
                     {"build", "stop", "starter_home"}, {"hunt", "stop", "minecraft:zombie"}, {"wp", "add", "remove", "list", "protect"}}) {
@@ -1964,6 +2171,123 @@ public class WalkerGameTest implements FabricClientGameTest {
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
+    }
+
+    /**
+     * Five chests worth of room around a waypoint called depot: two small ones, a large one and one that is up high.
+     * Also containers that must be left alone: a trapped chest, a barrel and a chest outside the area.
+     */
+    private void depot(String name) {
+        PathwalkerClient.LOGGER.info("Setting up a depot for {}", name);
+        server("setblock 6 101 5 minecraft:chest");
+        server("setblock 6 101 -5 minecraft:chest[facing=south]");
+        server("setblock 9 101 0 minecraft:chest[facing=west,type=left]");
+        server("setblock 9 101 -1 minecraft:chest[facing=west,type=right]");
+        fill(0, 1, 6, 0, 2, 6, "stone");
+        server("setblock 0 103 6 minecraft:chest");
+        // In the way of getting to these.
+        server("setblock 3 101 7 minecraft:trapped_chest");
+        server("setblock 4 101 7 minecraft:barrel");
+        server("setblock -10 101 10 minecraft:chest");
+        command("wp add depot 5 101 0");
+        command("wp protect depot 7");
+    }
+
+    private void store(int x, int y, int z, int slot, String item, int count) {
+        server("item replace block " + x + " " + (Y + y) + " " + z + " container." + slot + " with minecraft:" + item + " " + count);
+    }
+
+    private static final int[][] DEPOT = {{6, 1, 5}, {6, 1, -5}, {9, 1, 0}, {9, 1, -1}, {0, 3, 6}};
+
+    /** Fills slots of the depot all over the place. Returns how many there are of everything. */
+    private Map<String, Integer> mess(int slots) {
+        String[] kinds = {"cobblestone", "oak_log", "diamond", "iron_ingot", "bread", "egg", "stick", "iron_sword", "dirt",
+                "oak_planks", "ender_pearl", "wheat", "bone"};
+        java.util.Random random = new java.util.Random(4);
+        List<Integer> places = new ArrayList<>();
+        for (int i = 0; i < 5 * 27; i++) {
+            places.add(i);
+        }
+        java.util.Collections.shuffle(places, random);
+        for (int place : places.subList(0, slots)) {
+            String kind = kinds[random.nextInt(kinds.length)];
+            int most = kind.equals("iron_sword") ? 1 : kind.equals("egg") || kind.equals("ender_pearl") ? 16 : 64;
+            int[] chest = DEPOT[place / 27];
+            store(chest[0], chest[1], chest[2], place % 27, kind, random.nextBoolean() ? most : 1 + random.nextInt(most));
+        }
+        context.waitTicks(2);
+        return storedInDepot();
+    }
+
+    /** What is in one half of a chest. */
+    private Map<String, Integer> stored(int x, int y, int z) {
+        return world.getServer().computeOnServer(server -> {
+            Map<String, Integer> all = new TreeMap<>();
+            var chest = (Container) server.overworld().getBlockEntity(new BlockPos(x, Y + y, z));
+            for (int i = 0; i < chest.getContainerSize(); i++) {
+                ItemStack stack = chest.getItem(i);
+                if (!stack.isEmpty()) {
+                    all.merge(BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath(), stack.getCount(), Integer::sum);
+                }
+            }
+            return all;
+        });
+    }
+
+    private Map<String, Integer> storedInDepot() {
+        Map<String, Integer> all = new TreeMap<>();
+        for (int[] chest : DEPOT) {
+            stored(chest[0], chest[1], chest[2]).forEach((kind, count) -> all.merge(kind, count, Integer::sum));
+        }
+        return all;
+    }
+
+    /** Whether the server and the client agree on what the player has and which menu is open. */
+    private void inStep(String name) {
+        // The server has to know first that the chest is closed.
+        context.waitTicks(5);
+        server("item replace entity @p inventory.26 with minecraft:clay_ball 5");
+        context.waitTicks(3);
+        check(name + ": server and client agree, " + world.getServer().computeOnServer(server ->
+                server.getPlayerList().getPlayers().get(0).containerMenu.getClass().getSimpleName()), carried("clay_ball") == 5);
+        server("item replace entity @p inventory.26 with minecraft:air");
+        context.waitTicks(3);
+    }
+
+    private long filled() {
+        return context.computeOnClient(c -> c.player.getInventory().getNonEquipmentItems().stream().filter(stack -> !stack.isEmpty()).count());
+    }
+
+    /** Checks that nothing got lost and that every kind is in one piece in every chest, without gaps. */
+    private void sorted(String name, Map<String, Integer> all) {
+        context.waitTicks(5);
+        check(name + ": nothing is lost", storedInDepot().equals(all));
+        Map<String, Integer> places = new TreeMap<>();
+        boolean neat = true;
+        for (int[][] halves : new int[][][] {{DEPOT[0]}, {DEPOT[1]}, {DEPOT[3], DEPOT[2]}, {DEPOT[4]}}) {
+            List<String> slots = world.getServer().computeOnServer(server -> {
+                List<String> found = new ArrayList<>();
+                for (int[] half : halves) {
+                    var chest = (Container) server.overworld().getBlockEntity(new BlockPos(half[0], Y + half[1], half[2]));
+                    for (int i = 0; i < chest.getContainerSize(); i++) {
+                        found.add(chest.getItem(i).isEmpty() ? "" : BuiltInRegistries.ITEM.getKey(chest.getItem(i).getItem()).getPath());
+                    }
+                }
+                return found;
+            });
+            List<String> runs = new ArrayList<>();
+            for (String slot : slots) {
+                if (runs.isEmpty() || !runs.getLast().equals(slot)) {
+                    runs.add(slot);
+                }
+            }
+            PathwalkerClient.LOGGER.info("SCENARIO chest: {}", runs);
+            // Empty slots only at the end.
+            neat &= runs.indexOf("") < 0 || runs.indexOf("") == runs.size() - 1;
+            runs.stream().filter(kind -> !kind.isEmpty()).forEach(kind -> places.merge(kind, 1, Integer::sum));
+        }
+        check(name + ": no gaps", neat);
+        check(name + ": the same things are together " + places, places.values().stream().mapToInt(n -> n - 1).sum() <= 3);
     }
 
     /** Opens a screen, or closes the one that is open. */

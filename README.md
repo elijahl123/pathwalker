@@ -32,6 +32,8 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/hunt zombie 5` | Find and kill 5 of a mob and pick up the drops |
 | `/hunt cow 3 return home` | The same, then walk to the waypoint `home` |
 | `/hunt stop` | Take back control |
+| `/putaway home` | Put everything but your hotbar into the chests in the protected area around `home` |
+| `/sortchests home` | Sort what is in those chests |
 | `/craft stone_pickaxe` | Craft an item. Gets the materials that are missing, or tells you which it can't get |
 | `/craft ladder 9` | Craft at least 9 |
 | `/craft stop` | Take back control |
@@ -143,6 +145,28 @@ are left alone until they attack, and so are mobs with a name. It does nothing w
 travelling or working, while a screen is open, and
 `/hunt` has its own way of fighting. It does not reach archers further away or stop creepers from exploding. Many servers
 ban automatic attacks.
+
+## Putting things away and sorting chests
+
+Both use the chests in the protected area of a waypoint, so set that first, for example with `/wp add home` and
+`/wp protect home 10`.
+
+| Command | What it does |
+|---|---|
+| `/putaway home` | Puts everything in your inventory into those chests, except for your hotbar, armor and offhand |
+| `/sortchests home` | Sorts what is in those chests |
+| `/putaway stop`, `/sortchests stop` | Take back control |
+
+`/putaway` first puts things where there are such items already, then wherever there is room. It says so when the chests are full.
+
+`/sortchests` treats all the chests as one: the same items go together in one chest where they fit, half stacks are put
+together, and similar items come next to each other, in the order of the game's own list. It carries things from chest to
+chest in the empty slots of your inventory, so it needs at least one and is faster with more. Your own things are left alone.
+When you stop it halfway, it puts what it can back into the open chest and tells you what you are still carrying.
+
+They use normal and copper chests up to 20 blocks above or below the waypoint. Not trapped chests, barrels, ender chests or
+shulker boxes. Chests that it can't get to without digging, or that can't be opened because something is on top, are left as
+they are and counted in the message.
 
 ## Parkour
 

@@ -60,6 +60,8 @@ final class MiningJob implements Job {
     private BlockPos digging;
     private int digTicks;
     private int digLimit;
+    /** Whether the player has been in water while breaking this block, where that takes five times as long. */
+    private boolean wet;
     private int misses;
     private int waiting;
     private int settling;
@@ -272,8 +274,9 @@ final class MiningJob implements Job {
         digging = pos;
         digTicks = 0;
         misses = 0;
+        wet = false;
         double ticks = Tools.breakTicks(player, state, state.getDestroySpeed(player.level(), pos));
-        digLimit = (int) Math.min(100 + (player.isInWater() ? 30 : 6) * ticks, 100_000);
+        digLimit = (int) Math.min(100 + 6 * ticks, 100_000);
         dig(client, player);
     }
 
@@ -296,8 +299,10 @@ final class MiningJob implements Job {
             client.gui.hud.setOverlayMessage(Component.literal((items == null ? "Mined " : "") + now + " of " + amount + " " + name), false);
             return;
         }
+        // Not only now, because a floating player bobs up and down.
+        wet |= player.isInWater();
         misses = walker.dig(client, player, digging, items == null ? Tools.Want.DROPS : Tools.Want.COMMON_DROPS) ? 0 : misses + 1;
-        if (misses > (player.isInWater() ? MAX_WET_MISSES : MAX_MISSES) || ++digTicks > digLimit || !allowed(player, digging)) {
+        if (misses > (player.isInWater() ? MAX_WET_MISSES : MAX_MISSES) || ++digTicks > (wet ? 5 * digLimit : digLimit) || !allowed(player, digging)) {
             PathwalkerClient.LOGGER.info("Leaving {} at {} after {} ticks from {}", name, digging, digTicks, player.position());
             reject(digging);
             digging = null;
