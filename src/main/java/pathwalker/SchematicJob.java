@@ -2,6 +2,7 @@ package pathwalker;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
@@ -13,9 +14,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractSignEditScreen;
@@ -44,10 +48,13 @@ import net.minecraft.world.level.block.SignBlock;
 import net.minecraft.world.level.block.SlabBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import pathwalker.core.Cell;
 import pathwalker.core.Goal;
+import pathwalker.core.GroupPlanner;
 import pathwalker.core.Pos;
+import pathwalker.core.SupplyPlanner;
 
 /**
  * Builds a schematic. First gets the materials, and puts what doesn't fit in the inventory into chests next to the site.
@@ -99,6 +106,17 @@ final class SchematicJob implements Job, Zone {
     private static final int LOOK_TICKS = 10;
     private static final int SAFE_FALL = 3;
     private static final int NAMES = 12;
+    /** How often to go through everything together before going on with one thing after another. */
+    private static final int MAX_ROUNDS = 2;
+    private static final int MAX_DEPTH = 5;
+    private static final int SPARE_BLOCKS = 4;
+    /** How many blocks to have ready to build against, when there is scaffolding to climb on. */
+    private static final int FEW_BLOCKS = 8;
+    /** How many times as much scaffolding to take from the chests as one tower needs. */
+    private static final int TOWERS_AT_ONCE = 3;
+    private static final int MAX_TOWERS = 24;
+    /** How long to plan at a time, so that the game doesn't stutter. */
+    private static final long PLAN_NANOS = 8_000_000;
     private static final List<Item> SCAFFOLDING = List.of(Items.DIRT, Items.COBBLESTONE, Items.COBBLED_DEEPSLATE, Items.ANDESITE,
             Items.DIORITE, Items.GRANITE, Items.NETHERRACK, Items.BLACKSTONE, Items.END_STONE);
 
@@ -124,6 +142,13 @@ final class SchematicJob implements Job, Zone {
     private final String name;
     private final Waypoints.Waypoint waypoint;
     private final String command;
+    /** Where the player keeps materials, or null. */
+    private final Storage storage;
+    /** At what progress the player last took as much along from there as fits. */
+    private int progressAtLoad = -1;
+    /** What could not be found from somewhere else, so that it is looked for from the site before giving up. */
+    private final Set<Item> fromSite = new HashSet<>();
+    private boolean returning;
     /** Under what to remember this building. */
     private final String key;
     private final Blueprint blueprint;
@@ -149,6 +174,13 @@ final class SchematicJob implements Job, Zone {
     private final Map<BlockPos, Block> scaffold = new LinkedHashMap<>();
     /** How often each block to stand on was taken out of the building before it was closed. */
     private final Map<BlockPos, Integer> uncovered = new HashMap<>();
+    /** For each block that was put up to click on, the place of the building that it is there for. */
+    private final Map<BlockPos, BlockPos> helperFor = new HashMap<>();
+    /** Where the one goes that is being put up for a place, and all that have been tried for it. */
+    private final Map<BlockPos, BlockPos> helperAt = new HashMap<>();
+    private final Map<BlockPos, Set<BlockPos>> triedHelpers = new HashMap<>();
+    /** What has to face a certain way and could not be placed like that from anywhere. */
+    private final Set<BlockPos> awkward = new HashSet<>();
     private int total;
     private int refreshed = -REFRESH_TICKS;
     private boolean dirty = true;
@@ -170,6 +202,20 @@ final class SchematicJob implements Job, Zone {
     /** Whether the player has just taken what the next thing is made of. */
     private boolean supplied;
     private int closedChests;
+    /** What everything that is lacking takes together, or null when that has to be worked out again. */
+    private GroupPlanner<Item> group;
+    /** How many of each raw material there have to be for it. */
+    private final Map<Item, Integer> rawGoals = new LinkedHashMap<>();
+    /** What is still to be smelted and then to be made. */
+    private final Map<Item, Integer> toSmelt = new LinkedHashMap<>();
+    private final Deque<GroupPlanner.Goal<Item>> toMake = new ArrayDeque<>();
+    private final Set<Item> fetchedFor = new HashSet<>();
+    private boolean planned;
+    private boolean gathered;
+    private int rounds;
+    private String announced = "";
+    private boolean toWorkshop;
+    private boolean noWorkshop;
 
     // Building
     private Stage stage = Stage.DIG;
@@ -213,12 +259,42 @@ final class SchematicJob implements Job, Zone {
     private int descents;
     /** Whether to stand only where the player can get down from again. */
     private boolean grounded;
+    /** Whether blocks high up may also be taken away from where there is only a bridge back. */
+    private boolean daring;
     private int centering;
     private int pause;
 
-    /** @param command what the player can type to go on */
+    // Scaffolding
+    private final Towers towers;
+    /** Where one is being put up, or null. */
+    private BlockPos raising;
+    /** How many blocks high it is to be. */
+    private int raisingTo;
+    private int raisingTries;
+    private int raisingMoves;
+    private int raised;
+    /** The one that is taken down, since its scaffolding is needed elsewhere, or null. */
+    private BlockPos toppling;
+    /** What that is for, and how high. */
+    private BlockPos next;
+    private int nextHeight;
+    /** The highest layer that a tower was put up for. */
+    private int towerLayer = Integer.MIN_VALUE;
+    private int towersPut;
+    private final Set<BlockPos> badTowers = new HashSet<>();
+    /** What was left to build when the last one was put up for want of a place to stand, and how many of those were no help. */
+    private int leftAtTower;
+    private int useless;
+    /** At what progress to use scaffolding alone again, after there was no way without other blocks. */
+    private int sparingFrom;
+    private boolean sparing;
+
+    /**
+     * @param storage where the player keeps materials, or null
+     * @param command what the player can type to go on
+     */
     SchematicJob(Walker walker, Config config, Waypoints waypoints, Recipes recipes, String file, Blueprint blueprint,
-                 int degrees, String name, Waypoints.Waypoint waypoint, String command) {
+                 int degrees, String name, Waypoints.Waypoint waypoint, Storage storage, String command) {
         this.walker = walker;
         this.config = config;
         this.waypoints = waypoints;
@@ -229,8 +305,10 @@ final class SchematicJob implements Job, Zone {
         this.name = name;
         this.waypoint = waypoint;
         this.command = command;
+        this.storage = storage;
         this.depot = new Depot(walker);
         this.pickup = new Pickup(walker);
+        this.towers = new Towers(blueprint, waypoint.y(), MARGIN, scaffold.keySet());
         this.total = blueprint.plan().size();
     }
 
@@ -282,7 +360,7 @@ final class SchematicJob implements Job, Zone {
             Builds.Extras extras = Builds.load(Minecraft.getInstance(), key);
             for (BlockPos p : extras.scaffold()) {
                 BlockState state = level.getBlockState(p);
-                if (Scaffold.isSolid(state.getBlock()) && !blueprint.fills(p)) {
+                if ((Scaffold.isSolid(state.getBlock()) || state.is(Blocks.SCAFFOLDING)) && !blueprint.fills(p)) {
                     scaffold.put(p, state.getBlock());
                 }
             }
@@ -446,12 +524,13 @@ final class SchematicJob implements Job, Zone {
 
     @Override
     public boolean mayPlace(BlockPos p) {
-        return !blueprint.fills(p) && (!grounded || isWayDown(Minecraft.getInstance().level, p));
+        return !(sparing && !heading.isEmpty()) && !blueprint.fills(p) && (!grounded || isWayDown(Minecraft.getInstance().level, p));
     }
 
     @Override
     public void placed(BlockPos pos) {
-        if (contains(pos)) {
+        // On the way to a place to build from, it may lead a little around the site.
+        if (contains(pos) || part == null && !heading.isEmpty()) {
             scaffold.put(pos.immutable(), Minecraft.getInstance().level.getBlockState(pos).getBlock());
         }
     }
@@ -512,12 +591,22 @@ final class SchematicJob implements Job, Zone {
             part.failed(reason);
         } else if (depot.isBusy()) {
             depot.failed();
+        } else if (storage != null && storage.isVisiting()) {
+            storage.failed();
+        } else if (toWorkshop) {
+            toWorkshop = false;
+            noWorkshop = true;
         } else if (picking) {
             pickup.failed();
         } else if (!heading.isEmpty()) {
-            heading.forEach(s -> badStands.add(s.feet));
+            if (sparing) {
+                // Then with blocks to climb on.
+                sparingFrom = progress + RETRY_AFTER;
+            } else {
+                heading.forEach(s -> badStands.add(s.feet));
+                unreachable++;
+            }
             heading = List.of();
-            unreachable++;
         } else {
             stop(Minecraft.getInstance(), reason);
         }
@@ -590,7 +679,22 @@ final class SchematicJob implements Job, Zone {
         if (dirty || ticks - refreshed > REFRESH_TICKS && heading.isEmpty()) {
             refresh(player);
         }
-        if (!isNear(player) && (surveyed.isEmpty() || !isGatheringLeft(player))) {
+        if (storage != null && storage.isVisiting()) {
+            visitStorage(client, player);
+            return;
+        }
+        if (returning) {
+            if (!isNear(player)) {
+                goThere(client);
+                return;
+            }
+            returning = false;
+            onTheWay = false;
+        }
+        if (!isNear(player) && (surveyed.isEmpty() || !isGatheringLeft(player) && !isInspecting())) {
+            if (!surveyed.isEmpty() && loadUp(player)) {
+                return;
+            }
             goThere(client);
             return;
         }
@@ -659,9 +763,41 @@ final class SchematicJob implements Job, Zone {
         return carried.getOrDefault(item, 0) + (item == Items.DIRT ? carried.getOrDefault(Items.GRASS_BLOCK, 0) : 0);
     }
 
+    /** Whether the player is in the storage area and it isn't clear yet what is lacking. */
+    private boolean isInspecting() {
+        return storage != null && storage.isDone() && (toInspect == null || !toInspect.isEmpty());
+    }
+
+    private void visitStorage(Minecraft client, LocalPlayer player) {
+        onTheWay = false;
+        switch (storage.visit(client, player)) {
+            case BUSY -> { }
+            case FAILED -> Walker.say(client, "I can't get to " + storage.name() + ", so I go on without what is stored there.", ChatFormatting.YELLOW);
+            case FOUND -> {
+                depot.addStorage(storage.chests());
+                if (storage.chests().isEmpty()) {
+                    Walker.say(client, "There are no chests around " + storage.name() + ".", ChatFormatting.YELLOW);
+                } else {
+                    Walker.say(client, "Looking for materials in the chests around " + storage.name() + ".");
+                    depot.look(() -> shortfall(player).isEmpty() && !lacksScaffolding(player, true));
+                }
+            }
+        }
+    }
+
+    /** Before leaving the storage area, takes along as much as fits. False when there is nothing more to take. */
+    private boolean loadUp(LocalPlayer player) {
+        if (storage == null || player.getAbilities().instabuild || !storage.isNear(player) || progressAtLoad == progress || freeSlots(player) < SPARE_SLOTS) {
+            return false;
+        }
+        progressAtLoad = progress;
+        return fetch(player);
+    }
+
     private boolean isGatheringLeft(LocalPlayer player) {
         return !player.getAbilities().instabuild && toInspect != null && toInspect.isEmpty()
-                && shortfall(player).keySet().stream().anyMatch(i -> !unavailable.containsKey(i)) && !isCrammed(player);
+                && shortfall(player).keySet().stream().anyMatch(i -> !unavailable.containsKey(i))
+                && (!isCrammed(player) || depot.hasStorage());
     }
 
     /** Where the player carries it, or -1. */
@@ -699,10 +835,20 @@ final class SchematicJob implements Job, Zone {
             depot.look(() -> shortfall(player).isEmpty());
             return false;
         }
+        boolean building = stage.ordinal() < Stage.COME_DOWN.ordinal();
+        if (building && depot.unknown() > 0 && lacksScaffolding(player, true)) {
+            Walker.say(client, "Looking for scaffolding in the chests around " + name + ".");
+            depot.look(() -> !lacksScaffolding(player, true));
+            return false;
+        }
         if (depot.closed() > closedChests) {
             int more = depot.closed() - closedChests;
             closedChests = depot.closed();
             Walker.say(client, "I couldn't get to or open " + more + (more == 1 ? " chest." : " chests."));
+        }
+        if ((!lacking.isEmpty() || building && lacksScaffolding(player, true)) && storage != null && !storage.isDone()) {
+            visitStorage(client, player);
+            return false;
         }
         if (!inspect(client, player, lacking)) {
             return false;
@@ -715,10 +861,26 @@ final class SchematicJob implements Job, Zone {
             return true;
         }
         if (!lacking.isEmpty()) {
-            if (needsChests(client, player, lacking) || !supplied && isCrammed(player) && makeRoom(client, player)) {
+            if (rounds <= MAX_ROUNDS && !planGroup(player, lacking)) {
                 return false;
             }
-            gather(client, player, lacking);
+            Map<Item, Integer> raw = rawLacking(player);
+            if (needsChests(client, player, slots(raw) > slots(lacking) ? raw : lacking) || !supplied && isCrammed(player) && makeRoom(client, player)) {
+                return false;
+            }
+            if (rounds > MAX_ROUNDS) {
+                gather(client, player, lacking);
+            } else if (!raw.isEmpty()) {
+                gatherRaw(client, player, raw);
+            } else if (gathered) {
+                // Some of it may have been used up for tools, or something else has to do.
+                group = null;
+            } else {
+                makeAll(client, player, lacking);
+            }
+            return false;
+        }
+        if (lacksScaffolding(player, false) && !lacksScaffolding(player, true) && freeSlots(player) > 0 && fetch(player)) {
             return false;
         }
         return hasScaffolding(client, player);
@@ -749,7 +911,7 @@ final class SchematicJob implements Job, Zone {
             }
             if (!cannot.isEmpty()) {
                 Walker.say(client, "I can't get " + list(cannot) + ". I'll build the rest and leave those places open. "
-                        + "If you have them, put them in your inventory" + (waypoint.isProtecting() ? " or a chest in the protected area" : "")
+                        + "If you have them, put them in your inventory" + (storage != null ? " or a chest around " + storage.name() : waypoint.isProtecting() ? " or a chest in the protected area" : "")
                         + " and use " + command + " again.");
             }
         }
@@ -769,33 +931,232 @@ final class SchematicJob implements Job, Zone {
     }
 
     private SupplyJob supply(Item item, int amount, Consumer<String> then) {
-        return new SupplyJob(walker, config, waypoints, recipes, item, amount, this::isAway, then);
+        return new SupplyJob(walker, config, waypoints, recipes, item, amount, this::isAway,
+                storage == null ? Storage.Workshop.ANY : storage.workshop(), reason -> {
+                    if (storage != null && storage.dropped(reason)) {
+                        // It is tried again with others, which may take more materials.
+                        finishPart();
+                    } else {
+                        then.accept(reason);
+                    }
+                });
     }
 
+    // Everything together: first the raw materials, then what is made of them
+
+    /** Works out what all that is lacking takes. False while that isn't finished. */
+    private boolean planGroup(LocalPlayer player, Map<Item, Integer> lacking) {
+        if (group == null) {
+            Sources sources = new Sources(player, config, waypoints, unavailable.keySet(), this::isAway);
+            Map<Item, Integer> spare = depot.contents();
+            CraftingJob.carried(player).forEach((item, count) -> spare.merge(item, count, Integer::sum));
+            need.forEach((item, count) -> spare.computeIfPresent(item, (i, there) -> there > count ? there - count : null));
+            SupplyJob any = supply(Items.CRAFTING_TABLE, 1, null);
+            boolean hasTable = any.hasTable(player), hasFurnace = any.hasFurnace(player);
+            group = new GroupPlanner<>((item, amount, carried, made) -> {
+                Set<Item> tools = new HashSet<>(made);
+                tools.addAll(spare.keySet());
+                return SupplyJob.planner(recipes, sources, Set.of(), tools).plan(item, amount, carried,
+                        hasTable || made.contains(Items.CRAFTING_TABLE), hasFurnace || made.contains(Items.FURNACE));
+            }, spare);
+            Map<Item, Integer> direct = new LinkedHashMap<>(lacking);
+            direct.keySet().removeIf(item -> sources.cost(item) == Double.POSITIVE_INFINITY);
+            direct.forEach(group::gather);
+            // The tools for those come first, since they do for the rest as well.
+            direct.keySet().stream().filter(item -> sources.toolAmong(item, spare.keySet()) == null).map(sources::toolFor)
+                    .filter(Objects::nonNull).distinct().forEach(tool -> group.make(tool, 1));
+            Set<Item> made = new LinkedHashSet<>(lacking.keySet());
+            made.removeAll(direct.keySet());
+            partsLast(made).forEach(item -> group.make(item, lacking.get(item)));
+            planned = false;
+            rawGoals.clear();
+            toSmelt.clear();
+            toMake.clear();
+            fetchedFor.clear();
+            gathered = false;
+        }
+        long end = System.nanoTime() + PLAN_NANOS;
+        while (!group.isDone()) {
+            if (System.nanoTime() > end) {
+                return false;
+            }
+            group.advance();
+        }
+        if (!planned) {
+            planned = true;
+            PathwalkerClient.LOGGER.info("Planned {} lacking things: gather {}, smelt {}, make {}", lacking.size(), group.gather(), group.smelt(),
+                    group.goals().stream().map(g -> g.amount() + " " + g.item() + " of " + g.used()).toList());
+            group.gather().forEach((item, count) -> rawGoals.put(item, count + have(player, item)));
+            toSmelt.putAll(group.smelt());
+            toMake.addAll(group.goals());
+        }
+        return true;
+    }
+
+    /** Puts what others are made of after those, so that it isn't used up again once it is there. */
+    private List<Item> partsLast(Set<Item> items) {
+        Map<Item, Integer> ranks = new HashMap<>();
+        // A few times over, since parts are made of parts. Some things can be turned into each other, so it has to end.
+        for (int i = 0; i < MAX_DEPTH; i++) {
+            for (Item item : items) {
+                int next = ranks.getOrDefault(item, 0) + 1;
+                Stream.concat(recipes.crafting(item).stream().flatMap(r -> r.parts().stream()), recipes.smelting(item).stream().map(SupplyPlanner.Smelting::input))
+                        .flatMap(p -> p.options().stream()).distinct().filter(p -> p != item && items.contains(p))
+                        .forEach(p -> ranks.merge(p, Math.min(next, MAX_DEPTH), Math::max));
+            }
+        }
+        return items.stream().sorted(Comparator.comparingInt(item -> ranks.getOrDefault(item, 0))).toList();
+    }
+
+    private Map<Item, Integer> rawLacking(LocalPlayer player) {
+        Map<Item, Integer> raw = new LinkedHashMap<>();
+        rawGoals.forEach((item, count) -> {
+            int more = count - have(player, item);
+            if (more > 0) {
+                raw.put(item, more);
+            }
+        });
+        return raw;
+    }
+
+    /** Gets all there is to get of one raw material. */
+    private void gatherRaw(Minecraft client, LocalPlayer player, Map<Item, Integer> raw) {
+        gathered = true;
+        String text = list(raw);
+        if (announced.isEmpty() && !toMake.isEmpty()) {
+            announced = text;
+            Walker.say(client, "First I'll get all the raw materials: " + text + ". Then I'll make everything else.");
+        }
+        Sources sources = new Sources(player, config, waypoints, unavailable.keySet(), this::isAway);
+        // What takes no tool comes first, since the tools may be made of it.
+        Item item = raw.keySet().stream().min(Comparator.comparing((Item i) -> !sources.isReady(i)).thenComparingDouble(sources::cost)).orElseThrow();
+        if (sources.cost(item) == Double.POSITIVE_INFINITY) {
+            // It can't be had any more.
+            rawGoals.remove(item);
+            return;
+        }
+        // A few of these may be placed on the way, to climb on.
+        gather(client, player, sources, item, raw.get(item) + (SCAFFOLDING.contains(item) && !toMake.isEmpty() ? SPARE_BLOCKS : 0));
+    }
+
+    /** Smelts and crafts, once all raw materials are there: things of the same material one after another. */
+    private void makeAll(Minecraft client, LocalPlayer player, Map<Item, Integer> lacking) {
+        if (storage != null && storage.isFound() && !noWorkshop && !storage.isNear(player)) {
+            if (toWorkshop) {
+                noWorkshop = true;
+            } else {
+                Walker.say(client, "I have the raw materials. Going to " + storage.name() + " to make the rest.");
+                storage.goBack(client);
+            }
+            toWorkshop = !toWorkshop;
+            return;
+        }
+        toWorkshop = false;
+        if (!toSmelt.isEmpty()) {
+            var first = toSmelt.entrySet().iterator().next();
+            Item item = first.getKey();
+            int all = first.getValue();
+            make(client, player, item, Math.min(all, MAX_BATCH), (made, reason) -> {
+                if (reason != null || made >= all) {
+                    // If something went wrong, it is tried again for each thing that needs it.
+                    toSmelt.remove(item);
+                } else {
+                    toSmelt.put(item, all - made);
+                }
+            });
+            return;
+        }
+        GroupPlanner.Goal<Item> goal = toMake.peek();
+        if (goal == null) {
+            group = null;
+            rounds++;
+            return;
+        }
+        int amount = Math.min(goal.amount(), lacking.getOrDefault(goal.item(), 0));
+        if (amount <= 0) {
+            toMake.remove();
+            return;
+        }
+        if (fetchedFor.add(goal.base()) && fetchForGroup(player, goal.base())) {
+            return;
+        }
+        make(client, player, goal.item(), Math.min(amount, MAX_BATCH), (made, reason) -> {
+            if (reason != null) {
+                toMake.remove(goal);
+            }
+        });
+    }
+
+    /** Takes everything out of the chests that is needed for the things of one material, if it fits. False if there is nothing to take. */
+    private boolean fetchForGroup(LocalPlayer player, Item base) {
+        Map<Item, Integer> spare = spare(player), carried = CraftingJob.carried(player), wanted = new LinkedHashMap<>(), more = new LinkedHashMap<>();
+        toMake.stream().filter(g -> g.base() == base).forEach(g -> g.used().forEach((item, count) -> wanted.merge(item, count, Integer::sum)));
+        wanted.replaceAll((item, count) -> Math.min(count, carried.getOrDefault(item, 0) + spare.getOrDefault(item, 0)));
+        wanted.forEach((item, count) -> {
+            if (count > carried.getOrDefault(item, 0)) {
+                more.put(item, count - carried.getOrDefault(item, 0));
+            }
+        });
+        if (more.isEmpty() || slots(more) > freeSlots(player) - 2 * SPARE_SLOTS) {
+            return false;
+        }
+        wanted.keySet().retainAll(more.keySet());
+        supplied = true;
+        depot.take(wanted);
+        return true;
+    }
+
+    /** One after another: the way it is done when that doesn't work out. */
     private void gather(Minecraft client, LocalPlayer player, Map<Item, Integer> lacking) {
         Sources sources = new Sources(player, config, waypoints, unavailable.keySet(), this::isAway);
         // What is made of other things comes first, since that may use up some of those.
         Item item = lacking.keySet().stream().filter(i -> sources.cost(i) == Double.POSITIVE_INFINITY).findFirst()
                 .orElseGet(() -> lacking.keySet().stream().min(Comparator.comparingDouble(sources::cost)).orElseThrow());
-        int most = new ItemStack(item).getMaxStackSize();
-        int room = Math.max(1, freeSlots(player) - SPARE_SLOTS);
-        int amount = Math.min(Math.min(lacking.get(item), MAX_BATCH), room * most);
-        int before = carried(player, item);
-        Item tool = sources.cost(item) == Double.POSITIVE_INFINITY ? null : sources.toolFor(item);
+        if (sources.cost(item) < Double.POSITIVE_INFINITY) {
+            gather(client, player, sources, item, lacking.get(item));
+            return;
+        }
+        make(client, player, item, Math.min(lacking.get(item), MAX_BATCH), (made, reason) -> {
+            if (made > 0) {
+                failures.remove(item);
+            }
+            if (reason != null && failures.merge(item, 1, Integer::sum) >= (full ? MAX_FAILURES : made > 0 ? 2 : 1)) {
+                giveUp(client, item, reason);
+            }
+        });
+    }
+
+    private int room(LocalPlayer player) {
+        return Math.max(1, freeSlots(player) - SPARE_SLOTS);
+    }
+
+    /** Gets a raw material, or first the tool for it. */
+    private void gather(Minecraft client, LocalPlayer player, Sources sources, Item item, int lacking) {
+        Item tool = sources.toolFor(item);
         if (tool != null) {
             if (fetchFor(player, tool, 1)) {
                 return;
             }
             Walker.say(client, "Making a " + Recipes.name(tool) + " for the " + Recipes.name(item) + ".");
-            part = supply(tool, 1, reason -> {
+            // Not worth a trip to the storage area.
+            part = new SupplyJob(walker, config, waypoints, recipes, tool, 1, this::isAway, reason -> {
                 finishPart();
+                group = null;
                 if (reason != null) {
                     giveUp(client, item, reason);
                 }
             });
             return;
         }
-        Consumer<String> then = reason -> {
+        if (storage != null && storage.isNear(player) && fromSite.contains(item) && !isNear(player)) {
+            returning = true;
+            return;
+        }
+        int amount = Math.min(Math.min(lacking, MAX_BATCH), room(player) * new ItemStack(item).getMaxStackSize());
+        int before = carried(player, item);
+        Walker.say(client, "Getting " + amount + " " + Recipes.name(item) + ".");
+        part = sources.gather(walker, config, waypoints, item, CraftingJob.carried(player).getOrDefault(item, 0) + amount,
+                this::isAway, reason -> {
             finishPart();
             int got = carried(client.player, item) - before;
             if (got > 0) {
@@ -804,19 +1165,27 @@ final class SchematicJob implements Job, Zone {
             if (reason == null) {
                 return;
             }
+            if (storage != null && !isNear(client.player) && fromSite.add(item)) {
+                returning = true;
+                return;
+            }
             if (reason.startsWith("Your inventory is full")) {
                 full = true;
             }
             if (failures.merge(item, 1, Integer::sum) >= (full ? MAX_FAILURES : got > 0 ? 2 : 1)) {
                 giveUp(client, item, reason);
             }
-        };
-        if (sources.cost(item) < Double.POSITIVE_INFINITY) {
-            Walker.say(client, "Getting " + amount + " " + Recipes.name(item) + ".");
-            part = sources.gather(walker, config, waypoints, item, CraftingJob.carried(player).getOrDefault(item, 0) + amount,
-                    this::isAway, then);
-            return;
-        }
+        });
+    }
+
+    /**
+     * Smelts or crafts something, or first takes what it is made of from the chests.
+     *
+     * @param then gets how many there are more than before, and the reason if it ended early or else null
+     */
+    private void make(Minecraft client, LocalPlayer player, Item item, int amount, BiConsumer<Integer, String> then) {
+        int room = room(player), before = carried(player, item);
+        amount = Math.min(amount, room * new ItemStack(item).getMaxStackSize());
         while (amount > 1 && slots(supply(item, amount, null).fromStock(player, spare(player))) > room) {
             amount = (amount + 1) / 2;
         }
@@ -827,12 +1196,23 @@ final class SchematicJob implements Job, Zone {
             amount = (amount + 1) / 2;
         }
         String problem = supply(item, amount, null).problem(player);
+        // Some are better than none.
+        while (problem != null && amount > 1) {
+            amount /= 2;
+            problem = supply(item, amount, null).problem(player);
+        }
         if (problem != null) {
-            giveUp(client, item, problem);
+            then.accept(0, problem);
             return;
         }
         Walker.say(client, "Making " + amount + " " + Recipes.name(item) + ".");
-        part = supply(item, amount, then);
+        part = supply(item, amount, reason -> {
+            finishPart();
+            if (reason != null && reason.startsWith("Your inventory is full")) {
+                full = true;
+            }
+            then.accept(carried(client.player, item) - before, reason);
+        });
     }
 
     /** What is in the chests and not needed for the building as it is. */
@@ -861,6 +1241,7 @@ final class SchematicJob implements Job, Zone {
 
     private void giveUp(Minecraft client, Item item, String reason) {
         unavailable.put(item, reason);
+        group = null;
         Walker.say(client, "I couldn't get enough " + Recipes.name(item) + ". " + reason + " I'll go on with the rest.");
     }
 
@@ -955,7 +1336,7 @@ final class SchematicJob implements Job, Zone {
         ItemStack stack = player.getInventory().getItem(slot);
         Item item = stack.getItem();
         if (!CraftingJob.isPlain(stack) || stack.isDamageableItem() || stack.has(DataComponents.FOOD) || item instanceof BucketItem
-                || item == Items.TORCH || item == scaffolding && carried(player, item) - stack.getCount() < MAX_SCAFFOLD) {
+                || item == Items.TORCH || item == Items.SCAFFOLDING && wantsTowers() || item == scaffolding && carried(player, item) - stack.getCount() < MAX_SCAFFOLD) {
             return false;
         }
         if (need.containsKey(item)) {
@@ -975,11 +1356,12 @@ final class SchematicJob implements Job, Zone {
             stop(client, "Your inventory is full. Make some room in it for the materials.");
             return true;
         }
-        if (!isNear(player)) {
+        boolean room = depot.canPut(player, slot -> isStorable(player, slot, true));
+        if (!isNear(player) && !(room && depot.hasStorage())) {
             goThere(client);
             return true;
         }
-        if (!depot.canPut(player, slot -> isStorable(player, slot, true))) {
+        if (!room) {
             if (noChests || depot.chests().size() >= 4 * MAX_CHESTS) {
                 stop(client, "Your inventory is full, and I have no room to store materials.");
             } else {
@@ -996,6 +1378,9 @@ final class SchematicJob implements Job, Zone {
         Map<Item, Integer> wanted = new LinkedHashMap<>();
         Level level = player.level();
         int room = freeSlots(player) - 1;
+        if (lacksScaffolding(player, false) && depot.count(Items.SCAFFOLDING) > 0) {
+            wanted.put(Items.SCAFFOLDING, Math.min(MAX_SCAFFOLD, TOWERS_AT_ONCE * towers.height()) - standing());
+        }
         collect:
         for (Set<BlockPos> row : missing.values()) {
             for (BlockPos p : row) {
@@ -1045,14 +1430,14 @@ final class SchematicJob implements Job, Zone {
 
     // Blocks to stand on
 
-    private int scaffoldGoal() {
+    private int scaffoldGoal(LocalPlayer player) {
         int height = blueprint.high().getY() - blueprint.low().getY() + 1;
-        return height <= 2 ? 0 : Math.min(MAX_SCAFFOLD, 8 + 2 * height);
+        return height <= 2 ? 0 : wantsTowers() && !lacksScaffolding(player, false) ? FEW_BLOCKS : Math.min(MAX_SCAFFOLD, 8 + 2 * height);
     }
 
     /** Whether there are blocks to climb on. Goes to get some if there are not. */
     private boolean hasScaffolding(Minecraft client, LocalPlayer player) {
-        int goal = scaffoldGoal();
+        int goal = scaffoldGoal(player);
         if (noScaffolding || !config.placing || goal == 0 || missing.isEmpty()) {
             return true;
         }
@@ -1078,6 +1463,193 @@ final class SchematicJob implements Job, Zone {
         return false;
     }
 
+    // Scaffolding
+
+    /** Whether there is something left to build that is too high to reach from the ground. */
+    private boolean wantsTowers() {
+        return config.placing && !missing.isEmpty() && missing.lastKey() - waypoint.y() >= Towers.LOW;
+    }
+
+    /** Whether there is too little scaffolding for a tower as high as the building, with or without what is in the chests. */
+    private boolean lacksScaffolding(LocalPlayer player, boolean everywhere) {
+        return wantsTowers() && !player.getAbilities().instabuild
+                && spareScaffolding(player) + standing() + (everywhere ? depot.count(Items.SCAFFOLDING) : 0) < towers.height();
+    }
+
+    /** How much of it the player carries that isn't a part of the building. */
+    private int spareScaffolding(LocalPlayer player) {
+        int carried = carried(player, Items.SCAFFOLDING);
+        return carried > 0 && player.getAbilities().instabuild ? 1000 : Math.max(0, carried - need.getOrDefault(Items.SCAFFOLDING, 0));
+    }
+
+    private boolean isTower(BlockPos p) {
+        return scaffold.get(p) == Blocks.SCAFFOLDING;
+    }
+
+    private int standing() {
+        return (int) scaffold.keySet().stream().filter(this::isTower).count();
+    }
+
+    /** Where the towers begin, the farthest from the player first. */
+    private List<BlockPos> bases(LocalPlayer player) {
+        return scaffold.keySet().stream().filter(p -> isTower(p) && !isTower(p.below()) && player.level().getBlockState(p).is(Blocks.SCAFFOLDING))
+                .sorted(Comparator.comparingDouble(p -> -p.distSqr(player.blockPosition()))).toList();
+    }
+
+    /** Puts up a tower when none is high enough for the layer that is next. False when there is nothing to do. */
+    private boolean beginTower(LocalPlayer player, int y) {
+        int spare = spareScaffolding(player), all = spare + standing();
+        if (y <= towerLayer || y - waypoint.y() < Towers.LOW || !config.placing || all == 0 || towersPut >= MAX_TOWERS || badTowers.size() > MAX_FAILURES) {
+            return false;
+        }
+        Level level = player.level();
+        List<BlockPos> bases = bases(player);
+        if (bases.stream().anyMatch(p -> p.getY() + Towers.standing(level, p) >= y - 1)) {
+            return false;
+        }
+        BlockPos base = bases.stream().filter(p -> !badTowers.contains(p) && towers.height(p) >= y - p.getY()
+                && Towers.standing(level, p) + spare >= y - p.getY()).findFirst().orElse(null);
+        if (base == null) {
+            base = towers.best(player, y, all, badTowers);
+        }
+        towerLayer = y;
+        return base != null && beginTower(player, base, towers.height(base));
+    }
+
+    /** False when that isn't possible. If need be, takes down another one first. */
+    private boolean beginTower(LocalPlayer player, BlockPos base, int height) {
+        int spare = spareScaffolding(player), there = Towers.standing(player.level(), base);
+        if (spare >= Math.min(spare + standing() - there, height - there)) {
+            putUp(base, height);
+            return true;
+        }
+        // The highest one is the way up and down.
+        Level level = player.level();
+        toppling = bases(player).stream().sorted(Comparator.comparingInt((BlockPos p) -> Towers.standing(level, p)))
+                .filter(p -> isDue(p) && !p.equals(base)).findFirst().orElse(null);
+        next = toppling == null ? null : base;
+        nextHeight = height;
+        return toppling != null;
+    }
+
+    private void putUp(BlockPos base, int height) {
+        towersPut++;
+        raising = base;
+        raisingTo = height;
+        raisingTries = 0;
+        raisingMoves = 0;
+        raised = 0;
+    }
+
+    /** Places the lowest block and then clicks it from the ground, which adds more on top. */
+    private void raise(Minecraft client, LocalPlayer player) {
+        Level level = player.level();
+        BlockPos base = raising;
+        int height = Towers.standing(level, base);
+        for (int i = 0; i < height; i++) {
+            scaffold.put(base.above(i), Blocks.SCAFFOLDING);
+        }
+        if (height > raised) {
+            raised = height;
+            raisingTries = 0;
+            idle = 0;
+        }
+        if (height >= raisingTo || spareScaffolding(player) == 0) {
+            raising = null;
+            save();
+            progressed();
+            return;
+        }
+        if (raisingTries > MAX_TRIES || raisingMoves > MAX_FAILURES || !isDue(base)) {
+            PathwalkerClient.LOGGER.info("Can't put up scaffolding at {}, {} high", base, height);
+            badTowers.add(base);
+            raising = null;
+            if (height == 0) {
+                towersPut--;
+            }
+            return;
+        }
+        if (height == 0) {
+            attempt(client, player, List.of(new Task(base, Blocks.SCAFFOLDING.defaultBlockState(), true, true)), () -> badTowers.add(base));
+            if (badTowers.contains(base)) {
+                raising = null;
+            }
+            return;
+        }
+        heading = List.of();
+        if (!hold(client, player, new ItemStack(Items.SCAFFOLDING))) {
+            raisingTries++;
+            pause = PLACE_TICKS;
+            return;
+        }
+        BlockHitResult hit = Towers.click(player, base);
+        if (hit == null) {
+            goBeside(client, player, base);
+            return;
+        }
+        Walker.face(player, hit.getLocation());
+        raisingTries++;
+        if (client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, hit).consumesAction()) {
+            player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getInteractAnimation(), false);
+        }
+        pause = PLACE_TICKS;
+    }
+
+    /** To whoever holds scaffolding all of it is solid, so that they can't click on anything from inside. */
+    private static void putAwayScaffolding(LocalPlayer player) {
+        Inventory inventory = player.getInventory();
+        for (int slot = 0; slot < Inventory.getSelectionSize() && player.getMainHandItem().is(Items.SCAFFOLDING); slot++) {
+            if (!inventory.getItem(slot).is(Items.SCAFFOLDING)) {
+                inventory.setSelectedSlot(slot);
+            }
+        }
+    }
+
+    private void goBeside(Minecraft client, LocalPlayer player, BlockPos base) {
+        raisingMoves++;
+        badStands.add(here(player).feet);
+        WorldView view = walker.look(player);
+        List<Stand> stands = new ArrayList<>();
+        for (BlockPos p : BlockPos.betweenClosed(base.offset(-2, -1, -2), base.offset(2, 1, 2))) {
+            Cell floor = view.now(p.getX(), p.getY() - 1, p.getZ());
+            if ((p.getX() != base.getX() || p.getZ() != base.getZ()) && !badStands.contains(p) && Scan.isFree(view, p)
+                    && Scan.isFree(view, p.above()) && !floor.passable() && floor.top() > 0 && !floor.danger()
+                    && walker.canUse(player, new Vec3(p.getX() + 0.5, p.getY() - 1 + floor.top() + player.getEyeHeight(Pose.STANDING), p.getZ() + 0.5), base)) {
+                stands.add(new Stand(p.immutable(), null, null));
+            }
+        }
+        if (stands.isEmpty()) {
+            raisingMoves = MAX_FAILURES + 1;
+            return;
+        }
+        heading = stands;
+        sparing = raisingMoves < MAX_FAILURES;
+        idle = 0;
+        walker.travel(client, new Target.Perch("the scaffolding", goal(stands)));
+    }
+
+    private static Goal goal(List<Stand> stands) {
+        return new Goal.AnyOf(stands.stream().map(s -> new Pos(s.feet.getX(), s.feet.getY(), s.feet.getZ())).distinct().toList());
+    }
+
+    /** Breaks the lowest block of a tower, so that all of it comes down. */
+    private void topple(Minecraft client, LocalPlayer player, BlockPos base) {
+        attempt(client, player, List.of(Task.dig(base)), () -> toppling = null);
+    }
+
+    /** Notes that a tower has lost its lowest block. The others drop one after another. */
+    private void toppled(BlockPos base) {
+        int height = 1;
+        for (BlockPos p = base.above(); isTower(p); p = p.above()) {
+            scaffold.remove(p);
+            height++;
+        }
+        toppling = null;
+        pickup.add(base);
+        pause = 2 * height + 2 * Pickup.DROP_TICKS;
+        save();
+    }
+
     /** The block to build against where there is nothing else, or null. */
     private BlockState helperBlock(LocalPlayer player) {
         int slot = Scaffold.slot(player, config, this::reserved);
@@ -1097,7 +1669,7 @@ final class SchematicJob implements Job, Zone {
                     stage, layer, player.getMainHandItem(), aimed, tries);
             tries.keySet().forEach(this::putOff);
         }
-        if (player.getAbilities().instabuild && config.placing && scaffoldGoal() > 0
+        if (player.getAbilities().instabuild && config.placing && scaffoldGoal(player) > 0
                 && Scaffold.count(player, config, i -> 0) == 0) {
             hold(client, player, new ItemStack(Items.DIRT));
         }
@@ -1119,6 +1691,25 @@ final class SchematicJob implements Job, Zone {
         if (stage.ordinal() < Stage.COME_DOWN.ordinal()) {
             relaxed = unreachable >= STUCK;
             desperate = unreachable >= 2 * STUCK;
+        }
+        if (raising != null) {
+            raise(client, player);
+            return;
+        }
+        if (toppling != null) {
+            if (player.level().getBlockState(toppling).is(Blocks.SCAFFOLDING) && isDue(toppling)) {
+                topple(client, player, toppling);
+            } else {
+                toppling = null;
+            }
+            return;
+        }
+        if (next != null) {
+            BlockPos base = next;
+            next = null;
+            if (stage.ordinal() < Stage.COME_DOWN.ordinal() && beginTower(player, base, nextHeight)) {
+                return;
+            }
         }
         switch (stage) {
             case DIG -> attempt(client, player, digs(player), () -> {
@@ -1188,6 +1779,7 @@ final class SchematicJob implements Job, Zone {
         desperate = descents > 2;
         grounded = descents > 1;
         heading = List.of(here(player));
+        sparing = false;
         idle = 0;
         walker.travel(client, new Target.Perch("the ground", new Goal.AnyOf(ground)));
         return true;
@@ -1207,21 +1799,50 @@ final class SchematicJob implements Job, Zone {
                         .thenComparingInt(p -> -p.getY()).thenComparingDouble(p -> p.distSqr(player.blockPosition()))).map(Task::dig).toList();
         if (!tasks.isEmpty() && ++cleanups <= MAX_CLEANUP + 3 * total) {
             attempt(client, player, tasks, () -> { });
+        } else if (!daring && tasks.isEmpty() && scaffold.keySet().stream().anyMatch(p -> isScaffold(level, p) && !isTower(p))) {
+            daring = true;
+            later.clear();
+            badStands.clear();
         } else if (comeDown(client, player)) {
             stage = Stage.COME_DOWN;
         } else {
-            finish(client, player);
+            // They may have been the way down.
+            BlockPos tower = bases(player).stream().filter(p -> isDue(p) && removals.getOrDefault(p, 0) < MAX_REMOVALS)
+                    .min(Comparator.comparingDouble(p -> p.distSqr(player.blockPosition()))).orElse(null);
+            if (tower == null) {
+                // Has another go at one that couldn't be reached before.
+                tower = bases(player).stream().filter(p -> removals.getOrDefault(p, 0) < MAX_REMOVALS).findFirst().orElse(null);
+                if (tower != null) {
+                    removals.merge(tower, 1, Integer::sum);
+                    later.remove(tower);
+                    refusals.clear();
+                    badStands.clear();
+                }
+            }
+            if (tower != null && ++cleanups <= MAX_CLEANUP + 3 * total) {
+                topple(client, player, tower);
+            } else {
+                finish(client, player);
+            }
         }
     }
 
-    /** Whether there is nothing but air and blocks to stand on between this place and the ground. */
+    /** Whether one can dig down from here to the ground, through nothing but blocks to stand on and without falling far. */
     private boolean isWayDown(Level level, BlockPos feet) {
         BlockPos p = feet.below();
-        while (p.getY() > waypoint.y() - DEPTH && !blueprint.fills(p)
-                && (scaffold.containsKey(p) || level.getBlockState(p).getCollisionShape(level, p).isEmpty())) {
+        int fall = 0;
+        while (p.getY() > waypoint.y() - DEPTH && !blueprint.fills(p)) {
+            boolean open = level.getBlockState(p).getCollisionShape(level, p).isEmpty();
+            // The block that is to be put up here to stand on isn't there yet.
+            if (!open && !scaffold.containsKey(p) || open && !p.equals(feet.below()) && ++fall > SAFE_FALL && !daring) {
+                break;
+            }
+            if (!open) {
+                fall = 0;
+            }
             p = p.below();
         }
-        return p.getY() <= waypoint.y() || !blueprint.fills(p);
+        return (fall <= SAFE_FALL || daring) && (p.getY() <= waypoint.y() || !blueprint.fills(p));
     }
 
     /** Has another go at what didn't work before if something has changed since. Otherwise it may face any way. */
@@ -1243,6 +1864,9 @@ final class SchematicJob implements Job, Zone {
             return;
         }
         List<BlockPos> row = missing.get(y).stream().filter(this::isDue).toList();
+        if (beginTower(player, y)) {
+            return;
+        }
         List<Task> inside = buried(player.level(), y);
         if (!inside.isEmpty()) {
             attempt(client, player, inside, () -> inside.forEach(t -> uncovered.put(t.pos, MAX_REMOVALS)));
@@ -1257,9 +1881,9 @@ final class SchematicJob implements Job, Zone {
                 && depot.count(material(player, p)) > 0) && fetch(player)) {
             return;
         }
-        Task helper = helper(player, row);
+        Task helper = helper(player, missing.get(y));
         if (helper != null) {
-            attempt(client, player, List.of(helper), () -> row.forEach(this::putOff));
+            attempt(client, player, List.of(helper), () -> noHelper(helperFor.get(helper.pos)));
             return;
         }
         layer = y + 1;
@@ -1270,9 +1894,15 @@ final class SchematicJob implements Job, Zone {
      * most, in case it is needed again and again.
      */
     private List<Task> buried(Level level, int y) {
-        return scaffold.keySet().stream().filter(p -> p.getY() < y && isInside(p) && uncovered.getOrDefault(p, 0) < MAX_REMOVALS && isDue(p)
+        return scaffold.keySet().stream().filter(p -> p.getY() < y && blueprint.encloses(p) && !isHelping(p) && uncovered.getOrDefault(p, 0) < MAX_REMOVALS && isDue(p)
                 && isScaffold(level, p) && missing.get(y).stream().anyMatch(open -> Math.abs(open.getX() - p.getX()) <= OPENING
                 && Math.abs(open.getZ() - p.getZ()) <= OPENING)).sorted(Comparator.comparingInt((BlockPos p) -> -p.getY())).map(Task::dig).toList();
+    }
+
+    /** Whether something is still to be placed against this block. */
+    private boolean isHelping(BlockPos p) {
+        BlockPos place = helperFor.get(p);
+        return place != null && (isDue(place) || helperAt.containsKey(place)) && missing.getOrDefault(place.getY(), Set.of()).contains(place);
     }
 
     private boolean isDue(BlockPos p) {
@@ -1333,51 +1963,85 @@ final class SchematicJob implements Job, Zone {
         if (task.state.getBlock() instanceof Fallable && FallingBlock.isFree(level.getBlockState(task.pos.below()))) {
             return false;
         }
-        return !Placement.sides(player, wish(player, task), p -> Placement.isSupport(level, p)).isEmpty();
+        return !Placement.sides(player, wish(player, task), p -> Placement.isSupport(level, p) && !isTower(p)).isEmpty();
     }
 
-    /** A block to put up next to a place that nothing can be attached to yet, or null when that doesn't help. */
-    private Task helper(LocalPlayer player, List<BlockPos> row) {
+    /**
+     * A block to put up next to a place that nothing can be attached to yet, or from where it can't be placed the way it
+     * is planned, or null when that doesn't help.
+     */
+    private Task helper(LocalPlayer player, Collection<BlockPos> row) {
         BlockState block = helperBlock(player);
         if (block == null) {
             return null;
         }
         Level level = player.level();
+        BlockPos best = null, bestStart = null;
+        Chain bestChain = null;
         for (BlockPos p : row) {
-            if (!isDue(p) || wrong.contains(p) || !isLoaded(level, p) || !isCarried(player, p) || !level.getBlockState(p).canBeReplaced()) {
+            if (wrong.contains(p) || !isLoaded(level, p) || !isCarried(player, p) || !level.getBlockState(p).canBeReplaced()) {
                 continue;
             }
             Task task = new Task(p, blueprint.plan().get(p), false, false);
-            if (hasSupport(player, task)) {
-                continue;
+            BlockPos start = helperAt.get(p);
+            boolean begun = start != null && isOpen(level, start);
+            if (!begun) {
+                boolean stuck = !isDue(p) && awkward.contains(p);
+                if (!stuck && (!isDue(p) || hasSupport(player, task))) {
+                    continue;
+                }
+                Set<BlockPos> tried = triedHelpers.getOrDefault(p, Set.of());
+                start = tried.size() >= MAX_REMOVALS || task.state.getBlock() instanceof Fallable ? null
+                        : Placement.helpers(player, wish(player, task), s -> isOpen(level, s) && !tried.contains(s)).stream().findFirst().orElse(null);
             }
-            Set<Direction> sides = Placement.sides(player, wish(player, task), s -> isOpen(level, s));
-            BlockPos start = sides.contains(Direction.DOWN) ? p.below() : sides.stream().map(p::relative).findFirst().orElse(null);
-            BlockPos spot = start == null || task.state.getBlock() instanceof Fallable ? null : anchor(level, start);
-            if (spot != null) {
-                return new Task(spot, block, true, true);
+            Chain chain = start == null ? null : anchor(level, start);
+            if (chain == null) {
+                helperAt.remove(p);
+                if (isDue(p)) {
+                    putOff(p);
+                }
+            } else if (begun || bestChain == null || chain.length < bestChain.length) {
+                best = p;
+                bestStart = start;
+                bestChain = chain;
+                if (begun || chain.length == 1) {
+                    break;
+                }
             }
-            putOff(p);
         }
-        return null;
+        if (best == null) {
+            return null;
+        }
+        triedHelpers.computeIfAbsent(best, p -> new HashSet<>()).add(bestStart);
+        helperAt.put(best, bestStart);
+        helperFor.put(bestChain.first, best);
+        return new Task(bestChain.first, block, true, true);
+    }
+
+    /** Gives up on the block that was to be put up next to this place. */
+    private void noHelper(BlockPos place) {
+        helperAt.remove(place);
+        putOff(place);
     }
 
     private boolean isOpen(Level level, BlockPos p) {
         return !blueprint.fills(p) && level.getBlockState(p).canBeReplaced();
     }
 
-    /** The first block of a line of blocks from something solid to this place. */
-    private BlockPos anchor(Level level, BlockPos start) {
+    /** A line of blocks from something solid to a place. */
+    private record Chain(BlockPos first, int length) { }
+
+    private Chain anchor(Level level, BlockPos start) {
         Deque<BlockPos> queue = new ArrayDeque<>(List.of(start));
-        Set<BlockPos> seen = new HashSet<>(queue);
-        while (!queue.isEmpty() && seen.size() < HELPER_SEARCH) {
+        Map<BlockPos, Integer> lengths = new HashMap<>(Map.of(start, 1));
+        while (!queue.isEmpty() && lengths.size() < HELPER_SEARCH) {
             BlockPos p = queue.poll();
             for (Direction d : Direction.values()) {
                 BlockPos next = p.relative(d);
-                if (Placement.isSupport(level, next)) {
-                    return p;
+                if (Placement.isSupport(level, next) && !isTower(next)) {
+                    return new Chain(p, lengths.get(p));
                 }
-                if (contains(next) && isOpen(level, next) && seen.add(next)) {
+                if (contains(next) && isOpen(level, next) && lengths.putIfAbsent(next, lengths.get(p) + 1) == null) {
                     queue.add(next);
                 }
             }
@@ -1387,6 +2051,9 @@ final class SchematicJob implements Job, Zone {
 
     /** Does one of these things, or goes to where that is possible. */
     private void attempt(Minecraft client, LocalPlayer player, List<Task> tasks, Runnable otherwise) {
+        if (!tasks.isEmpty() && tasks.get(0).state != Blocks.SCAFFOLDING.defaultBlockState()) {
+            putAwayScaffolding(player);
+        }
         if (tasks.isEmpty()) {
             otherwise.run();
         } else if (!tryHere(client, player, tasks)) {
@@ -1425,12 +2092,16 @@ final class SchematicJob implements Job, Zone {
     }
 
     private boolean canDo(LocalPlayer player, Stand s, Task task, boolean now) {
-        if (task.state == null && stage == Stage.LAYER && s.feet.getY() < Objects.requireNonNullElse(missing.ceilingKey(layer), layer)) {
+        if (task.state == null && stage == Stage.LAYER && !isTower(task.pos) && s.feet.getY() < Objects.requireNonNullElse(missing.ceilingKey(layer), layer)) {
             // From above, since the player would need the block again to get out.
             return false;
         }
         if (task.state != null) {
             return !refusals.contains(new Refusal(s.feet, task.pos)) && click(player, s, task, now) != null;
+        }
+        if (isTower(task.pos) && (s.feet.getY() > task.pos.getY() + 1 || isTower(s.feet) || isTower(s.feet.below()))) {
+            // Whoever is on it would fall.
+            return false;
         }
         if (now && isUnder(player, task.pos) || s.feet.below().equals(task.pos)) {
             return scaffold.containsKey(task.pos) && isSafeBelow(player.level(), task.pos) && walker.canAim(player, s.eye, task.pos);
@@ -1439,11 +2110,22 @@ final class SchematicJob implements Job, Zone {
     }
 
     private static Placement.Click click(LocalPlayer player, Stand s, Task task, boolean now, Placement.Wish wish) {
-        return Placement.find(player, s.eye, player.getEyeHeight(Pose.STANDING) - player.getEyeHeight(Pose.CROUCHING), s.body, wish, now);
+        Placement.Click click = Placement.find(player, s.eye, player.getEyeHeight(Pose.STANDING) - player.getEyeHeight(Pose.CROUCHING), s.body, wish, now);
+        // Whoever sneaks on scaffolding goes down in it.
+        return click != null && click.sneak() && player.level().getBlockState(s.feet.below()).is(Blocks.SCAFFOLDING) ? null : click;
     }
 
     private Placement.Click click(LocalPlayer player, Stand s, Task task, boolean now) {
-        return click(player, s, task, now, wish(player, task));
+        return closesWayDown(s, task) ? null : click(player, s, task, now, wish(player, task));
+    }
+
+    /** Whether someone up here would shut the hole above the blocks they climbed on. Allowed when nothing else worked. */
+    private boolean closesWayDown(Stand s, Task task) {
+        BlockPos p = task.pos;
+        return stage == Stage.LAYER && task.state != null && !task.helper && !Blueprint.isTurnable(task.state)
+                && s.feet.getY() >= p.getY() && p.getY() - waypoint.y() > SAFE_FALL && scaffold.containsKey(p.below())
+                && !isTower(p.below()) && towers.height() > spareScaffolding(Minecraft.getInstance().player) + standing()
+                && !blueprint.encloses(p.below()) && !later.containsKey(p) && blueprint.plan().containsKey(p);
     }
 
     private static boolean isUnder(LocalPlayer player, BlockPos p) {
@@ -1482,6 +2164,7 @@ final class SchematicJob implements Job, Zone {
     private void dig(Minecraft client, LocalPlayer player) {
         if (player.level().getBlockState(digging).isAir() || !player.level().getFluidState(digging).isEmpty()) {
             walker.rest(client);
+            boolean tower = isTower(digging);
             if (scaffold.remove(digging) != null) {
                 if (stage == Stage.CLEAN_UP) {
                     removals.merge(digging, 1, Integer::sum);
@@ -1489,8 +2172,11 @@ final class SchematicJob implements Job, Zone {
                 uncovered.merge(digging, 1, Integer::sum);
             }
             wrong.remove(digging);
-            digging = null;
             pause = stage == Stage.CLEAN_UP ? 2 * PLACE_TICKS : 1;
+            if (tower) {
+                toppled(digging);
+            }
+            digging = null;
             progressed();
             return;
         }
@@ -1566,6 +2252,11 @@ final class SchematicJob implements Job, Zone {
             }
             if (task.helper) {
                 scaffold.put(task.pos, state.getBlock());
+                BlockPos place = helperFor.get(task.pos);
+                if (place != null && task.pos.equals(helperAt.get(place))) {
+                    helperAt.remove(place);
+                    later.remove(place);
+                }
             } else {
                 depot.add(new Chests.Chest(List.of(task.pos)), true);
                 chestsToPlace--;
@@ -1640,7 +2331,7 @@ final class SchematicJob implements Job, Zone {
                     .append(turned.stream().limit(3).map(p -> blueprint.plan().get(p).getBlock().getName().getString() + " at " + p.toShortString())
                             .collect(Collectors.joining(", "))).append(turned.size() > 3 ? " and others." : ".");
         }
-        scaffold.keySet().removeIf(p -> !isScaffold(player.level(), p));
+        scaffold.keySet().removeIf(p -> !isScaffold(player.level(), p) && !(isTower(p) && player.level().getBlockState(p).is(Blocks.SCAFFOLDING)));
         if (!scaffold.isEmpty()) {
             text.append(" I couldn't take away ").append(scaffold.size()).append(" of the blocks I stood on.");
         }
@@ -1669,6 +2360,11 @@ final class SchematicJob implements Job, Zone {
         /** Whether to look at places where the player would have to put up a block to stand on. */
         private boolean floating;
         private int next;
+        /** Where scaffolding could go, when nothing can be done without. */
+        private Deque<BlockPos> spots;
+        private BlockPos spot;
+        private int spotHeight;
+        private int most;
 
         Scan(List<Task> tasks, Runnable otherwise) {
             this.tasks = tasks.subList(0, Math.min(tasks.size(), SCAN_TASKS));
@@ -1680,6 +2376,14 @@ final class SchematicJob implements Job, Zone {
             WorldView view = walker.look(player);
             boolean canFloat = config.placing && helperBlock(player) != null;
             while (System.nanoTime() < end) {
+                if (next >= tasks.size() && found.isEmpty() && !floating && judge(player)) {
+                    continue;
+                }
+                if (spot != null) {
+                    scan = null;
+                    begin(player);
+                    return;
+                }
                 if (found.size() >= SCAN_STANDS || next >= tasks.size()) {
                     if (found.isEmpty() && !floating && canFloat) {
                         floating = true;
@@ -1693,6 +2397,54 @@ final class SchematicJob implements Job, Zone {
             }
         }
 
+        /** Finds the place for a tower from which most can be done, one place at a time. False when that is finished. */
+        private boolean judge(LocalPlayer player) {
+            if (spots == null) {
+                Task first = tasks.get(0);
+                boolean building = first.state != null && stage.ordinal() < Stage.COME_DOWN.ordinal();
+                boolean clearing = first.state == null && stage == Stage.CLEAN_UP && !isTower(first.pos);
+                boolean useful = (building || clearing) && config.placing && raising == null && toppling == null && towersPut < MAX_TOWERS
+                        && useless <= MAX_FAILURES && first.pos.getY() - waypoint.y() >= Towers.LOW && available(player) > 0;
+                spots = useful ? towers.around(player.level(), tasks.get(0).pos, badTowers) : new ArrayDeque<>();
+            }
+            BlockPos base = spots.poll();
+            if (base == null) {
+                return false;
+            }
+            int height = Math.min(available(player), towers.height(base));
+            Set<Task> doable = new HashSet<>();
+            for (int y = Math.max(base.getY() + 1 + Towers.standing(player.level(), base), tasks.get(0).pos.getY() - 3); y <= Math.min(base.getY() + height, tasks.get(0).pos.getY() + 2); y++) {
+                Vec3 feet = new Vec3(base.getX() + 0.5, y, base.getZ() + 0.5);
+                Stand stand = new Stand(base.atY(y), feet.add(0, player.getEyeHeight(Pose.STANDING), 0),
+                        player.getDimensions(Pose.STANDING).makeBoundingBox(feet));
+                if (canDo(player, stand, tasks.get(0), false)) {
+                    tasks.stream().filter(t -> !doable.contains(t) && canDo(player, stand, t, false)).forEach(doable::add);
+                }
+                if (doable.size() > most || doable.size() == most && most > 0 && y - base.getY() < spotHeight) {
+                    // No higher than that takes, so that there is enough for others.
+                    most = doable.size();
+                    spot = base;
+                    spotHeight = y - base.getY();
+                }
+            }
+            return true;
+        }
+
+        /** Counts what stands elsewhere as well, since that can be taken down. */
+        private int available(LocalPlayer player) {
+            return spareScaffolding(player) + standing();
+        }
+
+        private void begin(LocalPlayer player) {
+            boolean helped = left() < leftAtTower || leftAtTower == 0;
+            if (!beginTower(player, spot, spotHeight)) {
+                badTowers.add(spot);
+            } else {
+                useless = helped ? 0 : useless + 1;
+                leftAtTower = left();
+            }
+        }
+
         private void finish(Minecraft client) {
             scan = null;
             if (!found.isEmpty()) {
@@ -1700,8 +2452,8 @@ final class SchematicJob implements Job, Zone {
                 centering = 0;
                 heading = found;
                 idle = 0;
-                walker.travel(client, new Target.Perch("a place to build from", new Goal.AnyOf(found.stream()
-                        .map(s -> new Pos(s.feet.getX(), s.feet.getY(), s.feet.getZ())).distinct().toList())));
+                sparing = !floating && stage.ordinal() < Stage.COME_DOWN.ordinal() && progress >= sparingFrom && !bases(client.player).isEmpty();
+                walker.travel(client, new Target.Perch("a place to build from", goal(found)));
                 return;
             }
             if (stage.ordinal() < Stage.COME_DOWN.ordinal() && clearLeaves(client.level, tasks)) {
@@ -1709,6 +2461,7 @@ final class SchematicJob implements Job, Zone {
                 return;
             }
             tasks.forEach(t -> putOff(t.pos));
+            tasks.stream().filter(t -> t.state != null && Blueprint.isTurnable(t.state)).forEach(t -> awkward.add(t.pos));
             badStands.clear();
             otherwise.run();
         }
@@ -1719,7 +2472,7 @@ final class SchematicJob implements Job, Zone {
             List<BlockPos> places = new ArrayList<>();
             for (BlockPos p : BlockPos.betweenClosed(task.pos.offset(-4, -5, -4), task.pos.offset(4, 4, 4))) {
                 Cell floor = view.now(p.getX(), p.getY() - 1, p.getZ());
-                boolean solid = !floor.passable() && floor.top() > 0 && !floor.danger();
+                boolean solid = (!floor.passable() || floor.climbable()) && floor.top() > 0 && !floor.danger();
                 if (badStands.contains(p) || !isFree(view, p) || !isFree(view, p.above())
                         || solid == floating || floating && !view.canPlace(p.getX(), p.getY() - 1, p.getZ())) {
                     continue;

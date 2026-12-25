@@ -85,6 +85,34 @@ final class SchematicFiles {
         return d;
     }
 
+    /** A timber frame with logs, stairs and trapdoors that face every way, many of them with nothing to click on. */
+    static Design frame() {
+        Design d = new Design();
+        d.box(2, 0, 2, 8, 6, 8, "white_wool").box(3, 0, 3, 7, 6, 7, "air").box(5, 0, 8, 5, 1, 8, "air");
+        for (int[] c : new int[][] {{2, 2}, {8, 2}, {2, 8}, {8, 8}}) {
+            d.box(c[0], 0, c[1], c[0], 6, c[1], "oak_log[axis=y]");
+        }
+        for (int y : new int[] {3, 6}) {
+            d.box(3, y, 2, 7, y, 2, "oak_log[axis=x]").box(3, y, 8, 7, y, 8, "oak_log[axis=x]");
+            d.box(2, y, 3, 2, y, 7, "oak_log[axis=z]").box(8, y, 3, 8, y, 7, "oak_log[axis=z]");
+        }
+        d.box(4, 3, 3, 4, 3, 7, "spruce_log[axis=z]").box(6, 3, 3, 6, 3, 7, "spruce_log[axis=z]");
+        // Brackets below the beams, eaves, and shutters both the way they come on a wall and the other way round.
+        d.at(3, 2, 9, "oak_stairs[facing=north,half=top]").at(7, 2, 9, "oak_stairs[facing=east,half=top]");
+        d.at(3, 2, 1, "oak_stairs[facing=south,half=top]").at(7, 2, 1, "oak_stairs[facing=west,half=top]");
+        d.box(2, 6, 9, 8, 6, 9, "spruce_stairs[facing=south,half=top]").box(2, 6, 1, 8, 6, 1, "spruce_stairs[facing=north,half=top]");
+        d.box(1, 6, 2, 1, 6, 8, "spruce_stairs[facing=west,half=top]").box(9, 6, 2, 9, 6, 8, "spruce_stairs[facing=east,half=top]");
+        d.at(1, 1, 3, "oak_trapdoor[facing=west,half=bottom,open=true]").at(1, 1, 5, "oak_trapdoor[facing=west,half=top,open=true]");
+        d.at(1, 1, 7, "oak_trapdoor[facing=east,half=bottom]").at(9, 1, 3, "oak_trapdoor[facing=east,half=top]");
+        d.at(9, 1, 5, "oak_trapdoor[facing=north,half=top]").at(9, 4, 5, "oak_trapdoor[facing=west,half=top]");
+        d.at(5, 4, 9, "oak_trapdoor[facing=north,half=top]").at(3, 4, 9, "oak_trapdoor[facing=south,half=bottom,open=true]");
+        d.at(5, 4, 1, "oak_trapdoor[facing=south,half=bottom]").at(3, 4, 1, "oak_trapdoor[facing=east,half=top]");
+        // Logs that touch the wall with their sides only.
+        d.at(1, 4, 3, "stripped_oak_log[axis=y]").at(1, 4, 7, "stripped_oak_log[axis=z]").at(9, 3, 7, "stripped_oak_log[axis=z]");
+        d.blocks.values().removeIf(BlockState::isAir);
+        return d;
+    }
+
     static void write(String name, Design design) {
         write(name, design, SharedConstants.getCurrentVersion().dataVersion().version(), Map.of());
     }

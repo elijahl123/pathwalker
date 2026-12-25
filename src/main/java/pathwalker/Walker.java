@@ -31,6 +31,7 @@ import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
@@ -191,6 +192,7 @@ final class Walker {
     private final BucketLanding landing = new BucketLanding();
     private final Boating boating = new Boating();
     private final Riding riding = new Riding();
+    private final Gliding gliding = new Gliding();
     /** Where the horse was in the last tick, while the player rides one. */
     private Pos horsePlace;
     /** Whether the player is to get off the horse. */
@@ -251,6 +253,7 @@ final class Walker {
         waited = 0;
         spending = false;
         boating.reset();
+        gliding.reset();
         refused.clear();
         failures = 0;
         edgeTicks = 0;
@@ -285,6 +288,9 @@ final class Walker {
     }
 
     void stop(Minecraft client, String message) {
+        if (gliding.isAirborne()) {
+            message += " You are still gliding, so you have to land yourself." + (gliding.isChanged() ? " I'll put back what you wore after that." : "");
+        }
         finish(client);
         say(client, message, ChatFormatting.YELLOW);
     }
@@ -312,6 +318,7 @@ final class Walker {
         drop();
         landing.reset();
         boating.stop();
+        gliding.stop();
         dismounting = false;
         eating.reset(client);
         level = null;
@@ -368,6 +375,11 @@ final class Walker {
             act(client);
         } else if (player != null && client.level != null && player.isAlive() && !client.isPaused()) {
             guard.work(client, player, config, client.gui.screen() != null);
+            if (client.gui.screen() == null) {
+                gliding.takeBack(client, player);
+            }
+        } else if (player == null || !player.isAlive()) {
+            gliding.forget();
         }
         if (client.gui.screen() != null && !striking && player != null && client.gameMode != null && client.gameMode.isDestroying()) {
             // The game only notices by itself that a block is let go of while no screen is open.
@@ -406,7 +418,10 @@ final class Walker {
                     damage == null ? "unknown" : damage.getMsgId(),
                     path == null ? "none" : path.steps().subList(index, Math.min(index + 3, path.steps().size())));
         }
-        if (health < lastHealth && health <= LOW_HEALTH && !(config.eating && eating.recover(player))) {
+        if (gliding.isAirborne() && health < lastHealth && health <= LOW_HEALTH) {
+            // Letting go up there would make it worse.
+            gliding.hurry();
+        } else if (health < lastHealth && health <= LOW_HEALTH && !(config.eating && eating.recover(player))) {
             stop(client, "Stopped: your health is low. You have control.");
             return;
         }
@@ -421,6 +436,20 @@ final class Walker {
             player.onUpdateAbilities();
         }
         boolean mounted = Riding.horse(player) != null;
+        if (gliding.work(client, player, goal, config.elytra)) {
+            idleTicks = 0;
+            hurt = false;
+            return;
+        }
+        if (gliding.isDone()) {
+            release(client);
+            drop();
+            failures = 0;
+            if (gliding.wasHurried() && player.getHealth() <= LOW_HEALTH) {
+                stop(client, "Stopped: your health is low. You have control.");
+                return;
+            }
+        }
         // Not even an open chat may interrupt a landing or a leap.
         if (config.bucket && !mounted && landing.work(client, player, () -> look(player), config.maxFall)) {
             halt(client);
@@ -502,6 +531,11 @@ final class Walker {
         }
         if (goal == null) {
             rest(client);
+            return;
+        }
+        if (canGlide(player) && !runner.flying() && !landing.falling() && gliding.takeOff(client, player, goal)) {
+            release(client);
+            drop();
             return;
         }
         if (path == null) {
@@ -705,7 +739,7 @@ final class Walker {
             Pos start = startOf(player, view, skills);
             boolean close = goal.estimate(start.x(), start.y(), start.z()) < CLOSE;
             int most = target.limit() > 0 ? target.limit() : close ? CLOSE_NODES : MAX_NODES;
-            climbing = !climbed && skills.mount() == null && target.limit() == 0 && isBuried(start, goal.place(start));
+            climbing = !climbed && skills.mount() == null && target.limit() == 0 && isBuried(player, start, goal.place(start));
             search = climbing ? new SearchTask(view, start, goal, true, skills, MAX_NODES, GREED)
                     : new SearchTask(view, start, goal, false, skills, most, close ? 1 : GREED);
         }
@@ -841,14 +875,19 @@ final class Walker {
         return new Pos(p.x() >> 2, p.y() >> 2, p.z() >> 2);
     }
 
+    private boolean canGlide(LocalPlayer player) {
+        return config.elytra && target.limit() == 0 && gliding.isWanted(player, goal);
+    }
+
     /** Whether the player is deep in the ground while the goal is at the surface, and not right above. */
-    private boolean isBuried(Pos start, Pos to) {
+    private boolean isBuried(LocalPlayer player, Pos start, Pos to) {
         if (!config.surfaceFirst || level.dimensionType().hasCeiling()
                 || Math.hypot(to.x() - start.x(), to.z() - start.z()) < BENEATH) {
             return false;
         }
         Goal.Heights heights = view::surface;
-        boolean outside = goal instanceof Goal.Column || goal instanceof Goal.Within w && w.open() || (view.now(to).loaded()
+        // To fly, the player has to get out in any case.
+        boolean outside = canGlide(player) || goal instanceof Goal.Column || goal instanceof Goal.Within w && w.open() || (view.now(to).loaded()
                 ? to.y() >= heights.around(to.x(), to.z()) - SHALLOW : to.y() >= level.getSeaLevel() - SHALLOW);
         return outside && start.y() <= heights.around(start.x(), start.z()) - DEEP;
     }
@@ -1336,7 +1375,12 @@ final class Walker {
                 careful = distance < 0.7 || !ground;
                 sneak = water && !ground && player.getY() > to.y() + 0.2;
             }
-            case DIG_DOWN, CLIMB_DOWN -> careful = true;
+            case DIG_DOWN -> careful = true;
+            case CLIMB_DOWN -> {
+                careful = true;
+                // Scaffolding holds the player up until they sneak.
+                sneak = landing.is(Blocks.SCAFFOLDING);
+            }
             case SWIM_DOWN -> {
                 careful = true;
                 // On a ledge that would only keep the player from slipping off it.

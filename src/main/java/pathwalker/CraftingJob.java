@@ -41,6 +41,8 @@ import pathwalker.core.Pos;
  * nearest crafting table. If none is close, one is made and placed, after getting the wood for it if necessary.
  */
 final class CraftingJob implements Job {
+    /** The reason when none can be reached and it may not place one. */
+    static final String NO_TABLE = "I can't get to the crafting table.";
     private static final int STORAGE_SLOTS = 36;
     private static final int RESULT_TICKS = 60;
     private static final int TAKE_TICKS = 20;
@@ -85,15 +87,21 @@ final class CraftingJob implements Job {
      */
     CraftingJob(Walker walker, Config config, Waypoints waypoints, CraftPlanner<Item> planner, Item item, int amount,
                 Predicate<Pos> usable, boolean mayPlace, Consumer<String> then) {
+        this(walker, config, waypoints, planner, item, amount, usable, mayPlace, Set.of(), then);
+    }
+
+    /** @param tables the only crafting tables to use, however far away they are, or none for any that are near */
+    CraftingJob(Walker walker, Config config, Waypoints waypoints, CraftPlanner<Item> planner, Item item, int amount,
+                Predicate<Pos> usable, boolean mayPlace, Set<BlockPos> tables, Consumer<String> then) {
         this.walker = walker;
         this.config = config;
         this.waypoints = waypoints;
         this.planner = planner;
         this.item = item;
         this.amount = amount;
-        this.mayPlace = mayPlace;
+        this.mayPlace = mayPlace && tables.isEmpty();
         this.then = then;
-        this.table = new Station(walker, Blocks.CRAFTING_TABLE, "a crafting table", CraftingMenu.class, usable);
+        this.table = new Station(walker, Blocks.CRAFTING_TABLE, "a crafting table", CraftingMenu.class, usable, tables);
     }
 
     /** The crafting table that was placed for this, or null. */
@@ -235,7 +243,7 @@ final class CraftingJob implements Job {
             case NONE -> { }
         }
         if (!mayPlace) {
-            stop(client, "I can't get to the crafting table.");
+            stop(client, NO_TABLE);
             return;
         }
         CraftPlanner.Plan<Item> forTable = planner.plan(Items.CRAFTING_TABLE, 1, plan.left());

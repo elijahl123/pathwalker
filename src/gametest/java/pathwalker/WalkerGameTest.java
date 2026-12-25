@@ -74,6 +74,8 @@ public class WalkerGameTest implements FabricClientGameTest {
     private int surpriseAt;
     private double nearestMob;
     private int lastTicks;
+    /** For how many ticks the player glided. */
+    private int flown;
 
     @Override
     public void runTest(ClientGameTestContext context) {
@@ -87,8 +89,10 @@ public class WalkerGameTest implements FabricClientGameTest {
             server("gamerule minecraft:spawn_mobs false");
             server("difficulty peaceful");
             scenarios();
+            // Last, because they end far from where the others take place.
+            elytraScenarios();
         }
-        if (selected("ride terrain") || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("horseback terrain part " + i)) || selected("ocean terrain") || selected("dig terrain") || selected("walk terrain") || selected("deep terrain") || selected("far terrain") || selected("craft terrain") || selected("mine terrain") || selected("expose terrain")
+        if (selected("ride terrain") || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("horseback terrain part " + i)) || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("elytra terrain part " + i)) || selected("ocean terrain") || selected("dig terrain") || selected("walk terrain") || selected("deep terrain") || selected("far terrain") || selected("craft terrain") || selected("mine terrain") || selected("expose terrain")
                 || selected("build terrain") || selected("hunt terrain") || selected("fish terrain") || selectsPlaces()) {
             runTerrain();
         }
@@ -121,6 +125,11 @@ public class WalkerGameTest implements FabricClientGameTest {
             for (int part = 1; part <= 3; part++) {
                 if (selected("horseback terrain part " + part)) {
                     horsebackTerrain(part);
+                }
+            }
+            for (int part = 1; part <= 3; part++) {
+                if (selected("elytra terrain part " + part)) {
+                    elytraTerrain(part);
                 }
             }
             if (selected("ocean terrain")) {
@@ -2174,6 +2183,100 @@ public class WalkerGameTest implements FabricClientGameTest {
             check("no blocks left standing around", blocks("dirt", -14, 1, -14, 14, 14, 14) == 0);
         });
 
+        scenario("scaffolding to climb", () -> {
+            fill(4, 1, -2, 8, 6, 2, "stone");
+            fill(3, 1, 0, 3, 6, 0, "scaffolding");
+            command("goto set breaking false");
+            go("up the scaffolding", "goto pos 6 107 0", 500);
+            at("up the scaffolding", 6, Y + 7, 0);
+            go("down the scaffolding", "goto pos 0 101 0", 500);
+            at("down the scaffolding", 0, Y + 1, 0);
+            command("goto set breaking true");
+            check("it still stands", blocks("scaffolding", 3, 1, 0, 3, 6, 0) == 6);
+        });
+
+        scenario("scaffolding for a tower", () -> {
+            SchematicFiles.Design tower = highTower();
+            supply(tower);
+            server("give @p minecraft:iron_pickaxe");
+            server("give @p minecraft:scaffolding 40");
+            server("give @p minecraft:dirt 10");
+            command("wp add home 4 101 -4");
+            go("scaffolding for a tower", "build schematic \"test/high.nbt\" home", 12000);
+            built("tower", tower, "test/high.nbt", 0, 4, 1, -4);
+            scaffoldingIsBack(40);
+        });
+
+        scenario("scaffolding, but only a little", () -> {
+            SchematicFiles.Design tower = highTower();
+            supply(tower);
+            server("give @p minecraft:iron_pickaxe");
+            server("give @p minecraft:scaffolding 7");
+            server("give @p minecraft:dirt 64");
+            command("wp add home 4 101 -4");
+            go("scaffolding, but only a little", "build schematic \"test/high.nbt\" home", 12000);
+            built("tower", tower, "test/high.nbt", 0, 4, 1, -4);
+            scaffoldingIsBack(7);
+        });
+
+        scenario("scaffolding out of the storage", () -> {
+            SchematicFiles.Design tower = highTower();
+            storageArea();
+            supply(tower);
+            server("give @p minecraft:iron_pickaxe");
+            store(48, 1, 3, 3, "scaffolding", 30);
+            store(48, 1, -3, 3, "scaffolding", 64);
+            command("wp add home 4 101 -4");
+            go("scaffolding out of the storage", "build schematic \"test/high.nbt\" home storage depot", 14000);
+            built("tower", tower, "test/high.nbt", 0, 4, 1, -4);
+            int inside = stored(48, 1, 3).getOrDefault("scaffolding", 0) + stored(48, 1, -3).getOrDefault("scaffolding", 0);
+            check("took some of it, " + inside + " left there", inside < 94);
+            scaffoldingIsBack(94 - inside);
+            noStorageArea();
+        });
+
+        scenario("scaffolding goes on where it stopped", () -> {
+            SchematicFiles.Design tower = highTower();
+            supply(tower);
+            server("give @p minecraft:iron_pickaxe");
+            server("give @p minecraft:scaffolding 20");
+            server("give @p minecraft:dirt 10");
+            command("wp add home 4 101 -4");
+            command("build schematic \"test/high.nbt\" home");
+            for (int i = 0; i < 6000 && blocks("stone_bricks", 3, 6, -5, 5, 6, -3) == 0; i += 20) {
+                context.waitTicks(20);
+            }
+            check("scaffolding stands", blocks("scaffolding", -14, 1, -14, 14, 20, 14) > 5);
+            command("goto stop");
+            context.waitTicks(20);
+            go("scaffolding goes on", "build schematic \"test/high.nbt\" home", 12000);
+            built("tower", tower, "test/high.nbt", 0, 4, 1, -4);
+            scaffoldingIsBack(20);
+        });
+
+        scenario("scaffolding for a house", () -> {
+            SchematicFiles.Design house = tallHouse();
+            supply(house);
+            server("give @p minecraft:iron_pickaxe");
+            server("give @p minecraft:scaffolding 32");
+            server("give @p minecraft:dirt 10");
+            command("wp add home 0 101 -5");
+            go("scaffolding for a house", "build schematic \"test/tall.schem\" home", 20000);
+            built("house", house, "test/tall.schem", 0, 0, 1, -5);
+            scaffoldingIsBack(32);
+        });
+
+        scenario("schematic of a tall house", () -> {
+            SchematicFiles.Design house = tallHouse();
+            supply(house);
+            server("give @p minecraft:iron_pickaxe");
+            server("give @p minecraft:dirt 64");
+            command("wp add home 0 101 -5");
+            go("schematic of a tall house", "build schematic \"test/tall.schem\" home", 20000);
+            built("house", house, "test/tall.schem", 0, 0, 1, -5);
+            check("no blocks left standing around", blocks("dirt", -14, 1, -14, 14, 20, 14) == 0);
+        });
+
         scenario("schematic gathers and stores", () -> {
             meadow();
             fill(-14, -5, 6, 14, -1, 14, "stone");
@@ -2237,6 +2340,167 @@ public class WalkerGameTest implements FabricClientGameTest {
             check("chests outside the area are left alone", stored(13, 1, -13).equals(Map.of("bricks", 64)));
             check("no chest of its own", blocks("chest", -14, 1, -14, 14, 5, 14) == 4);
             command("wp protect home off");
+        });
+        SchematicFiles.Design mixed = new SchematicFiles.Design().box(0, 0, 0, 6, 0, 6, "stone_bricks").box(0, 1, 0, 6, 1, 0, "oak_planks")
+                .box(0, 1, 6, 6, 1, 6, "smooth_stone").box(0, 1, 1, 0, 1, 5, "oak_fence").box(6, 1, 1, 6, 1, 5, "stone")
+                .box(2, 1, 2, 4, 1, 2, "oak_stairs[facing=south]").box(2, 1, 4, 4, 1, 4, "stone_brick_stairs[facing=north]")
+                .box(2, 1, 3, 4, 1, 3, "oak_slab[type=bottom]").box(0, 2, 6, 6, 2, 6, "stone_slab[type=bottom]")
+                .box(0, 2, 0, 6, 2, 0, "oak_log").box(6, 2, 1, 6, 2, 5, "cobblestone_wall");
+        SchematicFiles.write("test/mixed.schem", mixed);
+        scenario("storage for a schematic", () -> {
+            meadow();
+            storageArea();
+            SchematicFiles.Design shed = new SchematicFiles.Design().box(0, 0, 0, 4, 2, 4, "bricks").box(1, 0, 1, 3, 2, 3, "air")
+                    .box(0, 3, 0, 4, 3, 4, "oak_slab[type=bottom]").box(2, 0, 4, 2, 1, 4, "air").at(1, 0, 1, "glowstone")
+                    .at(0, 1, 2, "glass").at(4, 1, 2, "glass");
+            shed.blocks.values().removeIf(BlockState::isAir);
+            SchematicFiles.write("test/stored.schem", shed);
+            store(48, 1, 3, 3, "bricks", 30);
+            store(48, 1, 3, 7, "diamond", 5);
+            store(48, 1, -3, 2, "bricks", 64);
+            // The slabs and the glass have to be made there.
+            store(48, 1, -3, 20, "oak_log", 16);
+            store(48, 1, -3, 21, "glowstone", 1);
+            store(48, 1, -3, 22, "sand", 2);
+            store(48, 1, -3, 23, "coal", 1);
+            server("give @p minecraft:dirt 40");
+            command("wp add home 0 101 -5");
+            go("storage for a schematic", "build schematic \"test/stored.schem\" home storage depot", 12000);
+            built("shed", shed, "test/stored.schem", 0, 0, 1, -5);
+            check("diamonds stay " + stored(48, 1, 3), stored(48, 1, 3).getOrDefault("diamond", 0) == 5);
+            check("used the table and furnace there", workshopOnly());
+            check("no chest at the site", blocks("chest", -14, 1, -14, 14, 5, 14) == 0);
+            noStorageArea();
+        });
+        scenario("group materials", () -> {
+            meadow();
+            fill(-14, -5, -14, 14, -1, 14, "stone");
+            for (int x = -12; x <= 12; x += 6) {
+                server("place feature minecraft:oak " + x + " " + (Y + 1) + " 11");
+                server("place feature minecraft:oak " + x + " " + (Y + 1) + " 5");
+            }
+            storageArea();
+            store(48, 1, 3, 3, "coal", 20);
+            server("give @p minecraft:iron_pickaxe");
+            server("give @p minecraft:iron_axe");
+            server("give @p minecraft:iron_shovel");
+            server("give @p minecraft:dirt 64");
+            command("wp add home 0 101 -7");
+            go("group materials", "build schematic \"test/mixed.schem\" home storage depot", 40000);
+            built("mixed", mixed, "test/mixed.schem", 0, 0, 1, -7);
+            check("used the table and furnace there", workshopOnly());
+            noStorageArea();
+        });
+        scenario("group without a storage", () -> {
+            meadow();
+            fill(-14, -5, -14, 14, -1, 14, "stone");
+            for (int x = -12; x <= 12; x += 6) {
+                server("place feature minecraft:oak " + x + " " + (Y + 1) + " 11");
+                server("place feature minecraft:oak " + x + " " + (Y + 1) + " 5");
+            }
+            server("give @p minecraft:coal 20");
+            server("give @p minecraft:dirt 64");
+            command("wp add home 0 101 -7");
+            go("group without a storage", "build schematic \"test/mixed.schem\" home", 40000);
+            built("mixed", mixed, "test/mixed.schem", 0, 0, 1, -7);
+        });
+        scenario("storage with a workshop out of reach", () -> {
+            meadow();
+            storageArea();
+            for (int z = -1; z <= 1; z += 2) {
+                fill(50, 1, z - 1, 52, 2, z + 1, "bedrock");
+            }
+            server("setblock 51 101 1 minecraft:crafting_table");
+            server("setblock 51 101 -1 minecraft:furnace[facing=west]");
+            SchematicFiles.Design few = new SchematicFiles.Design().box(0, 0, 0, 2, 0, 2, "oak_slab[type=bottom]").at(1, 1, 1, "glass");
+            SchematicFiles.write("test/few.schem", few);
+            store(48, 1, 3, 3, "oak_log", 16);
+            store(48, 1, 3, 4, "cobblestone", 20);
+            store(48, 1, 3, 5, "sand", 2);
+            store(48, 1, 3, 6, "coal", 1);
+            command("wp add home 0 101 -5");
+            go("storage with a workshop out of reach", "build schematic \"test/few.schem\" home storage depot", 6000);
+            built("few", few, "test/few.schem", 0, 0, 1, -5);
+            // The same for a house, which gets a table next to the site then.
+            store(48, 1, 3, 3, "oak_log", 45);
+            store(48, 1, 3, 4, "cobblestone", 20);
+            store(48, 1, 3, 5, "red_wool", 3);
+            command("wp add home 0 101 5");
+            go("storage with a table out of reach", "build starter_home home storage depot", 7000);
+            house("with the table out of reach", 0, 1, 5);
+            noStorageArea();
+        });
+        scenario("storage takes what does not fit", () -> {
+            meadow();
+            storageArea();
+            // Solid ground with dirt to dig at some distance from any edge.
+            fill(-14, -5, -14, 14, 0, 14, "stone");
+            fill(-11, -2, 1, 11, 0, 11, "dirt");
+            // There is room for five stacks and it takes seven.
+            SchematicFiles.Design block = new SchematicFiles.Design().box(0, 0, 0, 8, 4, 8, "dirt");
+            SchematicFiles.write("test/heap.schem", block);
+            for (int slot = 5; slot < 36; slot++) {
+                server("item replace entity @p container." + slot + " with minecraft:diamond_hoe");
+            }
+            server("item replace entity @p container.0 with minecraft:iron_shovel");
+            context.waitTicks(5);
+            command("wp add home 0 101 -8");
+            command("build schematic \"test/heap.schem\" home storage depot");
+            int most = 0;
+            for (int i = 0; i < 40000 && context.computeOnClient(c -> PathwalkerClient.walker.active()); i += 20) {
+                context.waitTicks(20);
+                if (i % 200 == 0) {
+                    most = Math.max(most, stored(48, 1, 3).getOrDefault("dirt", 0) + stored(48, 1, -3).getOrDefault("dirt", 0));
+                }
+            }
+            built("heap", block, "test/heap.schem", 0, 0, 1, -8);
+            check("kept dirt in the storage, " + most, most > 64);
+            check("made no chests", blocks("chest", -14, 1, -14, 52, 5, 14) == 2 && carried("chest") == 0);
+            check("own things are kept", carried("diamond_hoe") == 31);
+            noStorageArea();
+        });
+        scenario("storage for a starter home", () -> {
+            meadow();
+            storageArea();
+            // One log is lacking.
+            server("place feature minecraft:oak 9 " + (Y + 1) + " 9");
+            store(48, 1, 3, 0, "oak_log", 30);
+            store(48, 1, 3, 1, "cobblestone", 20);
+            store(48, 1, -3, 5, "oak_planks", 40);
+            store(48, 1, -3, 6, "red_wool", 5);
+            store(48, 1, -3, 7, "diamond", 5);
+            command("wp add home 2 101 -3");
+            go("storage for a starter home", "build starter_home home storage depot", 7000);
+            house("from the storage", 2, 1, -3);
+            check("diamonds stay", stored(48, 1, -3).getOrDefault("diamond", 0) == 5);
+            check("used the table there", blocks("crafting_table", 40, 1, -6, 52, 5, 6) == 1 && blocks("crafting_table", -14, 1, -14, 52, 5, 14) == 2);
+            noStorageArea();
+        });
+        scenario("storage that is of no use", () -> {
+            meadow();
+            giveHouse();
+            command("wp add home 2 101 -3");
+            command("wp add depot 9 101 8");
+            command("build starter_home home storage depot");
+            check("needs a protected area", !context.computeOnClient(c -> PathwalkerClient.walker.active()));
+            check("offers waypoints", suggestions("build starter_home home storage ").contains("depot")
+                    && suggestions("build schematic \"a.schem\" home rotate 90 ").contains("storage"));
+            command("wp protect depot 3");
+            // Nothing is there, and nothing is needed from there.
+            go("storage that is not needed", "build starter_home home storage depot", 3000);
+            house("without the storage", 2, 1, -3);
+            // Empty and out of reach, so it has to be made of what is carried.
+            meadow();
+            fill(-14, 1, -14, 14, 6, 14, "air");
+            server("clear @p");
+            server("give @p minecraft:oak_log 41");
+            server("give @p minecraft:cobblestone 8");
+            server("give @p minecraft:red_wool 3");
+            command("wp add home 2 101 -3");
+            go("storage that is empty", "build starter_home home storage depot", 6000);
+            house("with an empty storage", 2, 1, -3);
+            command("wp protect depot off");
+            command("wp remove depot");
         });
         scenario("schematic goes on out of chests", () -> {
             meadow();
@@ -2314,10 +2578,24 @@ public class WalkerGameTest implements FabricClientGameTest {
             supply(parts);
             server("give @p minecraft:cobblestone 64");
             command("wp add home 0 101 -5");
-            go("schematic of loose parts", "build schematic \"test/parts.nbt\" home", 12000);
+            go("schematic of loose parts", "build schematic \"test/parts.nbt\" home", 16000);
             parts.blocks.values().removeIf(state -> state.is(Blocks.WATER));
             built("parts", parts, "test/parts.nbt", 0, 0, 1, -5);
             check("no blocks left standing around", blocks("cobblestone", -14, 1, -14, 14, 14, 14) == 0);
+        });
+
+        scenario("schematic full of turned blocks", () -> {
+            meadow();
+            SchematicFiles.Design frame = SchematicFiles.frame();
+            SchematicFiles.write("test/frame.schem", frame);
+            supply(frame);
+            server("give @p minecraft:iron_axe");
+            server("give @p minecraft:iron_pickaxe");
+            server("give @p minecraft:dirt 64");
+            command("wp add home 0 101 -2");
+            repeats("schematic full of turned blocks", "build schematic \"test/frame.schem\" home", 30000);
+            built("frame", frame, "test/frame.schem", 0, 0, 1, -2);
+            check("no blocks left standing around", blocks("dirt", -14, 1, -14, 14, 20, 14) == 0);
         });
 
         scenario("schematic with an unreachable side", () -> {
@@ -3075,6 +3353,124 @@ public class WalkerGameTest implements FabricClientGameTest {
         }
     }
 
+    /** Far trips in ordinary generated terrain with an elytra, each from where the last one ended. */
+    private void elytraTerrain(int part) {
+        String ground = ground();
+        server("clear @p");
+        server("gamemode survival @p");
+        server("tp @p " + ground);
+        server("item replace entity @p armor.chest with minecraft:iron_chestplate");
+        server("give @p minecraft:elytra");
+        context.runOnClient(c -> c.options.renderDistance().set(10));
+        context.waitTicks(100);
+        for (int i = 0; i < 4; i++) {
+            server("give @p minecraft:firework_rocket[minecraft:fireworks={flight_duration:" + (1 + i % 3) + "}] 32");
+            double angle = (part * 2 + i * 1.7) * Math.PI / 3;
+            int length = 350 + 220 * i;
+            int x = context.computeOnClient(c -> c.player.getBlockX()) + (int) (Math.cos(angle) * length);
+            int z = context.computeOnClient(c -> c.player.getBlockZ()) + (int) (Math.sin(angle) * length);
+            int rockets = carried("firework_rocket");
+            flown = 0;
+            watch = () -> {
+                if (context.computeOnClient(c -> c.player.isFallFlying())) {
+                    flown++;
+                    try {
+                        // At the speed of a real game, since it matters how fast chunks turn up.
+                        Thread.sleep(45);
+                    } catch (InterruptedException e) {
+                        throw new IllegalStateException(e);
+                    }
+                }
+            };
+            String name = "elytra terrain over " + length + " to " + x + " " + z;
+            go(name, "goto xz " + x + " " + z, 9000);
+            watch = null;
+            PathwalkerClient.LOGGER.info("SCENARIO {} flew {} ticks, used {} rockets", name, flown, rockets - carried("firework_rocket"));
+            check(name + " flew", flown > 100);
+            // The place itself may be somewhere that can't be reached, such as in a stream of bubbles.
+            check(name + " arrived", context.computeOnClient(c -> Math.hypot(c.player.getX() - x, c.player.getZ() - z) < 20));
+            check(name + " has the chestplate back on", wears("iron_chestplate") && carried("elytra") == 1);
+        }
+    }
+
+    /** An elytra and other things that decide whether to fly. */
+    private void elytraScenarios() {
+        String plain = "minecraft:firework_rocket", star = plain + "[minecraft:fireworks={explosions:[{shape:\"small_ball\",colors:[I;255]}]}]";
+        scenario("elytra switched off", () -> {
+            command("goto set elytra false");
+            staysOnFoot("elytra switched off", "iron_chestplate", plain + " 16", 300);
+            command("goto set elytra true");
+        });
+        scenario("elytra with stars", () -> staysOnFoot("elytra with stars", "iron_chestplate", star + " 16", 300));
+        scenario("elytra with one rocket", () -> staysOnFoot("elytra with one rocket", "iron_chestplate", plain, 300));
+        scenario("elytra for a short way", () -> staysOnFoot("elytra for a short way", "iron_chestplate", plain + " 16", 100));
+        scenario("elytra under a cursed chestplate", () -> staysOnFoot("elytra under a cursed chestplate",
+                "iron_chestplate[minecraft:enchantments={\"minecraft:binding_curse\":1}]", plain + " 16", 300));
+        scenario("elytra worn already", () -> {
+            server("item replace entity @p armor.chest with minecraft:elytra");
+            server("give @p " + plain + " 16");
+            go("elytra worn already", "goto xz 300 0", 3000);
+            check("elytra is still worn", wears("elytra") && carried("elytra") == 0);
+            check("elytra worn already saved rockets", carried("firework_rocket") >= 12);
+        });
+        scenario("elytra in creative mode", () -> {
+            server("gamemode creative @p");
+            server("give @p minecraft:elytra");
+            server("give @p " + plain + " 16");
+            command("goto xz 300 0");
+            context.waitTicks(60);
+            check("elytra in creative mode flies", context.computeOnClient(c -> c.player.isFallFlying()));
+            for (int i = 0; i < 1500 && context.computeOnClient(c -> PathwalkerClient.walker.active()); i++) {
+                context.waitTick();
+            }
+            check("elytra in creative mode arrived", context.computeOnClient(c -> c.player.getBlockX() == 300 && c.player.onGround()));
+            check("elytra in creative mode is off again", wears("air") && carried("elytra") == 1);
+        });
+        scenario("elytra and stopping", () -> {
+            server("item replace entity @p armor.chest with minecraft:iron_chestplate");
+            server("give @p minecraft:elytra");
+            server("give @p " + plain + " 16");
+            command("goto xz 600 0");
+            context.waitTicks(80);
+            check("elytra is on in the air", wears("elytra") && context.computeOnClient(c -> c.player.isFallFlying()));
+            command("goto stop");
+            check("elytra stays on in the air", wears("elytra"));
+            for (int i = 0; i < 1500 && !context.computeOnClient(c -> c.player.onGround()); i++) {
+                context.runOnClient(c -> c.player.setXRot(-40));
+                context.waitTick();
+            }
+            context.waitTicks(20);
+            check("elytra is off after stopping", wears("iron_chestplate") && carried("elytra") == 1);
+        });
+        scenario("elytra and a new trip in the air", () -> {
+            server("item replace entity @p armor.chest with minecraft:iron_chestplate");
+            server("give @p minecraft:elytra");
+            server("give @p " + plain + " 16");
+            command("goto xz 600 0");
+            context.waitTicks(80);
+            go("elytra and a new trip in the air", "goto xz 200 200", 3000);
+            check("elytra is off after the new trip", wears("iron_chestplate") && carried("elytra") == 1);
+        });
+    }
+
+    private void staysOnFoot(String name, String chest, String rockets, int distance) {
+        server("item replace entity @p armor.chest with minecraft:" + chest);
+        server("give @p minecraft:elytra");
+        server("give @p " + rockets);
+        command("goto xz " + distance + " 0");
+        for (int i = 0; i < 40; i++) {
+            context.waitTick();
+            check(name + " stays on foot", wears("iron_chestplate") && context.computeOnClient(c -> !c.player.isFallFlying()));
+        }
+        command("goto stop");
+        context.waitTicks(20);
+    }
+
+    private boolean wears(String item) {
+        return context.computeOnClient(c -> BuiltInRegistries.ITEM.getKey(c.player.getItemBySlot(net.minecraft.world.entity.EquipmentSlot.CHEST).getItem())
+                .getPath().equals(item));
+    }
+
     /** Finds water in ordinary generated terrain and fishes there through a night with monsters. */
     private void fishTerrain() {
         String ground = ground();
@@ -3345,6 +3741,62 @@ public class WalkerGameTest implements FabricClientGameTest {
         fill(-14, 0, -14, 14, 0, 14, "grass_block");
     }
 
+    /** A meadow and a tower with a wide roof. */
+    private SchematicFiles.Design highTower() {
+        meadow();
+        SchematicFiles.Design tower = new SchematicFiles.Design().box(1, 0, 1, 3, 11, 3, "stone_bricks").box(2, 0, 2, 2, 11, 2, "air")
+                .box(0, 12, 0, 4, 12, 4, "oak_slab[type=top]").at(2, 11, 0, "stone_brick_stairs[facing=south,half=top]");
+        tower.blocks.values().removeIf(BlockState::isAir);
+        SchematicFiles.write("test/high.nbt", tower);
+        return tower;
+    }
+
+    /** A meadow and a house with two floors and a steep roof. */
+    private SchematicFiles.Design tallHouse() {
+        meadow();
+        SchematicFiles.Design house = new SchematicFiles.Design().box(1, 0, 0, 7, 7, 8, "bricks").box(2, 0, 1, 6, 7, 7, "air")
+                .box(2, 3, 1, 6, 3, 7, "oak_planks").box(4, 0, 8, 4, 1, 8, "air").at(1, 5, 4, "glass").at(7, 5, 4, "glass");
+        for (int i = 0; i < 4; i++) {
+            house.box(i, 7 + i, 0, i, 7 + i, 8, "oak_stairs[facing=east]").box(8 - i, 7 + i, 0, 8 - i, 7 + i, 8, "oak_stairs[facing=west]");
+            house.box(i + 1, 7 + i, 0, 7 - i, 7 + i, 0, "bricks").box(i + 1, 7 + i, 8, 7 - i, 7 + i, 8, "bricks");
+        }
+        house.box(4, 11, 0, 4, 11, 8, "oak_slab[type=bottom]");
+        house.blocks.values().removeIf(BlockState::isAir);
+        SchematicFiles.write("test/tall.schem", house);
+        return house;
+    }
+
+    // A piece that lands on a ledge may stay there.
+    private void scaffoldingIsBack(int count) {
+        check("no scaffolding left standing", blocks("scaffolding", -14, 1, -14, 14, 20, 14) == 0);
+        check("no blocks left standing around", blocks("dirt", -14, 1, -14, 14, 20, 14) == 0);
+        check("scaffolding is back, " + carried("scaffolding") + " of " + count, carried("scaffolding") >= count - 2);
+    }
+
+    /** Two chests, a crafting table and a furnace around the waypoint "depot", at the end of a road away from the meadow. */
+    private void storageArea() {
+        fill(15, 0, -2, 40, 0, 2, "stone");
+        fill(41, 0, -6, 52, 0, 6, "stone");
+        server("setblock 48 101 3 minecraft:chest");
+        server("setblock 48 101 -3 minecraft:chest");
+        server("setblock 51 101 1 minecraft:crafting_table");
+        server("setblock 51 101 -1 minecraft:furnace[facing=west]");
+        command("wp add depot 46 101 0");
+        command("wp protect depot 6");
+    }
+
+    private void noStorageArea() {
+        command("wp protect depot off");
+        command("wp remove depot");
+        fill(15, 0, -6, 52, 5, 6, "air");
+    }
+
+    /** Whether the only table and furnace are those of the storage area. */
+    private boolean workshopOnly() {
+        return blocks("crafting_table", -14, 1, -14, 52, 5, 14) == 1 && blocks("furnace", -14, 1, -14, 52, 5, 14) == 1
+                && carried("crafting_table") == 0 && carried("furnace") == 0;
+    }
+
     /** A walled field on which monsters stay alive. */
     private void night() {
         meadow();
@@ -3475,7 +3927,7 @@ public class WalkerGameTest implements FabricClientGameTest {
         return context.computeOnClient(c -> {
             var w = PathwalkerClient.waypoints.here(c).get(waypoint);
             return new BuildingJob(PathwalkerClient.walker, PathwalkerClient.config, PathwalkerClient.waypoints,
-                    Recipes.of(c).planner(), waypoint, w, new House(new BlockPos(w.x(), w.y(), w.z()))).problem(c.player);
+                    Recipes.of(c).planner(), waypoint, w, new House(new BlockPos(w.x(), w.y(), w.z())), null).problem(c.player);
         });
     }
 
@@ -3694,6 +4146,23 @@ public class WalkerGameTest implements FabricClientGameTest {
     private void behind(Supplier<Screen> screen) {
         context.setScreen(screen);
         context.waitTicks(2);
+    }
+
+    /** Checks that nothing is placed or taken away at the same place again and again. */
+    private void repeats(String name, String command, int limit) {
+        Map<BlockPos, BlockState> last = new HashMap<>();
+        Map<BlockPos, Integer> changes = new HashMap<>();
+        watch = () -> context.runOnClient(c -> BlockPos.betweenClosed(-14, Y + 1, -14, 14, Y + 16, 14).forEach(p -> {
+            BlockState now = c.level.getBlockState(p), before = last.put(p.immutable(), now);
+            if (before != null && !before.is(now.getBlock())) {
+                changes.merge(p.immutable(), 1, Integer::sum);
+            }
+        }));
+        go(name, command, limit);
+        watch = null;
+        List<String> often = changes.entrySet().stream().filter(e -> e.getValue() > 4).map(e -> e.getKey().toShortString() + " " + e.getValue() + " times").toList();
+        PathwalkerClient.LOGGER.info("SCENARIO {} changes at {} places", changes.values().stream().mapToInt(n -> n).sum(), changes.size());
+        check("nothing is done over and over: " + often, often.isEmpty());
     }
 
     /** Checks that only blocks that were lined up are broken, and notes the size of each batch when it begins. */

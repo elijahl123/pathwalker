@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.player.LocalPlayer;
@@ -85,6 +86,11 @@ final class BuildingJob implements Job {
     private final House house;
     private final Waypoints.Waypoint site;
     private final Goal nearby;
+    /** Where the player keeps materials, or null, and what is in the chests there. */
+    private final Storage storage;
+    private final Depot depot;
+    private int taken;
+    private boolean stocked;
 
     /** The gathering or crafting that is going on, or null. */
     private Job part;
@@ -119,13 +125,16 @@ final class BuildingJob implements Job {
     private int pause;
 
     BuildingJob(Walker walker, Config config, Waypoints waypoints, CraftPlanner<Item> planner, String name,
-                Waypoints.Waypoint waypoint, House house) {
+                Waypoints.Waypoint waypoint, House house, Storage storage) {
         this.walker = walker;
         this.config = config;
         this.waypoints = waypoints;
         this.planner = planner;
         this.name = name;
         this.house = house;
+        this.storage = storage;
+        this.stocked = storage == null;
+        this.depot = new Depot(walker);
         this.pickup = new Pickup(walker);
         this.site = new Waypoints.Waypoint(waypoint.dimension(), waypoint.x(), waypoint.y(), waypoint.z(),
                 House.RADIUS, House.RADIUS);
@@ -150,7 +159,10 @@ final class BuildingJob implements Job {
     }
 
     private Needs needs(LocalPlayer player) {
-        Map<Item, Integer> carried = CraftingJob.carried(player);
+        return needs(player, CraftingJob.carried(player));
+    }
+
+    private Needs needs(LocalPlayer player, Map<Item, Integer> carried) {
         Function<Item, Integer> lacking = item -> Math.max(0,
                 (int) missing.stream().filter(p -> p.item() == item).count() - carried.getOrDefault(item, 0));
         int chests = lacking.apply(Items.CHEST), furnaces = lacking.apply(Items.FURNACE);
@@ -196,7 +208,7 @@ final class BuildingJob implements Job {
         if (loaded && missing.isEmpty()) {
             return "The starter home at " + name + " is already finished.";
         }
-        if (player.getAbilities().instabuild || !needs(player).crafting() || loaded && findBench(level) != null) {
+        if (player.getAbilities().instabuild || !needs(player).crafting() || storage != null || loaded && findBench(level) != null) {
             return null;
         }
         return canMakeBench(player) ? null
@@ -218,12 +230,12 @@ final class BuildingJob implements Job {
 
     @Override
     public boolean worksBehindScreen() {
-        return part == null || part.worksBehindScreen();
+        return part == null ? !depot.isBusy() : part.worksBehindScreen();
     }
 
     @Override
     public boolean isUsing(Screen screen) {
-        return part != null && part.isUsing(screen);
+        return part == null ? depot.isUsing(screen) : part.isUsing(screen);
     }
 
     @Override
@@ -252,6 +264,10 @@ final class BuildingJob implements Job {
     public void failed(String reason) {
         if (part != null) {
             part.failed(reason);
+        } else if (depot.isBusy()) {
+            depot.failed();
+        } else if (!stocked) {
+            storage.failed();
         } else if (picking) {
             pickup.failed();
         } else if (!heading.isEmpty()) {
@@ -267,19 +283,28 @@ final class BuildingJob implements Job {
         if (part != null) {
             part.close();
         }
+        depot.close();
     }
 
     private void stop(Minecraft client, String reason) {
         PathwalkerClient.LOGGER.info("Stopped building at {} with trouble {}, {} bad places to stand, {} refused clicks, "
                 + "{} pieces missing, in the way: {}", client.player.position(), trouble, badStands.size(), refusals.size(),
                 missing.size(), house.allInTheWay(client.level));
-        walker.stop(client, "Stopped building. " + reason + " Use /build starter_home " + name + " to go on.");
+        walker.stop(client, "Stopped building. " + reason + " Use /build starter_home " + name
+                + (storage == null ? "" : " storage " + storage.name()) + " to go on.");
     }
 
     @Override
     public void work(Minecraft client, LocalPlayer player) {
         if (part != null) {
             part.work(client, player);
+            return;
+        }
+        if (depot.isBusy()) {
+            walker.stay(client, player);
+            if (!depot.work(client, player)) {
+                stop(client, "The chest was closed.");
+            }
             return;
         }
         if (digging != null) {
@@ -313,14 +338,23 @@ final class BuildingJob implements Job {
         if (here) {
             missing = house.missing(level);
             total = Math.max(total, missing.size());
-            if (bench != null && !level.getBlockState(bench).is(Blocks.CRAFTING_TABLE)) {
+            if (bench != null && !isStored(bench) && !level.getBlockState(bench).is(Blocks.CRAFTING_TABLE)) {
                 bench = null;
                 ownBench = false;
             }
         }
         boolean creative = player.getAbilities().instabuild;
+        if (!stocked && !creative) {
+            stock(client, player);
+            return;
+        }
         Needs needs = needs(player);
         boolean crafting = !creative && needs.crafting();
+        // Anything that is still to be gathered is looked for from the site, once it is clear that the house fits there.
+        if (crafting && isStored(bench) && (surveyed || !isGathering(player, needs))) {
+            prepare(client, player, needs);
+            return;
+        }
         if (!here) {
             // As asked for, the table is made before setting off.
             if (crafting && bench == null && !surveyed && !carries(player, Items.CRAFTING_TABLE) && canMakeBench(player)) {
@@ -360,6 +394,70 @@ final class BuildingJob implements Job {
         }
     }
 
+    // The storage area
+
+    private boolean isStored(BlockPos table) {
+        return table != null && storage != null && storage.workshop().tables().contains(table);
+    }
+
+    /** Takes what is of use for the house from the chests in the storage area: first finished parts, then planks, then the rest. */
+    private void stock(Minecraft client, LocalPlayer player) {
+        if (!storage.isDone()) {
+            if (!needs(player).crafting()) {
+                stocked = true;
+                return;
+            }
+            switch (storage.visit(client, player)) {
+                case BUSY -> { }
+                case FAILED -> Walker.say(client, "I can't get to " + storage.name() + ", so I go on without what is stored there.", ChatFormatting.YELLOW);
+                case FOUND -> {
+                    depot.addStorage(storage.chests());
+                    bench = storage.workshop().tables().stream().min(Comparator.comparingDouble(p -> p.distSqr(player.blockPosition()))).orElse(null);
+                    Walker.say(client, storage.chests().isEmpty() ? "There are no chests around " + storage.name() + "."
+                            : "Looking for materials in the chests around " + storage.name() + ".");
+                    depot.look(() -> hasEverything(player));
+                }
+            }
+            return;
+        }
+        if (taken == 3) {
+            stocked = true;
+            return;
+        }
+        Map<Item, Integer> stored = depot.contents(), carried = CraftingJob.carried(player), wanted = new LinkedHashMap<>();
+        Needs needs = needs(player);
+        switch (taken++) {
+            case 0 -> {
+                missing.stream().filter(p -> p.item() != null).forEach(p -> wanted.merge(p.item(), 1, Integer::sum));
+                if (needs.bed) {
+                    stored.keySet().stream().filter(BuildingJob::isBed).findFirst().ifPresent(bed -> wanted.put(bed, 1));
+                }
+            }
+            case 1 -> wanted.put(Items.OAK_PLANKS, carried.getOrDefault(Items.OAK_PLANKS, 0) + 4 * needs.logs);
+            default -> {
+                wanted.put(Items.OAK_LOG, carried.getOrDefault(Items.OAK_LOG, 0) + needs.logs);
+                int stone = needs.stone;
+                for (Item item : STONES) {
+                    int some = Math.min(stone, stored.getOrDefault(item, 0));
+                    wanted.put(item, carried.getOrDefault(item, 0) + some);
+                    stone -= some;
+                }
+                if (needs.bed && SheepJob.wool(carried) < WOOL) {
+                    stored.keySet().stream().filter(i -> new ItemStack(i).is(ItemTags.WOOL) && stored.get(i) + carried.getOrDefault(i, 0) >= WOOL)
+                            .findFirst().ifPresent(wool -> wanted.put(wool, WOOL));
+                }
+            }
+        }
+        depot.take(wanted);
+    }
+
+    private boolean hasEverything(LocalPlayer player) {
+        Map<Item, Integer> all = new HashMap<>(CraftingJob.carried(player));
+        depot.contents().forEach((item, count) -> all.merge(item, count, Integer::sum));
+        Needs needs = needs(player, all);
+        return needs.logs == 0 && needs.stone == 0 && (!needs.bed || SheepJob.wool(all) >= WOOL);
+    }
+
     // Gathering and crafting
 
     private void prepare(Minecraft client, LocalPlayer player, Needs needs) {
@@ -388,6 +486,10 @@ final class BuildingJob implements Job {
             var first = needs.items.entrySet().iterator().next();
             craft(client, first.getKey(), first.getValue());
         }
+    }
+
+    private boolean isGathering(LocalPlayer player, Needs needs) {
+        return needs.logs > 0 || needs.stone > 0 && !needs.pickaxe || needs.bed && SheepJob.wool(CraftingJob.carried(player)) < WOOL;
     }
 
     /** Sets off to get the next material that is missing. False when there is none, or when it needs a tool first. */
@@ -452,9 +554,15 @@ final class BuildingJob implements Job {
 
     private void craft(Minecraft client, Item item, int amount) {
         part = new CraftingJob(walker, config, waypoints, planner, item, amount,
-                p -> bench != null && p.equals(new Pos(bench.getX(), bench.getY(), bench.getZ())), false, problem -> {
+                p -> bench != null && p.equals(new Pos(bench.getX(), bench.getY(), bench.getZ())), false,
+                isStored(bench) ? storage.workshop().tables() : Set.of(), problem -> {
             part.close();
             part = null;
+            if (CraftingJob.NO_TABLE.equals(problem) && isStored(bench)) {
+                Walker.say(client, "I can't use the crafting table at " + storage.name() + ", so I use one next to the site.", ChatFormatting.YELLOW);
+                bench = null;
+                return;
+            }
             if (problem != null) {
                 stop(client, "I couldn't craft " + Recipes.name(item) + ". " + problem);
             }

@@ -226,7 +226,7 @@ public class Search {
             if (body < INF) {
                 if (supported(nx, y, nz)) {
                     offer(nx, y, nz, body + ground(nx, y, nz), Move.WALK);
-                } else if (!swimming && canPlace(x, y, z, top, nx, y, nz) && world.canPlace(nx, y - 1, nz)) {
+                } else if (!swimming && !cell(x, y - 1, z).climbable() && canPlace(x, y, z, top, nx, y, nz) && world.canPlace(nx, y - 1, nz)) {
                     offer(nx, y, nz, body + Costs.BRIDGE + nearDanger(nx, y, nz), Move.BRIDGE);
                 }
                 drop(x, y, z, nx, nz, body);
@@ -248,13 +248,19 @@ public class Search {
         boolean surface = swimming && !cell(x, y + 1, z).water();
         double from = surface ? 1 : top;
         Cell floor = cell(nx, y, nz);
-        if (from <= 0 || floor.top() <= 0 || floor.danger() || 1 + floor.top() - from > MAX_JUMP) {
+        // Between two columns of scaffolding, climbing first is the only way that works.
+        boolean inside = isScaffolding(cell(x, y, z)) || isScaffolding(cell(nx, y + 1, nz));
+        if (inside || from <= 0 || floor.top() <= 0 || floor.danger() || 1 + floor.top() - from > MAX_JUMP) {
             return;
         }
         double cost = clear(x, y + 2, z) + clear(nx, y + 1, nz) + clear(nx, y + 2, nz);
         if (cost < INF) {
             offer(nx, y + 1, nz, cost + ground(nx, y + 1, nz) + Costs.JUMP, Move.UP);
         }
+    }
+
+    private static boolean isScaffolding(Cell c) {
+        return c.climbable() && c.top() > 0;
     }
 
     private void drop(int x, int y, int z, int nx, int nz, double body) {
@@ -271,7 +277,8 @@ public class Search {
     private void land(int x, int y, int z, double cost, Move move) {
         for (int n = 1; n <= MAX_LONG_FALL; n++) {
             Cell c = cell(x, y - n, z);
-            if (n > 1 && !(c.passable() && !c.danger())) {
+            if (n > 1 && !(c.passable() && !c.danger()) || isScaffolding(c)) {
+                // The top of scaffolding is a floor for whoever comes from above.
                 return;
             }
             Cell below = cell(x, y - n - 1, z);
@@ -288,7 +295,7 @@ public class Search {
 
     /** Jumps that start by crossing the edge on one side of the block. */
     private void leaps(int x, int y, int z, int[] d, double top) {
-        if (top < Columns.LANDING || cell(x, y, z).water() || cell(x + d[0], y - 1, z + d[1]).top() > 0
+        if (top < Columns.LANDING || cell(x, y, z).water() || cell(x, y, z).climbable() || cell(x + d[0], y - 1, z + d[1]).top() > 0
                 || !open(x, y + 2, z) || !columns.isFree(x + d[0], y, z + d[1])) {
             return;
         }

@@ -12,6 +12,7 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
 import java.util.function.IntPredicate;
+import java.util.stream.Stream;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.player.LocalPlayer;
@@ -23,8 +24,8 @@ import pathwalker.Chests.Chest;
 
 /**
  * The chests at a building site: its own, for materials that don't fit in the inventory, and those that the player has
- * around the waypoint. Materials are taken from both, and what is left over can go back
- * to where it came from. Everything else is only put into its own.
+ * around the waypoint. Materials are taken from both, and what is left over can go back to where it came from. Everything
+ * else is only put into its own and into those of a storage area that the player named.
  */
 final class Depot {
     static final int SLOTS = 27;
@@ -36,6 +37,8 @@ final class Depot {
     /** All chests with what was in them when they were closed, or null where that isn't known yet. */
     private final Map<Chest, List<ItemStack>> chests = new LinkedHashMap<>();
     private final Set<Chest> own = new LinkedHashSet<>();
+    /** Those of the player that materials may be put into. */
+    private final Set<Chest> storage = new HashSet<>();
     /** What was taken out of each of them. */
     private final Map<Chest, Set<Item>> taken = new HashMap<>();
     /** Those that this order is done with. */
@@ -64,6 +67,16 @@ final class Depot {
     /** Adds those of the player that aren't known yet. */
     void addFound(List<Chest> found) {
         found.stream().filter(chest -> !chests.containsKey(chest)).forEach(chest -> chests.put(chest, null));
+    }
+
+    /** Adds those of the player where materials may be kept as well. */
+    void addStorage(List<Chest> found) {
+        addFound(found);
+        storage.addAll(found);
+    }
+
+    boolean hasStorage() {
+        return !storage.isEmpty();
     }
 
     /** Where its own ones are. */
@@ -98,7 +111,7 @@ final class Depot {
     }
 
     int freeSlots() {
-        return (int) own.stream().map(chests::get).filter(Objects::nonNull).flatMap(List::stream).filter(ItemStack::isEmpty).count();
+        return (int) Stream.concat(own.stream(), storage.stream()).distinct().map(chests::get).filter(Objects::nonNull).flatMap(List::stream).filter(ItemStack::isEmpty).count();
     }
 
     /** Whether nothing is left in its own ones. */
@@ -119,7 +132,7 @@ final class Depot {
     /** Whether there is a place for anything out of these slots. */
     boolean canPut(LocalPlayer player, IntPredicate slots) {
         movable = slots;
-        return chests.entrySet().stream().anyMatch(e -> e.getValue() != null && slotToPut(player, e.getKey(), e.getValue()) >= 0);
+        return chests.entrySet().stream().anyMatch(e -> slotToPut(player, e.getKey(), e.getValue()) >= 0);
     }
 
     /** @param movable which slots of the inventory to empty */
@@ -178,6 +191,7 @@ final class Depot {
                 PathwalkerClient.LOGGER.info("Can't use the chest at {}", current);
                 chests.remove(current);
                 own.remove(current);
+                storage.remove(current);
                 closed++;
                 leave();
             }
@@ -197,7 +211,7 @@ final class Depot {
     private boolean isUseful(LocalPlayer player, Chest chest) {
         List<ItemStack> contents = chests.get(chest);
         if (contents == null) {
-            return order == Order.LOOK;
+            return order == Order.LOOK || order == Order.PUT && slotToPut(player, chest, null) >= 0;
         }
         return switch (order) {
             case PUT -> slotToPut(player, chest, contents) >= 0;
@@ -206,11 +220,16 @@ final class Depot {
         };
     }
 
+    /** @param contents null when nobody has looked yet, which is only worth it for one that anything can go into */
     private int slotToPut(LocalPlayer player, Chest chest, List<ItemStack> contents) {
+        boolean open = own.contains(chest) || storage.contains(chest);
+        if (contents == null && !open) {
+            return -1;
+        }
         Set<Item> back = taken.getOrDefault(chest, Set.of());
         for (int slot = 0; slot < STORAGE_SLOTS; slot++) {
             ItemStack stack = player.getInventory().getItem(slot);
-            if (movable.test(slot) && (own.contains(chest) || back.contains(stack.getItem())) && ChestJob.hasRoomFor(contents, stack)) {
+            if (movable.test(slot) && (open || back.contains(stack.getItem())) && (contents == null || ChestJob.hasRoomFor(contents, stack))) {
                 return slot;
             }
         }

@@ -1,13 +1,17 @@
 package pathwalker;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
@@ -55,6 +59,8 @@ final class Blueprint {
     private final Map<Long, int[]> columns = new HashMap<>();
     /** What can't be placed by hand, such as water, and how often it occurs. */
     private final Map<String, Integer> leftOut = new TreeMap<>();
+    /** Free places in and around the building with a way to the outside, or null as long as nobody has asked. */
+    private Set<BlockPos> open;
     private final BlockPos low;
     private final BlockPos high;
 
@@ -109,6 +115,28 @@ final class Blueprint {
     /** From the lowest to the highest block of a column, or null when nothing is there. */
     int[] column(BlockPos pos) {
         return columns.get(column(pos.getX(), pos.getZ()));
+    }
+
+    /** Whether a free place has nothing but blocks of the building around it, so that nobody gets there in the end other than by a door. */
+    boolean encloses(BlockPos pos) {
+        if (open == null) {
+            open = new HashSet<>();
+            BlockPos from = low.offset(-1, -1, -1), to = high.offset(1, 1, 1);
+            Deque<BlockPos> queue = new ArrayDeque<>(List.of(from));
+            open.add(from);
+            while (!queue.isEmpty()) {
+                BlockPos p = queue.poll();
+                for (Direction d : Direction.values()) {
+                    BlockPos next = p.relative(d);
+                    if (next.getX() >= from.getX() && next.getX() <= to.getX() && next.getY() >= from.getY() && next.getY() <= to.getY()
+                            && next.getZ() >= from.getZ() && next.getZ() <= to.getZ() && !fills(next) && open.add(next)) {
+                        queue.add(next);
+                    }
+                }
+            }
+        }
+        return pos.getX() >= low.getX() && pos.getX() <= high.getX() && pos.getY() >= low.getY() && pos.getY() <= high.getY()
+                && pos.getZ() >= low.getZ() && pos.getZ() <= high.getZ() && !open.contains(pos);
     }
 
     Set<Long> columns() {
@@ -235,6 +263,11 @@ final class Blueprint {
     /** Whether the direction in which the player looks makes a difference. */
     static boolean dependsOnLook(BlockState wanted) {
         return wanted.getProperties().stream().anyMatch(p -> Set.of("facing", "rotation", "orientation").contains(p.getName()));
+    }
+
+    /** Whether a player can place it in more than one way. */
+    static boolean isTurnable(BlockState wanted) {
+        return wanted.getProperties().stream().anyMatch(p -> CHOSEN.contains(p.getName()));
     }
 
     static boolean isChest(BlockState state) {

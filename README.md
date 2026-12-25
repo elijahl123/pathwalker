@@ -3,14 +3,14 @@
 A client-side Fabric mod for Minecraft 26.4.1. Type `/goto` and your player travels to a block, mob, player or
 coordinates the quickest way it can find: sprinting with jumps, leaping over gaps, swimming, climbing, landing long
 falls with a water bucket and, when that is quicker, digging with the best tool you carry or placing blocks to get across
-and up. It also rides horses and rows boats.
+and up. It also rides horses, rows boats and flies far trips with an elytra.
 
 ## Install
 
 1. Use Fabric Loader 0.20.1 or newer for Minecraft 26.4.1.
 2. Put Fabric API for 26.4.1 (built against 0.170.1+26.4.1) in your `mods` folder:
    https://modrinth.com/mod/fabric-api/versions
-3. Put `pathwalker-mc26.4.1-1.25.0.jar` in the same folder and start the Fabric profile.
+3. Put `pathwalker-mc26.4.1-1.29.0.jar` in the same folder and start the Fabric profile.
 
 The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Application Support/minecraft` on macOS.
 
@@ -50,6 +50,7 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/build starter_home home` | Build a small house at the waypoint `home`, getting whatever is missing |
 | `/build schematic house.schem home` | Build a schematic at the waypoint `home`, getting whatever is missing |
 | `/build schematic house.schem home rotate 90` | The same, turned by 90, 180 or 270 degrees |
+| `/build schematic house.schem home storage depot` | The same, with materials and the workshop from your storage area around `depot`. Also works after `rotate 90` and with `starter_home` |
 | `/build schematics` | List the schematics you have |
 | `/build materials house.schem` | List what a schematic takes |
 | `/build stop` | Take back control. The same command goes on later |
@@ -79,6 +80,7 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/goto set parkour false` | No sprint jumping, wide leaps or fast swimming |
 | `/goto set bucket false` | No long falls that need a water bucket |
 | `/goto set boat false` | Swim across wide water, even with a boat in the inventory |
+| `/goto set elytra false` | Never fly, even with an elytra and firework rockets in the inventory |
 | `/goto set eating false` | Never eat |
 | `/goto set countitems false` | `/mine` breaks that number of blocks, whatever you carry already |
 | `/goto set avoid false` | Don't go round monsters and spawners |
@@ -214,6 +216,22 @@ crossings of about 30 blocks or more. The boat needs open water: at least 3 bloc
 It breaks the boat with your sword or axe, which wears it a little. If it can't pick the boat up again in a few seconds, it
 goes on without. A boat with a chest is never used. When you stop it on the water, you stay in the boat, and the next
 command goes on from there. If you are already in a boat of your own, it rows that one and leaves it where it gets out.
+
+## Flying with an elytra
+
+When the goal is at least 150 blocks away and you carry an elytra and at least two firework rockets, it flies most of the
+way. It puts the elytra on in place of your chestplate, takes off as soon as there is open sky above, lands near the goal,
+puts back on what you wore, and walks the rest. `/goto set elytra false` turns that off.
+
+- It glides as much as it can and only uses a rocket to climb, about one for every 200 to 250 blocks.
+- It never uses rockets with a firework star, since those explode and hurt you. An elytra needs 40 uses left, and it comes
+  down when there are only 12.
+- It stays above the ground and trees that are in sight. When the land ahead hasn't loaded yet, it circles until it has.
+- If the rockets run out, it glides on as far as it can and walks from there.
+- `/goto stop` in the air gives you control at once, so you have to land yourself. Your chestplate goes back on when you are
+  on the ground.
+- It doesn't fly in the Nether or the End, or when you wear something with Curse of Binding.
+- Other commands that go somewhere far, such as `/mine` or `/build`, fly there too.
 
 ## Horses
 
@@ -384,19 +402,61 @@ work: open such a file in WorldEdit and save it again. A name with a folder or a
    before you start, or go on later without carrying them.
 2. tells you if there are things that it can't get. It builds the rest without them. Once you have them, carry them or put
    them in one of those chests and give the same command again.
-3. gathers and crafts what is still missing, in the same way as `/craft`. If that is more than fits in your inventory, it makes
-   chests, places them next to the building and keeps the materials there.
+3. adds up the raw materials for everything that is still missing, such as "80 Cobblestone, 14 Oak Log", and gathers all of
+   them, one material after another. Only then it smelts and crafts: first everything that goes through a furnace, all of
+   one kind at once, and then the rest, with things of the same material one after another. If that is more than fits in
+   your inventory, it makes chests, places them next to the building and keeps the materials there.
 4. clears the ground, builds layer by layer from the bottom and climbs on dirt or similar blocks, which it takes away in
    the end. The chests stay.
 
 From your own chests it only takes what the building needs. It doesn't look into trapped chests, barrels, shulker boxes or
 chests more than 20 blocks above or below the waypoint, and it leaves named, enchanted and worn items alone.
 
+### Scaffolding
+
+If you carry scaffolding, or some is in the chests at the site or in the storage area, it uses it for buildings that are
+higher than 3 blocks. It puts up single columns next to the walls, climbs them, builds from there and takes them down
+again. It then needs only a few dirt blocks for the spots that scaffolding doesn't reach. A column has to be nearly as high
+as the building, so bring at least as many pieces as the building has layers. With more it has several columns at a time.
+It doesn't craft scaffolding, and with too little it climbs on dirt as before. In the end the scaffolding is in your
+inventory. The starter home is low enough to do without.
+
+### What it can and can't clear away
+
 It only clears away natural blocks. If something else is in the way it says so and doesn't build. When it stops for any reason, the
 same command goes on where it was, also after a restart. In creative mode it needs no materials.
 
-What it can't do: water and lava, what is inside chests, the text on signs, and mobs or paintings. A block that
+Logs, stairs, trapdoors and the like that need a certain side to be clicked get a helper block next to them first, which it
+takes away afterwards. It tries up to three sides for each and then goes on with something else.
+
+What it can't do: water and lava, what is inside chests, the text on signs, opening trapdoors and doors that the schematic
+has open, and mobs or paintings. A block that
 could only be placed from inside the ground may face another way than planned, and it tells you where.
+
+### With a storage area
+
+Add `storage` and a second waypoint to use a place where you keep things, however far it is from the site:
+
+```
+/wp add depot
+/wp protect depot 10
+/build schematic house.schem home storage depot
+/build starter_home home storage depot
+```
+
+- The waypoint needs a protected area, since that says which chests belong to it: those inside it, up to 20 blocks above
+  and below.
+- For a schematic it goes there when something is lacking after a look into the chests at the site. It takes what it needs,
+  as much as fits at a time, and comes back for more.
+- Materials that don't fit in the inventory go into the chests there. It only puts chests next to the site when those are
+  full. What it put there stays there when the building is finished.
+- Once it has all the raw materials for a schematic, it goes back there to smelt and craft everything. Only a tool that it
+  needs for gathering is made on the way.
+- If there is a crafting table or a furnace in the area, it uses those and doesn't make its own. The furnace has to be a
+  normal one. If it can't get to them, it goes on as it would without them.
+- For the starter home it goes there first, takes finished parts, then planks, logs, cobblestone and wool, and crafts the
+  rest there. It leaves nothing there.
+- If it can't get to the area or there are no chests, it says so and gathers the materials.
 
 ## Protected areas
 
@@ -439,7 +499,7 @@ get the kind, the place and the distance in the chat, and then the trip begins. 
 - Mobs and players are only found while the game shows them to you, which for most is 100 to 160 blocks or less.
 - On a server, blocks are only found in loaded chunks, because the server does not tell anyone its seed.
 - It avoids lava, fire and similar, and comes up for air, but it fights only during `/hunt` or with `/guard on`.
-- It opens wooden and copper doors and gates and closes them behind it, also those that were open already. It does not use iron doors, trapdoors or elytra.
+- It opens wooden and copper doors and gates and closes them behind it, also those that were open already. It does not use iron doors or trapdoors.
 - Many multiplayer servers ban automatic movement. Check the rules before using it on one.
 
 ## Build and test

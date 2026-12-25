@@ -50,6 +50,7 @@ final class SupplyJob implements Job {
     private final Predicate<Pos> usable;
     /** Called at the end instead of telling the player, or null. */
     private final Consumer<String> then;
+    private final Storage.Workshop workshop;
     /** What was looked for in vain, with the reason. */
     private final Map<Item, String> unavailable = new LinkedHashMap<>();
     private Job part;
@@ -73,6 +74,14 @@ final class SupplyJob implements Job {
      */
     SupplyJob(Walker walker, Config config, Waypoints waypoints, Recipes recipes, Item item, int amount,
               Predicate<Pos> usable, Consumer<String> then) {
+        this(walker, config, waypoints, recipes, item, amount, usable, Storage.Workshop.ANY, then);
+    }
+
+    /** @param workshop where to craft and smelt. It ends with {@link CraftingJob#NO_TABLE} or {@link SmeltingJob#NO_FURNACE} if that can't be reached. */
+    SupplyJob(Walker walker, Config config, Waypoints waypoints, Recipes recipes, Item item, int amount,
+              Predicate<Pos> usable, Storage.Workshop workshop, Consumer<String> then) {
+        this.workshop = workshop;
+        this.noFurnace = workshop.newFurnace();
         this.walker = walker;
         this.config = config;
         this.waypoints = waypoints;
@@ -101,6 +110,23 @@ final class SupplyJob implements Job {
      */
     private SupplyPlanner.Plan<Item> plan(LocalPlayer player, Sources sources, Map<Item, Integer> carried, Set<Item> stored,
                                           Set<Item> tools) {
+        SupplyPlanner<Item> planner = planner(recipes, sources, stored, tools);
+        boolean hasTable = hasTable(player);
+        boolean hasFurnace = hasFurnace(player);
+        SupplyPlanner.Plan<Item> plan = planner.plan(item, amount - made, carried, hasTable, hasFurnace);
+        if (hasTable && workshop.tables().isEmpty() && plan != null && plan.gather().keySet().stream().anyMatch(i -> !stored.contains(i) && sources.cost(i) > FAR)) {
+            // That table will be out of reach by then, so take one along.
+            SupplyPlanner.Plan<Item> withTable = planner.plan(item, amount - made, carried, false, hasFurnace);
+            return withTable.isPossible() ? withTable : plan;
+        }
+        return plan;
+    }
+
+    /**
+     * @param stored what can be had from chests with hardly any work
+     * @param tools  what the player could take out of chests, or will have by then, to mine with
+     */
+    static SupplyPlanner<Item> planner(Recipes recipes, Sources sources, Set<Item> stored, Set<Item> tools) {
         List<SupplyPlanner.Fuel<Item>> fuels = new ArrayList<>();
         for (Item i : BuiltInRegistries.ITEM) {
             ItemStack stack = new ItemStack(i);
@@ -110,7 +136,7 @@ final class SupplyJob implements Job {
                 }
             }
         }
-        SupplyPlanner<Item> planner = new SupplyPlanner<>(new SupplyPlanner.World<>() {
+        return new SupplyPlanner<>(new SupplyPlanner.World<>() {
             public Collection<CraftPlanner.Recipe<Item>> recipes(Item i) {
                 return recipes.crafting(i);
             }
@@ -127,15 +153,15 @@ final class SupplyJob implements Job {
                 return stored.contains(i) || sources.toolAmong(i, tools) != null ? null : sources.toolFor(i);
             }
         }, Items.CRAFTING_TABLE, Items.FURNACE, fuels);
-        boolean hasTable = Station.isNear(player, Blocks.CRAFTING_TABLE, p -> true);
-        boolean hasFurnace = !noFurnace && Station.isNear(player, Blocks.FURNACE, p -> true);
-        SupplyPlanner.Plan<Item> plan = planner.plan(item, amount - made, carried, hasTable, hasFurnace);
-        if (hasTable && plan != null && plan.gather().keySet().stream().anyMatch(i -> !stored.contains(i) && sources.cost(i) > FAR)) {
-            // That table will be out of reach by then, so take one along.
-            SupplyPlanner.Plan<Item> withTable = planner.plan(item, amount - made, carried, false, hasFurnace);
-            return withTable.isPossible() ? withTable : plan;
-        }
-        return plan;
+    }
+
+    /** Whether there is a crafting table to go to, so that the player needn't make one. */
+    boolean hasTable(LocalPlayer player) {
+        return !workshop.tables().isEmpty() || Station.isNear(player, Blocks.CRAFTING_TABLE, p -> true);
+    }
+
+    boolean hasFurnace(LocalPlayer player) {
+        return !workshop.furnaces().isEmpty() || !noFurnace && Station.isNear(player, Blocks.FURNACE, p -> true);
     }
 
     private static double smelts(Item fuel) {
@@ -355,7 +381,7 @@ final class SupplyJob implements Job {
 
     private void craft(Minecraft client, Item what, int count) {
         CraftingJob[] job = new CraftingJob[1];
-        job[0] = new CraftingJob(walker, config, waypoints, recipes.planner(), what, count, p -> true, true, reason -> {
+        job[0] = new CraftingJob(walker, config, waypoints, recipes.planner(), what, count, p -> true, true, workshop.tables(), reason -> {
             if (job[0].placed() != null) {
                 ownTable = job[0].placed();
             }
@@ -370,11 +396,11 @@ final class SupplyJob implements Job {
 
     private void smelt(Minecraft client, SupplyPlanner.Task<Item> task) {
         Walker.say(client, "Smelting " + task.amount() + " " + Recipes.name(task.item()) + ".");
-        part = new SmeltingJob(walker, task.input(), task.item(), task.amount(), task.fuel(), smelts(task.fuel()), reason -> {
+        part = new SmeltingJob(walker, task.input(), task.item(), task.amount(), task.fuel(), smelts(task.fuel()), workshop.furnaces(), reason -> {
             finishPart();
             if (reason == null) {
                 made += task.item() == item ? task.amount() : 0;
-            } else if (reason.equals(SmeltingJob.NO_FURNACE) && !noFurnace) {
+            } else if (reason.equals(SmeltingJob.NO_FURNACE) && !noFurnace && workshop.furnaces().isEmpty()) {
                 noFurnace = true;
             } else {
                 stop(client, reason);

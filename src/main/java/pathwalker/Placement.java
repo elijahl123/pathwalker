@@ -3,6 +3,7 @@ package pathwalker;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
@@ -100,13 +101,30 @@ final class Placement {
         return sides;
     }
 
+    /** The places around it from which it could be placed as planned if there was a block, the easiest first. */
+    static List<BlockPos> helpers(LocalPlayer player, Wish wish, Predicate<BlockPos> open) {
+        BlockState there = player.level().getBlockState(wish.pos);
+        return sides(player, wish, open).stream().sorted(Comparator.comparingInt((Direction side) -> side == Direction.DOWN ? 0
+                : side == Direction.UP ? 2 : couldPlace(player, wish, there, side, true) ? 1 : 3)).map(wish.pos::relative).toList();
+    }
+
     private static boolean couldPlace(LocalPlayer player, Wish wish, BlockState there, Direction side) {
+        return couldPlace(player, wish, there, side, false);
+    }
+
+    /** @param straight whether the player has to look straight at that side, rather than past it */
+    private static boolean couldPlace(LocalPlayer player, Wish wish, BlockState there, Direction side, boolean straight) {
         Direction face = side.getOpposite();
         for (double[] spot : SPOTS) {
             // As if the block itself were clicked, so that it works for a support that isn't there yet.
             BlockHitResult hit = new BlockHitResult(point(wish.pos, side, spot), face, wish.pos, false);
             for (int yaw = 0; yaw < 360; yaw += wish.state.getValues().anyMatch(v -> v.property().getName().equals("rotation")) ? 15 : 90) {
-                for (int pitch = -70; pitch <= 70; pitch += 70) {
+                // Nobody sees a side of a block while looking the other way.
+                double towards = Vec3.directionFromRotation(0, yaw).dot(Vec3.atLowerCornerOf(side.getUnitVec3i()));
+                if (side.getAxis().isHorizontal() && towards < (straight ? 0.5 : -0.1)) {
+                    continue;
+                }
+                for (int pitch = side == Direction.DOWN ? 0 : -70; pitch <= (side == Direction.UP ? 0 : 70); pitch += 70) {
                     BlockState next = simulate(player, wish.stack, hit, wish.pos, yaw, pitch, NOWHERE);
                     if (next != null && Blueprint.leadsTo(there, next, wish.state, wish.loose)) {
                         return true;

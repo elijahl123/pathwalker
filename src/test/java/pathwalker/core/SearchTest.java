@@ -404,6 +404,24 @@ class SearchTest {
         assertTrue(broken(d, find(d, A, new Goal.At(new Pos(6, 1, 0)))).isEmpty());
     }
 
+    @Test void climbsScaffoldingAndWalksOverIt() {
+        Grid w = new Grid().corridor(6, 9).fill(4, 1, 0, 6, 6, 0, BEDROCK).fill(2, 1, 0, 3, 6, 0, Cell.SCAFFOLDING);
+        Path up = find(w, A, new Goal.At(new Pos(6, 7, 0))), down = find(w, new Pos(6, 7, 0), new Goal.At(A));
+        assertTrue(uses(up, Move.CLIMB_UP));
+        assertTrue(uses(down, Move.CLIMB_DOWN));
+        assertTrue(down.steps().stream().anyMatch(s -> s.pos().equals(new Pos(3, 7, 0))), down.toString());
+        assertEquals(-1, up.broken(w, 0, 100));
+        assertEquals(-1, down.broken(w, 0, 100));
+        assertTrue(broken(w, up).isEmpty());
+    }
+
+    @Test void doesNotFallIntoScaffolding() {
+        // Its top holds whoever comes from above, so the way down leads through each one.
+        Grid w = new Grid().corridor(6, 9).fill(0, 1, 0, 1, 6, 0, BEDROCK).fill(2, 1, 0, 2, 5, 0, Cell.SCAFFOLDING);
+        Path p = find(w, new Pos(0, 7, 0), new Goal.At(new Pos(4, 1, 0)));
+        assertTrue(p.steps().stream().anyMatch(s -> s.pos().equals(new Pos(2, 6, 0)) || s.move() == Move.LEAP), p.toString());
+    }
+
     @Test void picksTheReachableTarget() {
         Grid w = new Grid().fill(2, 1, -2, 6, 5, 2, BEDROCK);
         Pos buried = new Pos(4, 2, 0), free = new Pos(-20, 1, 0);

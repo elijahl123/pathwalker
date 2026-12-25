@@ -1,5 +1,6 @@
 package pathwalker;
 
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.function.Predicate;
@@ -29,6 +30,9 @@ final class Station {
     private static final int MAX_TROUBLE = 5;
     private static final int MAX_OPEN_TRIES = 4;
     private static final int OPEN_RANGE = 24;
+    /** Further away from the one to use than this, the player first has to get there. */
+    private static final int HOME_RANGE = 24;
+    private static final int MAX_TRIPS = 3;
 
     enum Result {
         /** On the way to one, or opening it. */
@@ -42,6 +46,7 @@ final class Station {
     private final Block block;
     private final Class<? extends AbstractContainerMenu> menu;
     private final Predicate<Pos> usable;
+    private final Set<BlockPos> home;
     private final Target.Block target;
     private final Set<BlockPos> bad = new HashSet<>();
     private final Set<BlockPos> badSpots = new HashSet<>();
@@ -53,17 +58,25 @@ final class Station {
     private int timer;
     private int pause;
     private int trouble;
+    private int trips;
     private boolean travelling;
     private boolean none;
     private boolean open;
 
     /** @param usable which ones may be used */
     Station(Walker walker, Block block, String name, Class<? extends AbstractContainerMenu> menu, Predicate<Pos> usable) {
+        this(walker, block, name, menu, usable, Set.of());
+    }
+
+    /** @param home the only ones that may be used, however far away they are, or none for any that are near */
+    Station(Walker walker, Block block, String name, Class<? extends AbstractContainerMenu> menu, Predicate<Pos> usable,
+            Set<BlockPos> home) {
+        this.home = home;
         this.walker = walker;
         this.block = block;
         this.menu = menu;
-        this.usable = usable;
-        this.target = new Target.Block(name, state -> state.is(block), usable, RANGE);
+        this.usable = home.isEmpty() ? usable : p -> home.contains(new BlockPos(p.x(), p.y(), p.z()));
+        this.target = new Target.Block(name, state -> state.is(block), this.usable, RANGE);
     }
 
     boolean isOpen() {
@@ -163,12 +176,18 @@ final class Station {
             travelling = false;
             giveUpOnTouched(player);
         }
+        BlockPos far = none ? null : home.stream().filter(p -> !bad.contains(p)).min(Comparator.comparingDouble(p -> p.distSqr(player.blockPosition())))
+                .filter(p -> !p.closerThan(player.blockPosition(), HOME_RANGE)).orElse(null);
+        if (far != null && ++trips <= MAX_TRIPS) {
+            walker.travel(client, new Target.Place(target.name(), new Goal.Near(new Pos(far.getX(), far.getY(), far.getZ()), HOME_RANGE / 2)));
+            return Result.BUSY;
+        }
         if (!none) {
             travelling = true;
             walker.travel(client, target);
             return Result.BUSY;
         }
-        return mayPlace ? place(client, player) : Result.NONE;
+        return mayPlace && home.isEmpty() ? place(client, player) : Result.NONE;
     }
 
     /** Whether there is one in the loaded chunks that is close enough to go to. */

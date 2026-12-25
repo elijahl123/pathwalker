@@ -1,10 +1,12 @@
 package pathwalker;
 
+import java.util.Set;
 import java.util.function.Consumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.FurnaceScreen;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.BlockPos;
 import net.minecraft.world.inventory.AbstractFurnaceMenu;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.FurnaceMenu;
@@ -39,10 +41,11 @@ final class SmeltingJob implements Job {
     private int pause;
 
     /**
-     * @param smelts how many items one piece of fuel can smelt
+     * @param smelts   how many items one piece of fuel can smelt
+     * @param furnaces the only ones to use, however far away they are, or none for any that are near
      * @param then   called at the end, with the reason if it ended early or else null
      */
-    SmeltingJob(Walker walker, Item input, Item result, int amount, Item fuel, double smelts, Consumer<String> then) {
+    SmeltingJob(Walker walker, Item input, Item result, int amount, Item fuel, double smelts, Set<BlockPos> furnaces, Consumer<String> then) {
         this.walker = walker;
         this.input = input;
         this.result = result;
@@ -50,7 +53,7 @@ final class SmeltingJob implements Job {
         this.fuel = fuel;
         this.smelts = smelts;
         this.then = then;
-        this.furnace = new Station(walker, Blocks.FURNACE, "a furnace", FurnaceMenu.class, p -> true);
+        this.furnace = new Station(walker, Blocks.FURNACE, "a furnace", FurnaceMenu.class, p -> true, furnaces);
     }
 
     @Override

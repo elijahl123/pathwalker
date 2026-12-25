@@ -246,7 +246,10 @@ final class WorldView implements CellSource {
                 || state.getBlock() instanceof FenceGateBlock) {
             return Cell.DOOR;
         }
-        if (state.is(BlockTags.CLIMBABLE) && !state.is(Blocks.SCAFFOLDING)) {
+        if (state.is(Blocks.SCAFFOLDING)) {
+            return state.getFluidState().is(FluidTags.WATER) ? Cell.WATER : Cell.SCAFFOLDING;
+        }
+        if (state.is(BlockTags.CLIMBABLE)) {
             return Cell.LADDER;
         }
         boolean trapdoor = state.getBlock() instanceof TrapDoorBlock;

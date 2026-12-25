@@ -54,8 +54,9 @@ public final class SupplyPlanner<I> {
      * @param tasks   what to make in this order, empty when something can't be had
      * @param missing the names and numbers of what can't be had
      * @param used    how many of each item that is carried already are used up
+     * @param left    what is there afterwards, with everything that was made
      */
-    public record Plan<I>(List<Task<I>> tasks, Map<String, Integer> missing, Map<I, Integer> used) {
+    public record Plan<I>(List<Task<I>> tasks, Map<String, Integer> missing, Map<I, Integer> used, Map<I, Integer> left) {
         public boolean isPossible() {
             return missing.isEmpty();
         }
@@ -102,7 +103,7 @@ public final class SupplyPlanner<I> {
                 return plan;
             }
         }
-        return new Plan<>(List.of(), Map.of("a way to make it", 1), Map.of());
+        return new Plan<>(List.of(), Map.of("a way to make it", 1), Map.of(), carried);
     }
 
     /** One attempt to go through a list of things to make. Adds what turns out to be needed first to the list. */
@@ -219,11 +220,11 @@ public final class SupplyPlanner<I> {
                     used.put(item, gone);
                 }
             });
-            return new Plan<>(tasks, Map.of(), used);
+            return new Plan<>(tasks, Map.of(), used, left);
         }
 
         private Plan<I> failed() {
-            return new Plan<>(List.of(), missing, Map.of());
+            return new Plan<>(List.of(), missing, Map.of(), carried);
         }
 
         private boolean take(I item) {

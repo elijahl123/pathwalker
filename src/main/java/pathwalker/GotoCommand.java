@@ -115,6 +115,7 @@ final class GotoCommand {
                         .then(toggle("parkour", c -> c.parkour, (c, v) -> c.parkour = v))
                         .then(toggle("bucket", c -> c.bucket, (c, v) -> c.bucket = v))
                         .then(toggle("boat", c -> c.boat, (c, v) -> c.boat = v))
+                        .then(toggle("elytra", c -> c.elytra, (c, v) -> c.elytra = v))
                         .then(toggle("eating", c -> c.eating, (c, v) -> c.eating = v))
                         .then(toggle("countitems", c -> c.countItems, (c, v) -> c.countItems = v))
                         .then(toggle("path", c -> c.showPath, (c, v) -> c.showPath = v))

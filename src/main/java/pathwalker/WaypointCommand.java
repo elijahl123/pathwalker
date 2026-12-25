@@ -49,13 +49,21 @@ final class WaypointCommand {
 
     /** An argument called "name" that suggests the waypoints of this world. */
     static RequiredArgumentBuilder<FabricClientCommandSource, String> name(Waypoints waypoints) {
-        return argument("name", StringArgument.word()).suggests((c, b) ->
+        return name(waypoints, "name");
+    }
+
+    static RequiredArgumentBuilder<FabricClientCommandSource, String> name(Waypoints waypoints, String argument) {
+        return argument(argument, StringArgument.word()).suggests((c, b) ->
                 SuggestionContext.suggest(waypoints.here(c.getSource().getClient()).keySet(), b));
     }
 
     /** The waypoint named in the command. Tells the player and returns null when it can't be travelled to. */
     static Waypoints.Waypoint find(CommandContext<FabricClientCommandSource> context, Waypoints waypoints) {
-        String name = StringArgument.getString(context, "name");
+        return find(context, waypoints, "name");
+    }
+
+    static Waypoints.Waypoint find(CommandContext<FabricClientCommandSource> context, Waypoints waypoints, String argument) {
+        String name = StringArgument.getString(context, argument);
         Waypoints.Waypoint waypoint = waypoints.here(context.getSource().getClient()).get(name);
         if (waypoint == null) {
             fail(context.getSource(), "There is no waypoint called " + name + ". Add it with /wp add " + name + ".");

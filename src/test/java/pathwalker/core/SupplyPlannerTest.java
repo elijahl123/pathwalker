@@ -51,7 +51,7 @@ class SupplyPlannerTest {
         return new Recipe<>(width, height, List.of(parts), result, count);
     }
 
-    private static Plan<String> plan(String item, int amount, Map<String, Integer> carried) {
+    static Plan<String> plan(String item, int amount, Map<String, Integer> carried) {
         return plan(item, amount, carried, Set.of());
     }
 

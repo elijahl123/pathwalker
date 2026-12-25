@@ -33,6 +33,8 @@ public final class Config {
     public boolean bucket = true;
     /** Cross wide water in a boat when the player carries one. */
     public boolean boat = true;
+    /** Fly most of a long way when the player carries an elytra and firework rockets. */
+    public boolean elytra = true;
     /** Eat safe food from the inventory when hungry or badly hurt. */
     public boolean eating = true;
     /** For /mine, count the items in the inventory instead of the blocks that are broken. */

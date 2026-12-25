@@ -7,7 +7,7 @@ package pathwalker.core;
  * @param top        height of the surface a player can stand on, 0 when there is none
  * @param water      the player swims in it
  * @param danger     touching or standing on it hurts or traps the player
- * @param climbable  ladder, vine and similar
+ * @param climbable  ladder, vine and similar. With a top it is scaffolding, which holds the player up from above only
  * @param falling    sand, gravel and similar, which drop when the block below is removed
  * @param door       can be opened by hand
  * @param loaded     false when the chunk is not available
@@ -22,6 +22,7 @@ public record Cell(boolean passable, double top, boolean water, boolean danger, 
     public static final Cell WATER = new Cell(true, 0, true, false, false, false, false, true, NEVER);
     public static final Cell LAVA = new Cell(true, 0, false, true, false, false, false, true, NEVER);
     public static final Cell LADDER = new Cell(true, 0, false, false, true, false, false, true, NEVER);
+    public static final Cell SCAFFOLDING = new Cell(true, 1, false, false, true, false, false, true, NEVER);
     public static final Cell DOOR = new Cell(false, 0, false, false, false, false, true, true, NEVER);
     public static final Cell UNLOADED = new Cell(false, 0, false, false, false, false, false, false, NEVER);
 

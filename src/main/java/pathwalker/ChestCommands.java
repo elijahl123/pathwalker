@@ -57,8 +57,12 @@ final class ChestCommands {
 
     /** The waypoint named in the command. Tells the player and returns null when its chests can't be used. */
     static Waypoints.Waypoint area(CommandContext<FabricClientCommandSource> context, Waypoints waypoints) {
+        return area(context, waypoints, "name");
+    }
+
+    static Waypoints.Waypoint area(CommandContext<FabricClientCommandSource> context, Waypoints waypoints, String argument) {
         FabricClientCommandSource source = context.getSource();
-        Waypoints.Waypoint waypoint = WaypointCommand.find(context, waypoints);
+        Waypoints.Waypoint waypoint = WaypointCommand.find(context, waypoints, argument);
         if (waypoint == null) {
             return null;
         }
@@ -68,7 +72,7 @@ final class ChestCommands {
             return null;
         }
         if (!waypoint.isProtecting()) {
-            String name = StringArgument.getString(context, "name");
+            String name = StringArgument.getString(context, argument);
             fail(source, "There is no protected area around " + name + ", so I don't know which chests to use. Set it with /wp protect "
                     + name + " 10, for example.");
             return null;
