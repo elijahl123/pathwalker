@@ -31,8 +31,6 @@ final class SortJob extends ChestJob {
             .thenComparing(kind -> kind.stack.getComponentsPatch().toString())
             .thenComparingInt(Kind::hashCode);
 
-    /** What was in the chests when they were closed. */
-    private final Map<Chest, List<ItemStack>> known = new HashMap<>();
     /** How many slots every kind gets in every chest. Null until all chests have been looked into. */
     private Map<Chest, Map<Kind, Integer>> plan;
     /** How many of each kind the player is carrying from one chest to another. */
@@ -42,6 +40,13 @@ final class SortJob extends ChestJob {
 
     SortJob(Walker walker, String name, Waypoints.Waypoint area) {
         super(walker, name, area);
+    }
+
+    @Override
+    boolean isUsable(List<ItemStack> contents) {
+        // Those with stacks to put together need a visit before the plan is made.
+        return count(contents).entrySet().stream().allMatch(e -> Math.ceilDiv(e.getValue(), e.getKey().most())
+                == contents.stream().filter(stack -> !stack.isEmpty() && new Kind(stack).equals(e.getKey())).count());
     }
 
     @Override
@@ -169,6 +174,12 @@ final class SortJob extends ChestJob {
         if (!menu.getCarried().isEmpty()) {
             putDown(client, player, menu);
             return;
+        }
+        if (remembered.remove(current) && !ItemStack.listMatches(contents, known.get(current))) {
+            // Not what it used to be, so look into all of them and plan again.
+            known.keySet().removeAll(remembered);
+            remembered.clear();
+            plan = null;
         }
         if (merge(client, player, menu, contents)) {
             changed = true;

@@ -49,6 +49,9 @@ final class Depot {
     private BooleanSupplier enough;
     private Chest current;
     private int closed;
+    /** Those that it only knows from memory. */
+    private final Set<Chest> remembered = new HashSet<>();
+    private boolean surprised;
 
     Depot(Walker walker) {
         this.access = new Chests(walker);
@@ -66,13 +69,53 @@ final class Depot {
 
     /** Adds those of the player that aren't known yet. */
     void addFound(List<Chest> found) {
-        found.stream().filter(chest -> !chests.containsKey(chest)).forEach(chest -> chests.put(chest, null));
+        for (Chest chest : found) {
+            if (!chests.containsKey(chest)) {
+                List<ItemStack> contents = PathwalkerClient.stock.contents(chest);
+                chests.put(chest, contents);
+                if (contents != null) {
+                    remembered.add(chest);
+                }
+            }
+        }
+    }
+
+    /**
+     * Whether something was gone that should have been in a chest. What is remembered about the others isn't trusted any
+     * more then, so that they have to be looked into. Only true once.
+     */
+    boolean isSurprised() {
+        boolean was = surprised;
+        surprised = false;
+        return was;
+    }
+
+    private void distrust() {
+        surprised = true;
+        remembered.forEach(chest -> chests.put(chest, null));
+        remembered.clear();
+    }
+
+    /** Compares a chest that has just been opened with what is remembered about it. */
+    private void verify(List<ItemStack> contents) {
+        if (remembered.remove(current)) {
+            Map<Item, Integer> before = count(chests.get(current).stream()), now = count(contents.stream());
+            if (before.entrySet().stream().anyMatch(e -> now.getOrDefault(e.getKey(), 0) < e.getValue())) {
+                PathwalkerClient.LOGGER.info("The chest at {} has less in it than before: {}, now {}", current, before, now);
+                distrust();
+            }
+        }
     }
 
     /** Adds those of the player where materials may be kept as well. */
     void addStorage(List<Chest> found) {
         addFound(found);
         storage.addAll(found);
+    }
+
+    /** Whether there are any besides its own. */
+    boolean hasFound() {
+        return chests.size() > own.size();
     }
 
     boolean hasStorage() {
@@ -104,8 +147,12 @@ final class Depot {
 
     /** What is known to be in all of them. */
     Map<Item, Integer> contents() {
+        return count(chests.values().stream().filter(Objects::nonNull).flatMap(List::stream));
+    }
+
+    private static Map<Item, Integer> count(Stream<ItemStack> stacks) {
         Map<Item, Integer> items = new LinkedHashMap<>();
-        chests.values().stream().filter(Objects::nonNull).flatMap(List::stream).filter(CraftingJob::isPlain)
+        stacks.filter(CraftingJob::isPlain)
                 .forEach(stack -> items.merge(stack.getItem(), stack.getCount(), Integer::sum));
         return items;
     }
@@ -181,6 +228,7 @@ final class Depot {
             case BUSY -> { }
             case OPEN -> {
                 ChestMenu menu = access.menu(player);
+                verify(ChestJob.contents(menu));
                 if (!move(client, player, menu)) {
                     chests.put(current, ChestJob.contents(menu));
                     leave();
@@ -192,7 +240,12 @@ final class Depot {
                 chests.remove(current);
                 own.remove(current);
                 storage.remove(current);
-                closed++;
+                boolean gone = !current.isThere(client.level);
+                if (remembered.remove(current) && gone) {
+                    distrust();
+                } else {
+                    closed++;
+                }
                 leave();
             }
             case CLOSED -> {

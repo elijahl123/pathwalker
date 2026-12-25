@@ -67,6 +67,11 @@ public final class Config {
     /** Draw the route in the world while travelling. */
     public boolean showPath = true;
     public int maxFall = 3;
+    /**
+     * How far to go back to a crafting table or furnace in a protected area instead of making another, in blocks. 0 to
+     * only use those close by.
+     */
+    public int homeRange = 300;
     /** Which model of ChatGPT to ask, or an empty text for the one that OpenAI puts first. */
     public String model = "";
     /** How far to look for blocks and mobs, or 0 for no limit. */

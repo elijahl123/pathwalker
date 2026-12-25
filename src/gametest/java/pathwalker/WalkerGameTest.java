@@ -46,8 +46,11 @@ import net.minecraft.world.Container;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -1297,6 +1300,7 @@ public class WalkerGameTest implements FabricClientGameTest {
         });
 
         procedures();
+        remembering();
 
         scenario("craft from chests at a waypoint", () -> {
             depot("craft-stock");
@@ -1963,6 +1967,8 @@ public class WalkerGameTest implements FabricClientGameTest {
             check("they are large ones", context.computeOnClient(c ->
                     Chests.find(c.level, c.player, PathwalkerClient.waypoints.here(c).get("depot")).size() == 16));
             go("a wall of chests", "sortchests depot", 4000);
+            // The server may still be at the last clicks.
+            context.waitTicks(10);
             Map<String, Integer> first = new TreeMap<>();
             int holding = 0;
             for (int y = 1; y <= 4; y++) {
@@ -1973,7 +1979,7 @@ public class WalkerGameTest implements FabricClientGameTest {
                     there.forEach((kind, count) -> first.merge(kind, count, Integer::sum));
                 }
             }
-            check("all in one large chest, " + holding + " " + first, holding == 1 && first.equals(Map.of("bread", 40, "stick", 16)));
+            check("all in one large chest, " + holding + " " + first + ", " + carried("stick") + " sticks carried", holding == 1 && first.equals(Map.of("bread", 40, "stick", 16)));
             command("wp remove depot");
         });
 
@@ -2486,6 +2492,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             store(48, 1, -3, 22, "sand", 48);
             store(48, 1, -3, 23, "coal", 10);
             store(48, 1, -3, 24, "cobblestone", 8);
+            command("wp chests depot forget");
             command("build schematic \"test/greenhouse.schem\" home storage depot");
             for (int i = 0; i < 3000 && blocks("oak_planks", -14, 1, -14, 14, 5, 14) < 10; i += 5) {
                 context.waitTicks(5);
@@ -2550,6 +2557,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             store(48, 1, 3, 3, "oak_log", 45);
             store(48, 1, 3, 4, "cobblestone", 20);
             store(48, 1, 3, 5, "red_wool", 3);
+            command("wp chests depot forget");
             command("wp add home 0 101 5");
             go("storage with a table out of reach", "build starter_home home storage depot", 7000);
             house("with the table out of reach", 0, 1, 5);
@@ -3889,6 +3897,200 @@ public class WalkerGameTest implements FabricClientGameTest {
         server("fill 15 90 -14 40 107 14 minecraft:air");
         server("tp @p 0.5 101 0.5 0 0");
         context.waitTicks(25);
+        // Scenarios fill the same chests from the server, which nobody could remember.
+        context.runOnClient(c -> PathwalkerClient.stock.clear());
+    }
+
+    /** Runs a command and returns how many chests were opened for it. */
+    private int opened(String name, String command, int limit) {
+        Set<Integer> menus = new HashSet<>();
+        watch = () -> context.runOnClient(c -> {
+            if (c.player.containerMenu instanceof ChestMenu menu) {
+                menus.add(menu.containerId);
+            }
+        });
+        go(name, command, limit);
+        watch = null;
+        PathwalkerClient.LOGGER.info("SCENARIO {} opened {} chests", name, menus.size());
+        return menus.size();
+    }
+
+    private void remembering() {
+        scenario("remember what is in the chests", () -> {
+            depot("remember");
+            store(6, 1, 5, 4, "iron_ingot", 10);
+            store(9, 1, 0, 2, "stick", 9);
+            store(6, 1, -5, 0, "oak_planks", 12);
+            store(0, 3, 6, 0, "bread", 3);
+            fill(8, 1, 3, 8, 1, 3, "crafting_table");
+            check("looks into all of them once", opened("look into the chests", "sortchests depot", 3000) >= 4);
+            Map<String, Integer> all = storedInDepot();
+            context.waitTicks(5);
+            String known = context.computeOnClient(c -> {
+                Map<String, Integer> items = new TreeMap<>();
+                PathwalkerClient.stock.items(c, PathwalkerClient.waypoints.here(c).get("depot"))
+                        .forEach((item, count) -> items.put(BuiltInRegistries.ITEM.getKey(item).getPath(), count));
+                return items.toString();
+            });
+            check("knows what is in them: " + known, known.equals(all.toString()));
+            check("nothing to sort without opening any", opened("sort again", "sortchests depot", 600) == 0);
+            server("tp @p -11.5 101 -11.5");
+            int opened = opened("craft from memory", "craft iron_pickaxe depot", 1500);
+            check("only opens the chests it needs, " + opened, opened <= 4 && carried("iron_pickaxe") == 1);
+            // The player moves something by hand.
+            server("item replace entity @p hotbar.5 with minecraft:emerald 4");
+            server("tp @p 0.5 101 3.5");
+            context.waitTicks(5);
+            context.runOnClient(c -> {
+                BlockPos chest = new BlockPos(0, 103, 6);
+                c.gameMode.useItemOn(c.player, InteractionHand.MAIN_HAND, new BlockHitResult(Vec3.atCenterOf(chest), Direction.NORTH, chest, false));
+            });
+            context.waitTicks(10);
+            context.runOnClient(c -> c.gameMode.handleContainerInput(c.player.containerMenu.containerId, 59, 0,
+                    net.minecraft.world.inventory.ContainerInput.QUICK_MOVE, c.player));
+            context.waitTicks(5);
+            context.runOnClient(c -> c.player.closeContainer());
+            context.waitTicks(5);
+            String byHand = context.computeOnClient(c -> PathwalkerClient.stock.items(c, PathwalkerClient.waypoints.here(c).get("depot")).toString());
+            check("saw what was put in by hand, " + byHand, byHand.contains("merald=4") && carried("emerald") == 0);
+            // As if somebody else had been there.
+            for (int[] chest : DEPOT) {
+                server("data modify block " + chest[0] + " " + (Y + chest[1]) + " " + chest[2] + " Items set value []");
+            }
+            store(0, 3, 6, 5, "iron_ingot", 3);
+            store(6, 1, 5, 8, "stick", 2);
+            server("tp @p -11.5 101 -11.5");
+            go("craft what is in another chest now", "craft iron_axe depot", 2000);
+            check("found it in the other chest", carried("iron_axe") == 1);
+            command("wp chests depot forget");
+            store(9, 1, 0, 2, "stick", 9);
+            store(9, 1, -1, 2, "iron_ingot", 9);
+            go("look again", "sortchests depot", 3000);
+            // Everything is in the first one now.
+            server("setblock 9 101 0 minecraft:air");
+            server("setblock 9 101 -1 minecraft:air");
+            go("craft when a chest is gone", "craft iron_shovel depot", 2000);
+            check("made it from the others", carried("iron_shovel") == 1);
+            command("wp chests depot");
+            command("wp chests depot forget");
+            check("forgets", context.computeOnClient(c -> PathwalkerClient.stock.items(c, PathwalkerClient.waypoints.here(c).get("depot")).isEmpty()));
+            command("wp remove depot");
+        });
+
+        scenario("remember chests between games", () -> {
+            depot("remember-file");
+            store(6, 1, 5, 4, "iron_ingot", 10);
+            store(9, 1, 0, 2, "diamond_sword[custom_name=\"Sting\",damage=5]", 1);
+            store(6, 1, -5, 0, "oak_planks", 12);
+            fill(8, 1, 3, 8, 1, 3, "crafting_table");
+            fill(8, 1, -3, 8, 1, -3, "furnace[facing=west]");
+            go("look before leaving", "sortchests depot", 3000);
+            context.waitTicks(60);
+            java.util.function.Function<Minecraft, String> all = c -> {
+                var area = PathwalkerClient.waypoints.here(c).get("depot");
+                return PathwalkerClient.stock.chests(c, area).stream().map(chest -> chest.halves() + " " + PathwalkerClient.stock.contents(chest).stream()
+                                .map(s -> s + " " + s.getHoverName().getString() + " " + s.getDamageValue()).toList())
+                        .sorted().toList() + " " + PathwalkerClient.stock.stations(c, area, Blocks.CRAFTING_TABLE) + PathwalkerClient.stock.stations(c, area, Blocks.FURNACE);
+            };
+            String before = context.computeOnClient(all::apply);
+            context.runOnClient(c -> PathwalkerClient.stock.leave());
+            String after = context.computeOnClient(all::apply);
+            check("the same after reading it again, " + after, before.equals(after) && after.contains("Sting") && after.contains("x=8, y=101, z=3")
+                    && after.contains("x=8, y=101, z=-3"));
+            command("wp remove depot");
+        });
+
+        scenario("remember that a hopper fills a chest", () -> {
+            depot("remember-hopper");
+            fill(6, 2, 5, 6, 2, 5, "hopper[facing=down]");
+            fill(8, 1, 3, 8, 1, 3, "crafting_table");
+            store(6, 1, -5, 0, "stick", 12);
+            go("look at the hopper", "sortchests depot", 3000);
+            server("item replace block 6 102 5 container.0 with minecraft:iron_ingot 3");
+            context.waitTicks(60);
+            go("craft with what the hopper brought", "craft iron_pickaxe depot", 2000);
+            check("saw what the hopper brought", carried("iron_pickaxe") == 1);
+            command("wp remove depot");
+        });
+
+        scenario("remember it all from far away", () -> {
+            depot("remember-far");
+            store(6, 1, 5, 4, "iron_ingot", 3);
+            store(9, 1, 0, 2, "stick", 2);
+            fill(8, 1, 3, 8, 1, 3, "crafting_table");
+            go("look before going far", "sortchests depot", 3000);
+            int view = context.computeOnClient(c -> c.options.renderDistance().get());
+            context.runOnClient(c -> c.options.renderDistance().set(5));
+            for (int x = 15; x < 260; x += 50) {
+                fill(x, 0, -2, x + 49, 0, 2, "bedrock");
+                fill(x, 1, -2, x + 49, 3, 2, "air");
+                server("tp @p " + (x + 45) + " 101 0.5");
+                context.waitTicks(40);
+            }
+            check("the depot is out of sight", context.computeOnClient(c -> c.level.getChunkSource().getChunkNow(0, 0) == null));
+            int opened = opened("craft from far away", "craft iron_pickaxe depot", 4000);
+            check("got it all at the depot, " + opened, carried("iron_pickaxe") == 1 && opened == 1 && blocks("crafting_table", -14, 1, -14, 14, 4, 14) == 1);
+            server("tp @p 255.5 101 0.5");
+            context.waitTicks(60);
+            server("give @p minecraft:stick 7");
+            server("give @p minecraft:oak_planks 4");
+            go("back to the table from far away", "craft ladder", 4000);
+            check("used the table at home", carried("ladder") == 3 && carried("oak_planks") == 4
+                    && context.computeOnClient(c -> c.player.getX()) < 14);
+            context.runOnClient(c -> c.options.renderDistance().set(view));
+            server("tp @p 0.5 101 0.5");
+            context.waitTicks(60);
+            fill(15, 0, -2, 110, 3, 2, "air");
+            command("wp remove depot");
+        });
+
+        scenario("remember the crafting table and the furnace", () -> {
+            depot("remember-stations");
+            fill(8, 1, 3, 8, 1, 3, "crafting_table");
+            fill(8, 1, -3, 8, 1, -3, "furnace[facing=west]");
+            fill(15, 0, -2, 110, 0, 2, "bedrock");
+            fill(15, 1, -2, 110, 3, 2, "air");
+            context.waitTicks(30);
+            server("tp @p 105.5 101 0.5");
+            context.waitTicks(20);
+            server("give @p minecraft:raw_iron 3");
+            server("give @p minecraft:coal 2");
+            server("give @p minecraft:stick 2");
+            server("give @p minecraft:oak_planks 8");
+            server("give @p minecraft:cobblestone 16");
+            go("back to the furnace and the table", "craft iron_pickaxe", 3000);
+            check("made it", carried("iron_pickaxe") == 1);
+            check("no other table or furnace", carried("oak_planks") == 8 && carried("cobblestone") == 16
+                    && blocks("crafting_table", -14, 1, -14, 110, 4, 14) == 1 && blocks("furnace", -14, 1, -14, 110, 4, 14) == 1);
+            server("tp @p 105.5 101 0.5");
+            command("goto set homerange 0");
+            go("a table of its own", "craft ladder", 2000);
+            server("give @p minecraft:stick 7");
+            go("a table of its own again", "craft ladder", 2000);
+            command("goto set homerange 300");
+            long tables = blocks("crafting_table", -14, 1, -14, 110, 4, 14);
+            check("made another table when told not to go back, " + tables + " and " + carried("ladder"), tables == 2 && carried("ladder") == 6);
+            // Something is in the way of the ones at home.
+            fill(105, 1, -2, 110, 3, 2, "air");
+            fill(15, 1, -2, 110, 3, -2, "air");
+            fill(95, 1, -2, 110, 1, 2, "air");
+            server("clear @p");
+            server("give @p minecraft:stick 7");
+            server("give @p minecraft:oak_planks 4");
+            fill(60, 1, -2, 60, 3, 2, "bedrock");
+            fill(30, -10, -2, 45, 0, 2, "air");
+            server("tp @p 105.5 101 0.5");
+            context.waitTicks(20);
+            tables = blocks("crafting_table", -14, 1, -14, 110, 4, 14);
+            check("only the one at home is left, " + tables, tables == 1);
+            go("no way back", "craft ladder", 3000);
+            tables = blocks("crafting_table", -14, 1, -14, 110, 4, 14);
+            check("made one after all, " + tables, carried("ladder") == 3 && tables == 2);
+            server("tp @p 0.5 101 0.5");
+            context.waitTicks(20);
+            fill(15, 0, -14, 110, 3, 14, "air");
+            command("wp remove depot");
+        });
     }
 
     /** Turns the platform into a field of grass. */
@@ -4591,6 +4793,191 @@ public class WalkerGameTest implements FabricClientGameTest {
             check("signed out", openai.revoked && context.computeOnClient(c -> !PathwalkerClient.procedure.account().isSignedIn()));
         }));
 
+        scenario("procedure with a furnace and a barrel", () -> withChatGpt(openai -> {
+            fill(-6, 1, 3, -6, 1, 3, "furnace[facing=east]");
+            fill(-6, 1, -3, -6, 1, -3, "barrel[facing=up]");
+            for (String what : List.of("coal 3", "raw_iron 5", "charcoal 4", "diamond 7", "emerald 9")) {
+                server("give @p minecraft:" + what);
+            }
+            String furnace = "\"block\":\"furnace\"", barrel = "\"block\":\"barrel\"";
+            openai.answers.add(plan(step("put_in", "raw_iron", "\"amount\":3," + furnace), step("put_in", "coal", "\"slot\":\"fuel\",\"at\":\"-6 101 3\""),
+                    step("replace", "charcoal", "\"slot\":\"fuel\",\"other_item\":\"coal\"," + furnace), step("wait", null, "\"amount\":31"),
+                    step("take_out", "iron_ingot", furnace), step("put_in", "diamond", "\"amount\":4,\"slot\":\"5\"," + barrel),
+                    step("replace", "emerald", "\"slot\":\"5\"," + barrel), step("put_in", "diamond", "\"amount\":2," + barrel),
+                    step("take_out", "emerald", "\"amount\":1," + barrel), step("open", "diamond", barrel)));
+            go("a furnace and a barrel", "procedure do things with my furnace", 3000);
+            check("asked once, " + openai.requests.size() + " " + told(openai, openai.requests.size() - 1), openai.requests.size() == 1);
+            context.waitTicks(10);
+            check("ingots " + carried("iron_ingot") + ", ore " + carried("raw_iron"), carried("iron_ingot") == 3 && carried("raw_iron") == 2);
+            check("coal back " + carried("coal") + ", charcoal " + carried("charcoal"), carried("coal") == 2 && carried("charcoal") == 2);
+            Map<String, Integer> inside = stored(-6, 1, -3);
+            check("the barrel has " + inside, inside.equals(Map.of("emerald", 3, "diamond", 2)));
+            check("the fuel is " + stored(-6, 1, 3), stored(-6, 1, 3).equals(Map.of("charcoal", 2)));
+            check("the barrel is open", context.computeOnClient(c -> c.player.containerMenu instanceof ChestMenu));
+            check("told what is near " + told(openai, 0), told(openai, 0).getAsJsonObject("situation").get("nearby").toString().contains("barrel at -6 101 -3"));
+            context.runOnClient(c -> c.player.closeContainer());
+            openai.answers.add(plan(step("replace", "diamond", "\"other_item\":\"bread\"," + barrel)));
+            openai.answers.add(plan(step("put_in", "emerald", furnace)));
+            openai.answers.add(plan(step("take_out", "bread", barrel)));
+            openai.answers.add(plan(step("put_in", "emerald", "\"slot\":\"fuel\"," + barrel)));
+            openai.answers.add(plan(step("put_in", "gold_ingot", barrel)));
+            openai.answers.add(plan(step("open", null, "\"block\":\"loom\"")));
+            go("a furnace and things that don't work", "procedure do what can't be done", 3000);
+            for (int i = 2; i <= 6; i++) {
+                PathwalkerClient.LOGGER.info("Reason {}: {}", i, told(openai, i).get("reason"));
+            }
+            check("nothing is lost", stored(-6, 1, -3).equals(inside) && carried("emerald") == 6 && carried("diamond") == 5);
+        }));
+
+        scenario("procedure with chests by hand", () -> withChatGpt(openai -> {
+            depot("procedure-hand");
+            store(6, 1, 5, 4, "dirt", 10);
+            store(6, 1, 5, 8, "dirt", 20);
+            store(9, 1, 0, 2, "bread", 9);
+            server("give @p minecraft:cobblestone 25");
+            server("give @p minecraft:apple 3");
+            String home = "\"waypoint\":\"depot\"";
+            openai.answers.add(plan(step("replace", "cobblestone", "\"other_item\":\"dirt\"," + home), step("take_out", "bread", "\"amount\":4," + home),
+                    step("put_in", "apple", "\"at\":\"0 103 6\",\"slot\":\"27\""), step("take_out", null, "\"at\":\"0 103 6\",\"slot\":\"27\""),
+                    step("open", null, "\"at\":\"0 103 6\""), step("goto_position", "-9 101 9", "")));
+            go("chests by hand", "procedure swap things", 3000);
+            check("asked once, " + openai.requests.size() + " " + told(openai, openai.requests.size() - 1), openai.requests.size() == 1);
+            check("the chest has " + stored(6, 1, 5), stored(6, 1, 5).equals(Map.of("cobblestone", 25)));
+            check("carries dirt " + carried("dirt") + ", bread " + carried("bread") + ", apple " + carried("apple"),
+                    carried("dirt") == 30 && carried("bread") == 4 && carried("apple") == 3);
+            at("went on after the chest", -9, Y + 1, 9);
+            command("wp remove depot");
+        }));
+
+        scenario("procedure with blocks", () -> withChatGpt(openai -> {
+            command("wp add safe -9 101 -9");
+            command("wp protect safe 2");
+            fill(-9, 1, -9, -9, 1, -9, "gold_block");
+            fill(6, 1, 0, 6, 1, 0, "dirt");
+            fill(6, 1, 3, 6, 1, 3, "lever[face=floor]");
+            fill(3, 1, 7, 3, 2, 7, "stone");
+            server("setblock -5 101 5 minecraft:oak_door[half=lower]");
+            server("setblock -5 102 5 minecraft:oak_door[half=upper]");
+            fill(-8, 0, 0, -6, 0, 0, "farmland[moisture=7]");
+            fill(9, 0, 9, 9, 0, 9, "water");
+            for (String what : List.of("chest 2", "torch 5", "wheat_seeds 8", "bucket", "stone_shovel", "oak_planks 9")) {
+                server("give @p minecraft:" + what);
+            }
+            openai.answers.add(plan(step("place", "chest", "\"at\":\"3 101 -4\""), step("place", "torch", "\"amount\":3"), step("break", null, "\"at\":\"6 101 0\""),
+                    step("use_block", null, "\"block\":\"lever\""), step("use_block", "oak_door", ""),
+                    step("use_block", null, "\"block\":\"farmland\",\"other_item\":\"wheat_seeds\",\"amount\":3"),
+                    step("use_block", null, "\"block\":\"water\",\"other_item\":\"bucket\""), step("place", "torch", "\"at\":\"3 102 6\""),
+                    step("use_block", null, "\"at\":\"9 100 6\",\"other_item\":\"water_bucket\""), step("break", null, "\"block\":\"gold_block\"")));
+            openai.answers.add(plan(step("use_block", null, "\"block\":\"crafting_table\"")));
+            openai.answers.add(plan(step("place", "oak_planks", "\"at\":\"3 101 -4\"")));
+            openai.answers.add(plan(step("place", "oak_planks", "\"at\":\"0 108 -4\"")));
+            openai.answers.add(plan());
+            go("blocks", "procedure do things with blocks", 4000);
+            for (int i = 1; i < openai.requests.size(); i++) {
+                PathwalkerClient.LOGGER.info("Reason {}: {} {}", i, told(openai, i).get("reason"), told(openai, i).get("steps_done"));
+            }
+            check("asked again only for what is wrong, " + openai.requests.size(), openai.requests.size() == 5
+                    && told(openai, 1).get("reason").getAsString().contains("protected area") && told(openai, 1).getAsJsonArray("steps_done").size() == 9);
+            block("chest placed", 3, 1, -4, "chest");
+            block("torch on the wall", 3, 2, 6, "wall_torch}[facing=north");
+            block("lever pulled", 6, 1, 3, "lever}[face=floor,facing=north,powered=true");
+            block("door open", -5, 1, 5, "oak_door}[facing=north,half=lower,hinge=left,open=true");
+            block("gold is still there", -9, 1, -9, "gold_block");
+            check("three torches, " + blocks("torch", -14, 1, -14, 14, 3, 14), blocks("torch", -14, 1, -14, 14, 3, 14) == 3);
+            check("three plants, " + blocks("wheat", -14, 1, -14, 14, 3, 14), blocks("wheat", -14, 1, -14, 14, 3, 14) == 3 && carried("wheat_seeds") == 5);
+            check("dirt was picked up, " + carried("dirt"), blocks("dirt", 6, 1, 0, 6, 1, 0) == 0 && carried("dirt") == 1);
+            block("water was moved", 9, 1, 6, "water}[level=0");
+            check("the bucket is empty, " + carried("bucket"), carried("bucket") == 1 && context.computeOnClient(c -> !c.level.getFluidState(new BlockPos(9, Y, 9)).isSource()));
+            fill(-14, 1, -14, 14, 3, 14, "air");
+            fill(-14, 0, -14, 14, 0, 14, "stone");
+            command("wp remove safe");
+        }));
+
+        scenario("procedure with the player's own things", () -> withChatGpt(openai -> {
+            for (String what : List.of("iron_helmet", "diamond_helmet", "iron_boots", "shield", "diamond_sword", "dirt 20", "snowball 4", "shears", "bucket", "golden_apple 2")) {
+                server("give @p minecraft:" + what);
+            }
+            server("summon minecraft:sheep 6 101 6 {NoAI:1b}");
+            server("summon minecraft:sheep -6 101 6 {NoAI:1b}");
+            server("summon minecraft:cow 6 101 -6 {NoAI:1b}");
+            openai.answers.add(plan(step("equip", "iron_helmet", ""), step("equip", "diamond_helmet", ""), step("equip", "iron_boots", ""), step("equip", "shield", "\"slot\":\"offhand\""),
+                    step("drop", "dirt", "\"amount\":13"), step("use_item", "snowball", "\"amount\":3"), step("use_item", "golden_apple", ""),
+                    step("use_on_mob", "sheep", "\"other_item\":\"shears\",\"amount\":2"), step("use_on_mob", "cow", "\"other_item\":\"bucket\""),
+                    step("take_off", null, "\"slot\":\"feet\""), step("equip", "diamond_sword", ""), step("take_off", "elytra", "")));
+            openai.answers.add(plan(step("equip", "iron_leggings", "")));
+            openai.answers.add(plan(step("use_on_mob", "pig", "")));
+            openai.answers.add(plan());
+            go("own things", "procedure do things with my things", 3000);
+            for (int i = 1; i < openai.requests.size(); i++) {
+                PathwalkerClient.LOGGER.info("Reason {}: {} {}", i, told(openai, i).get("reason"), told(openai, i).get("steps_done"));
+            }
+            check("only failed where it should, " + openai.requests.size(), openai.requests.size() == 4 && told(openai, 1).getAsJsonArray("steps_done").size() == 11);
+            check("wears and holds the right things", context.computeOnClient(c -> c.player.getItemBySlot(EquipmentSlot.HEAD).is(Items.DIAMOND_HELMET)
+                    && c.player.getItemBySlot(EquipmentSlot.FEET).isEmpty() && c.player.getOffhandItem().is(Items.SHIELD) && c.player.getMainHandItem().is(Items.DIAMOND_SWORD)));
+            check("carries dirt " + carried("dirt") + ", snowballs " + carried("snowball") + ", milk " + carried("milk_bucket") + ", apples " + carried("golden_apple"),
+                    carried("dirt") == 7 && carried("snowball") == 1 && carried("milk_bucket") == 1 && carried("golden_apple") == 1 && carried("iron_helmet") == 1);
+            check("both sheep are shorn", context.computeOnClient(c -> {
+                for (var e : c.level.entitiesForRendering()) {
+                    if (e instanceof net.minecraft.world.entity.animal.sheep.Sheep sheep && !sheep.isSheared()) {
+                        return false;
+                    }
+                }
+                return true;
+            }));
+            server("kill @e[type=!player]");
+        }));
+
+        scenario("procedure with a bed and a brewing stand", () -> withChatGpt(openai -> {
+            command("wp add corner 9 101 9");
+            fill(3, 1, 0, 3, 1, 0, "barrel");
+            fill(10, 1, 9, 10, 1, 9, "barrel");
+            fill(-3, 1, 0, -3, 1, 0, "brewing_stand");
+            server("setblock -6 101 6 minecraft:red_bed[part=head,facing=north]");
+            server("setblock -6 101 7 minecraft:red_bed[part=foot,facing=north]");
+            server("setblock 6 101 -6 minecraft:chest[facing=north,type=left]");
+            server("setblock 7 101 -6 minecraft:chest[facing=north,type=right]");
+            server("summon minecraft:cow 6 101 6 {NoAI:0b}");
+            server("summon minecraft:cow 7 101 6 {NoAI:0b}");
+            for (String what : List.of("blaze_powder 3", "nether_wart 2", "wheat 5", "paper 7")) {
+                server("give @p minecraft:" + what);
+            }
+            server("time set day");
+            String stand = "\"block\":\"brewing_stand\"";
+            openai.answers.add(plan(step("put_in", "blaze_powder", "\"amount\":1," + stand), step("put_in", "nether_wart", stand),
+                    step("put_in", "paper", "\"amount\":2,\"block\":\"barrel\",\"waypoint\":\"corner\""), step("put_in", "paper", "\"amount\":3,\"at\":\"7 101 -6\",\"slot\":\"54\""),
+                    step("use_on_mob", "cow", "\"other_item\":\"wheat\",\"amount\":2"), step("wait", null, "\"amount\":6"),
+                    step("use_block", null, "\"block\":\"#minecraft:beds\"")));
+            openai.answers.add(plan());
+            go("a bed and a brewing stand", "procedure get ready for the night", 3000);
+            check("only the bed failed " + told(openai, openai.requests.size() - 1), openai.requests.size() == 2 && told(openai, 1).get("reason").getAsString().contains("can't sleep"));
+            check("brewing stand " + stored(-3, 1, 0), stored(-3, 1, 0).equals(Map.of("nether_wart", 2)) && carried("blaze_powder") == 2);
+            check("the barrel at the waypoint " + stored(10, 1, 9), stored(10, 1, 9).equals(Map.of("paper", 2)) && stored(3, 1, 0).isEmpty());
+            check("the large chest " + stored(6, 1, -6) + stored(7, 1, -6), stored(6, 1, -6).size() + stored(7, 1, -6).size() == 1 && carried("paper") == 2);
+            check("a calf was born", context.computeOnClient(c -> {
+                int cows = 0;
+                for (var e : c.level.entitiesForRendering()) {
+                    cows += e.getType() == EntityTypes.COW ? 1 : 0;
+                }
+                return cows == 3;
+            }));
+            server("time set midnight");
+            server("tick rate 100");
+            context.waitTicks(10);
+            openai.answers.add(plan(step("use_block", null, "\"at\":\"3 101 0\""), step("use_block", null, "\"block\":\"#minecraft:beds\""),
+                    step("drop", "wheat", "\"amount\":1")));
+            go("go to bed", "procedure go to bed", 1000);
+            check("sleeps, then drops something", openai.requests.size() == 3 && context.computeOnClient(c -> !c.player.isSleeping()));
+            openai.answers.add(plan(step("use_block", null, "\"block\":\"#minecraft:beds\"")));
+            go("go to bed again", "procedure go to bed", 1000);
+            check("is asleep", openai.requests.size() == 4 && context.computeOnClient(c -> c.player.isSleeping()));
+            context.waitTicks(60);
+            server("tick rate 500");
+            server("time set day");
+            context.waitTicks(150);
+            server("kill @e[type=!player]");
+            command("wp remove corner");
+        }));
+
         scenario("procedure that the player ends", () -> withChatGpt(openai -> {
             for (String end : List.of("procedure stop", "mine stop", "goto pos -5 101 0")) {
                 server("tp @p 0.5 101 0.5");
@@ -4613,7 +5000,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             command("wp add far -9 101 9");
             server("item replace entity @p inventory.3 with minecraft:cobblestone 20");
             server("give @p minecraft:iron_sword");
-            server("summon minecraft:chicken 3 101 -9");
+            server("summon minecraft:chicken 3 101 -9 {NoAI:1b}");
             fill(-9, 1, -9, -9, 1, -9, "gold_block");
             openai.answers.add(plan(step("put_away", null, "\"waypoint\":\"depot\""), step("sort_chests", null, "\"waypoint\":\"depot\""),
                     step("hunt", "chicken", "\"amount\":1"), step("goto_block", "gold_block", ""), step("craft", "arrow", "\"amount\":4,\"counting\":[\"iron_sword\"]")));

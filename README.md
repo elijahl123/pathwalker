@@ -10,7 +10,7 @@ and up. It also rides horses, rows boats and flies far trips with an elytra.
 1. Use Fabric Loader 0.20.1 or newer for Minecraft 26.4.1.
 2. Put Fabric API for 26.4.1 (built against 0.170.1+26.4.1) in your `mods` folder:
    https://modrinth.com/mod/fabric-api/versions
-3. Put `pathwalker-mc26.4.1-1.31.0.jar` in the same folder and start the Fabric profile.
+3. Put `pathwalker-mc26.4.1-1.33.0.jar` in the same folder and start the Fabric profile.
 
 The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Application Support/minecraft` on macOS.
 
@@ -63,6 +63,8 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/wp protect home 20` | Break nothing within 20 blocks east, west, north and south of it, at any height |
 | `/wp protect home 20 35` | The same with 20 blocks along X and 35 along Z |
 | `/wp protect home off` | Remove the protected area |
+| `/wp chests home` | Show what the mod remembers about the chests, crafting tables and furnaces in the protected area around `home` |
+| `/wp chests home forget` | Forget it and look again |
 | `/wp remove home`, `/wp list` | Remove one, or show those of this world |
 | `/goto protect add oak_planks` | Never break this block. Tags work too |
 | `/goto protect remove oak_planks` | Allow it again |
@@ -79,6 +81,7 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/guard radius 2` | How close they may come, 1 to 3 blocks. 3 is the default and as far as a player can hit |
 | `/goto set batch 8` | Line up 8 blocks at a time while mining. 1 to 64, 16 by default |
 | `/goto set breakpause true` | Wait for a quarter of a second after each block, as the game does. Always so on servers and in worlds open to LAN |
+| `/goto set homerange 500` | Go back to a crafting table or furnace in a protected area from up to 500 blocks away rather than make a new one. 300 by default, 0 for never |
 | `/goto set breaking false` | Turn digging off completely |
 | `/goto set containers false` | Allow breaking chests, furnaces, beds and similar (protected by default) |
 | `/goto set sprint false` | Walk only, which also turns parkour off |
@@ -112,16 +115,42 @@ mod starts on them right away. The steps are the things the mod can do anyway:
 - look into the chests around a waypoint, take things out, put things away and sort,
 - mine, craft and smelt, hunt and fish,
 - go to a waypoint, block, mob, structure, biome or position,
-- build a starter home or one of your schematics.
+- build a starter home or one of your schematics,
+- the basic actions below, for everything in between.
 
 ChatGPT can't do anything else. Every step is checked first: the action has to be on this list, and the blocks, items,
 mobs, waypoints and files in it have to exist. It can't give commands of its own or change settings.
 
-Amounts are what you should have in the end. What you carry and what was taken out of chests counts, so nothing is mined that you
+For the first four groups, amounts are what you should have in the end. What you carry and what was taken out of chests counts, so nothing is mined that you
 don't need. Chests are only used around waypoints with a protected area (`/wp protect home 20`).
 
 When a step doesn't work out, ChatGPT hears why and can change the plan. It is asked at most 6 times for one wish, and
 the procedure ends when the same thing goes wrong twice, when your health is low, or when you start something else.
+
+### Basic actions
+
+These do one thing by hand. The block can be a kind (the nearest one within 64 blocks, or around a waypoint) or an exact
+place, and "this chest" is the one you look at.
+
+| Action | For example |
+| --- | --- |
+| Open a chest, furnace, crafting table and so on | `/procedure open the chest with my diamonds` |
+| Put in and take out, also a certain slot | `/procedure put 10 coal in the fuel slot of the furnace` |
+| Replace one item with another in the same slot | `/procedure replace the coal in my furnace with charcoal` |
+| Place blocks | `/procedure place a chest here and torches around it` |
+| Break certain blocks and pick up what falls out | `/procedure break the block I'm looking at` |
+| Use a block: doors, buttons, levers, beds, hoes, seeds, bone meal, buckets | `/procedure plant my wheat seeds on the farmland`, `/procedure go to bed` |
+| Use an item on mobs | `/procedure breed two cows`, `/procedure shear 3 sheep` |
+| Put on, take off or hold something | `/procedure put on my best armor` |
+| Eat, drink, throw or drop something, or wait | `/procedure drop my rotten flesh` |
+
+- What it opens stays open for you when that is the last step.
+- Here an amount is how many to move, not a total. Slots are input, fuel and output in a furnace, ingredient, fuel and
+  bottle in a brewing stand, and numbers from 1 on, row by row, in the others.
+- It breaks nothing in a protected area and none of the blocks that you told it to keep, and uses no lava or fire there. It doesn't use a
+  bed or respawn anchor in a dimension where that explodes.
+- A block needs a full block next to it to be placed against. Which way stairs, chests and the like face depends on
+  where you stand, so for a certain shape `/build schematic` is better.
 
 ### Your ChatGPT account
 
@@ -133,8 +162,10 @@ Your sign-in is kept in `.config/pathwalker/chatgpt.json` in your home folder, n
 file. Never share it. `/procedure signout` ends the sign-in at OpenAI too. To change to another account, use
 `/procedure signout forget` and sign in again.
 
-With each question, OpenAI gets your wish, what you carry and wear, your health and food, your position and dimension, the names
-of your waypoints in it and how far away they are, what was found in their chests, and the names of your schematics. The
+With each question, OpenAI gets your wish, what you carry and wear, your health and food, your position and dimension, the block you look at, the doors, beds, chests and
+other usable blocks within 24 blocks, the names
+of your waypoints in it and how far away they are, what the mod remembers about the chests around them (see
+[Remembering your chests](#remembering-your-chests)), and the names of your schematics. The
 mod doesn't send your player name or the name of the world or server.
 
 This follows OpenAI's [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source), which is a preview and may change.
@@ -230,6 +261,24 @@ When you stop it halfway, it puts what it can back into the open chest and tells
 They use normal and copper chests up to 20 blocks above or below the waypoint. Not trapped chests, barrels, ender chests or
 shulker boxes. Chests that it can't get to without digging, or that can't be opened because something is on top, are left as
 they are and counted in the message.
+
+## Remembering your chests
+
+In the protected areas around your waypoints, the mod remembers which chests there are, what was in them when they were last
+closed, and where your crafting tables and furnaces are. It notices this by itself whenever you are near, and also
+sees what you take out and put in by hand. It only sees inside a chest when you or the mod open it.
+
+- `/craft ... home` and `/procedure` go straight to the chests that hold what they need. When every chest is known and
+  something isn't there, they don't go home just to look.
+- `/build` with a storage area, `/putaway` and `/sortchests` don't open chests that they know already without a reason.
+- Crafting and smelting go back to a crafting table or furnace in a protected area up to 300 blocks away
+  (`/goto set homerange`), unless there is one within 64 blocks or you carry one. If it can't be reached, a new one is made.
+
+When a chest turns out to hold less than remembered, or is gone when the mod gets there, it looks into all of them again.
+Something that was added without you, by another player or a copper golem for example, is only noticed the next time that chest
+is opened, so use `/wp chests home forget` then. Chests with a hopper beside them are always looked into again.
+
+This is kept in `config/pathwalker-stock.json`, for each world by itself.
 
 ## Parkour
 
@@ -395,7 +444,8 @@ recipe gives. If something is missing, it lists what it will get and then goes o
 - It chops trees, digs stone, sand, clay and other natural blocks, mines ores and picks flowers and the like. It mines in the
   Nether and the End only what is found there, while you are there.
 - It makes the pickaxe that an ore needs first, so `/craft iron_pickaxe` works with an empty inventory.
-- It smelts ores, sand, stone and so on at the nearest empty furnace within 64 blocks, or makes one. It burns coal, or
+- It smelts ores, sand, stone and so on at the nearest empty furnace within 64 blocks, goes back to one in a protected area, or
+  makes one. It burns coal, or
   planks for small amounts, and waits there. Closing the furnace stops it, and what is inside stays there.
 - It kills cows, pigs, sheep, chickens and rabbits for leather, wool, meat and feathers, sparing the same ones as `/hunt`.
 
@@ -404,17 +454,17 @@ that comes from monsters (use `/hunt`), from crops, from chests or from villager
 In creative mode it only lists what is missing.
 
 Recipes that fit the inventory's own 2 by 2 grid are made on the spot. For the others it walks to the nearest crafting
-table within 64 blocks. If there is none it can reach, it places one that you carry or makes one, and if there is no
+table within 64 blocks, or back to one in a protected area (see [Remembering your chests](#remembering-your-chests)). If there is none it can reach, it places one that you carry or makes one, and if there is no
 wood to spare it first gets a log from a tree. The new table stays where it was placed, unless it has to go elsewhere for more materials. Logs only count as a tree when
 leaves that grew naturally are at the top, so log houses are left alone.
 
 With a waypoint at the end, such as `/craft iron_pickaxe home` or `/craft ladder 9 home`, it also uses what is in the chests
 in the protected area around that waypoint (see `/wp protect`), up to 20 blocks above and below it. If you carry everything
-already, it crafts right away. Otherwise it goes there, looks into the chests until it has found enough, takes what it needs and
+already, it crafts right away. Otherwise it goes there, looks into the chests that it doesn't know yet until it has found enough, takes what it needs and
 crafts. Only what isn't there either is gathered elsewhere, if need be with a tool from the chests. If the materials don't fit in
 your inventory, it goes back for more. What is left over is put back. Trapped chests, barrels and shulker boxes are left alone.
 
-Named, enchanted, damaged or filled items are never used up. Closing the crafting table stops it. In single player it
+Named, enchanted, damaged or filled items are never used up, and tools and armor are never melted down. Closing the crafting table stops it. In single player it
 knows every recipe of the world. On a server it knows the ones that come with the game.
 
 ## Building

@@ -53,7 +53,9 @@ final class Recipes {
             if (recipe instanceof SmeltingRecipe furnace) {
                 ItemStack result = furnace.assemble(new SingleRecipeInput(ItemStack.EMPTY));
                 CraftPlanner.Part<Item> input = part(furnace.input(), level);
-                if (result.isItemEnabled(level.enabledFeatures()) && !input.options().isEmpty() && result.getCount() == 1) {
+                // Tools and armor are never melted down for the little metal they give back.
+                boolean isGear = input.options().stream().anyMatch(i -> new ItemStack(i).isDamageableItem());
+                if (result.isItemEnabled(level.enabledFeatures()) && !input.options().isEmpty() && !isGear && result.getCount() == 1) {
                     smelting.computeIfAbsent(result.getItem(), i -> new ArrayList<>())
                             .add(new SupplyPlanner.Smelting<>(input, result.getItem()));
                 }

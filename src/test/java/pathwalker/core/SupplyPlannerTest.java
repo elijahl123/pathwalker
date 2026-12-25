@@ -31,6 +31,10 @@ class SupplyPlannerTest {
             recipe(1, 1, "iron", 9, one("iron block")),
             recipe(3, 3, "iron block", 1, one("iron"), one("iron"), one("iron"), one("iron"), one("iron"), one("iron"),
                     one("iron"), one("iron"), one("iron")),
+            recipe(3, 1, "gear", 1, one("part"), one("part"), one("part")),
+            recipe(3, 1, "other gear", 1, one("part"), one("part"), one("part")),
+            recipe(3, 3, "part", 1, one("scrap"), one("scrap"), one("scrap"), one("scrap"), one("scrap"), one("scrap"),
+                    one("scrap"), one("scrap"), one("scrap")),
             recipe(3, 3, "bow", 1, one("string"), STICK, one("string"), STICK, one("string"), STICK));
 
     private static final Map<String, Double> COSTS = Map.of("oak log", 4.0, "birch log", 5.0, "cobble", 1.0,
@@ -65,6 +69,7 @@ class SupplyPlannerTest {
                 return switch (i) {
                     case "iron" -> List.of(new Smelting<>(one("raw iron"), i));
                     case "stone" -> List.of(new Smelting<>(one("cobble"), i));
+                    case "scrap" -> List.of(new Smelting<>(one("gear"), i));
                     case "smooth stone" -> List.of(new Smelting<>(one("stone"), i));
                     default -> List.of();
                 };
@@ -139,6 +144,13 @@ class SupplyPlannerTest {
         Plan<String> plan = plan("iron", 3, Map.of("iron", 9, "stone pickaxe", 1, "coal", 1, "furnace", 1));
         assertEquals(Map.of("raw iron", 3), plan.gather());
         assertEquals(List.of("iron"), made(plan));
+    }
+
+    @Test void doesNotGoRoundInCircles() {
+        // One gear gives back far less than it takes, so each round needs many more of them.
+        Plan<String> plan = assertTimeoutPreemptively(java.time.Duration.ofSeconds(5),
+                () -> plan("other gear", 1, Map.of("gear", 1, "coal", 64, "furnace", 1, "table", 1)));
+        assertFalse(plan.isPossible());
     }
 
     @Test void smeltsTwice() {

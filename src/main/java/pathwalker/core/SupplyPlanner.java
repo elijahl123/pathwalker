@@ -22,6 +22,8 @@ public final class SupplyPlanner<I> {
     private static final double CRAFTING = 0.05;
     private static final double SMELTING = 2;
     private static final int MAX_ROUNDS = 80;
+    /** Whoever needs more than this is going round in circles, with each round taking many times as much. */
+    private static final int MAX_AMOUNT = 100_000;
 
     /** One use of a furnace. */
     public record Smelting<I>(Part<I> input, I result) { }
@@ -153,6 +155,10 @@ public final class SupplyPlanner<I> {
             List<Task<I>> tasks = new ArrayList<>();
             for (int i = 0; i < list.size(); i++) {
                 Making<I> making = list.get(i);
+                if (making.amount > MAX_AMOUNT) {
+                    missing.put("a way to make it", 1);
+                    return failed();
+                }
                 gather = new LinkedHashMap<>();
                 smelt = new LinkedHashMap<>();
                 needsTable = false;

@@ -5,10 +5,8 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
@@ -16,7 +14,6 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.world.item.Item;
 import pathwalker.chatgpt.Account;
 import pathwalker.chatgpt.Assistant;
 import pathwalker.chatgpt.Task;
@@ -54,7 +51,6 @@ final class Procedure {
     private final List<String> finished = new ArrayList<>();
     /** What didn't work, so that it isn't tried in the same way forever. */
     private final Set<String> failures = new HashSet<>();
-    private final Map<String, Depot> depots = new HashMap<>();
     /** The journey or job that belongs to this. Any other means that the player has started something else. */
     private int run;
 
@@ -100,7 +96,6 @@ final class Procedure {
         run = walker.runs();
         finished.clear();
         failures.clear();
-        depots.clear();
         steps = List.of();
         index = 0;
         ask(client, null);
@@ -179,9 +174,7 @@ final class Procedure {
             input.addProperty("task", "Give the steps that are still needed from here on. If nothing is left to do, or it can't be done, "
                     + "give no steps and tell the player in message.");
         }
-        Map<String, Map<Item, Integer>> chests = new HashMap<>();
-        depots.forEach((name, depot) -> chests.put(name, depot.contents()));
-        input.add("situation", Briefing.situation(client, client.player, waypoints, chests));
+        input.add("situation", Briefing.situation(client, client.player, waypoints, PathwalkerClient.stock));
         String text = input.toString(), model = config.model;
         Assistant asked = assistant;
         question = Task.start(() -> asked.ask(model, Briefing.RULES, text, Briefing.FORM, Briefing.ABOUT, Briefing.schema()));
@@ -283,6 +276,13 @@ final class Procedure {
         }
         if (step.action() == Step.Action.CHECK_CHESTS || step.action() == Step.Action.TAKE) {
             fetch(client, step, count);
+            return;
+        }
+        Job job = step.job(client, walker, config, waypoints, index == steps.size() - 1);
+        if (job != null) {
+            state = State.WORKING;
+            walker.start(client, job);
+            run = walker.runs();
         } else {
             execute(client, player, step.command(count));
         }
@@ -296,19 +296,13 @@ final class Procedure {
             return;
         }
         boolean take = step.action() == Step.Action.TAKE;
-        Depot known = take ? depots.get(name) : null;
-        Depot depot = known == null ? new Depot(walker) : known;
         state = State.WORKING;
-        walker.start(client, new FetchJob(walker, name, waypoint, depot, known != null, take ? step.item() : null, count,
-                () -> depots.put(name, depot)));
+        walker.start(client, new FetchJob(walker, name, waypoint, take ? step.item() : null, count));
         run = walker.runs();
     }
 
     /** Gives one of the mod's own commands, just as the player would. */
     private void execute(Minecraft client, LocalPlayer player, String command) {
-        if (steps.get(index).action().changesChests()) {
-            depots.clear();
-        }
         state = State.WORKING;
         GotoCommand.problem = "";
         boolean counts = config.countItems;

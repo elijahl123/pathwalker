@@ -1658,6 +1658,11 @@ final class Walker {
         return aim(player, eye, pos, false) != null;
     }
 
+    /** Where to click on a block with the eyes at this place, or null when it is out of sight or reach. */
+    BlockHitResult aimAt(LocalPlayer player, Vec3 eye, BlockPos pos) {
+        return aim(player, eye, pos, false);
+    }
+
     /** Right-clicks a block without turning to it, so that the player can keep going. False when it is out of sight or reach. */
     boolean click(Minecraft client, LocalPlayer player, BlockPos pos) {
         BlockHitResult hit = aim(player, pos, false);

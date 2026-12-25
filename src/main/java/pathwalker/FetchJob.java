@@ -21,28 +21,24 @@ final class FetchJob implements Job {
     private final Depot depot;
     private final Item item;
     private final int count;
-    private final Runnable seen;
     private boolean known;
+    /** How many the player had at the beginning. */
     private int before = -1;
+    private boolean taking;
     private int looking;
     private boolean travelled;
 
     /**
-     * @param depot what is known about the chests
-     * @param known whether they have all been looked into
      * @param item  what to take, or null to only look
      * @param count how many more of it to take, or as many as there are
-     * @param seen  called when they have been looked into
      */
-    FetchJob(Walker walker, String name, Waypoints.Waypoint waypoint, Depot depot, boolean known, Item item, int count, Runnable seen) {
+    FetchJob(Walker walker, String name, Waypoints.Waypoint waypoint, Item item, int count) {
         this.walker = walker;
         this.name = name;
         this.waypoint = waypoint;
-        this.depot = depot;
-        this.known = known;
+        this.depot = new Depot(walker);
         this.item = item;
         this.count = count;
-        this.seen = seen;
     }
 
     @Override
@@ -73,9 +69,9 @@ final class FetchJob implements Job {
             walker.stay(client, player);
             if (!depot.work(client, player)) {
                 walker.handOver(client, "Stopped because the chest was closed.");
-            } else if (!depot.isBusy() && !known) {
-                known = true;
-                seen.run();
+            } else if (!depot.isBusy()) {
+                known = !depot.isSurprised();
+                taking &= known;
             }
             return;
         }
@@ -92,6 +88,12 @@ final class FetchJob implements Job {
 
     private void look(Minecraft client, LocalPlayer player) {
         if (!StockedCraftJob.isThere(player, waypoint)) {
+            depot.addFound(PathwalkerClient.stock.chests(client, waypoint));
+            if (depot.hasFound() && depot.unknown() == 0) {
+                // No need to go there just to look.
+                known = true;
+                return;
+            }
             if (travelled) {
                 walker.stop(client, "I can't get to " + name + ".");
                 return;
@@ -114,18 +116,17 @@ final class FetchJob implements Job {
 
     private void take(Minecraft client, LocalPlayer player) {
         int carried = CraftingJob.carried(player).getOrDefault(item, 0);
-        if (before < 0) {
-            before = carried;
-            if (depot.count(item) == 0) {
-                walker.done(client, "There is no " + Recipes.name(item) + " in the chests around " + name + ".");
-                return;
-            }
-            depot.take(Map.of(item, carried + count));
+        before = before < 0 ? carried : before;
+        if (!taking && carried < before + count && depot.count(item) > 0) {
+            taking = true;
+            depot.take(Map.of(item, before + count));
             return;
         }
         int taken = carried - before;
         String result = "Took " + taken + " " + Recipes.name(item) + " out of the chests around " + name + ".";
-        if (taken < count && depot.count(item) > 0) {
+        if (taken == 0 && depot.count(item) == 0) {
+            walker.done(client, "There is no " + Recipes.name(item) + " in the chests around " + name + ".");
+        } else if (taken < count && depot.count(item) > 0) {
             walker.stop(client, result + " There was no room for more in your inventory.");
         } else {
             walker.done(client, result + (taken < count ? " There is no more." : ""));
@@ -133,7 +134,7 @@ final class FetchJob implements Job {
     }
 
     /** What there is most of. */
-    private static String most(Map<Item, Integer> items) {
+    static String most(Map<Item, Integer> items) {
         Map<Item, Integer> most = new LinkedHashMap<>();
         items.entrySet().stream().sorted(Map.Entry.comparingByValue(Comparator.reverseOrder())).limit(NAMED)
                 .forEach(e -> most.put(e.getKey(), e.getValue()));

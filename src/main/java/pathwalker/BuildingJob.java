@@ -420,6 +420,11 @@ final class BuildingJob implements Job {
             }
             return;
         }
+        if (depot.isSurprised()) {
+            taken = 0;
+            depot.look(() -> hasEverything(player));
+            return;
+        }
         if (taken == 3) {
             stocked = true;
             return;

@@ -3,8 +3,10 @@ package pathwalker;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import net.minecraft.client.Minecraft;
@@ -52,6 +54,10 @@ abstract class ChestJob implements Job {
     /** Those that could not be reached or opened. */
     protected final Set<Chest> closed = new HashSet<>();
     protected Chest current;
+    /** What was in the chests when they were closed. */
+    protected final Map<Chest, List<ItemStack>> known = new HashMap<>();
+    /** Those of them that nobody has looked into for this. */
+    protected final Set<Chest> remembered = new HashSet<>();
     private final Waypoints.Waypoint area;
     private final Chests access;
     private boolean onTheWay;
@@ -110,7 +116,19 @@ abstract class ChestJob implements Job {
             walker.stop(client, problem != null ? problem : "There are no chests in the protected area around " + name + ".");
             return;
         }
+        for (Chest chest : chests) {
+            List<ItemStack> contents = PathwalkerClient.stock.contents(chest);
+            if (contents != null && isUsable(contents)) {
+                known.put(chest, contents);
+                remembered.add(chest);
+            }
+        }
         arrived = true;
+    }
+
+    /** Whether it is enough to remember what is in a chest, instead of looking into it first. */
+    boolean isUsable(List<ItemStack> contents) {
+        return true;
     }
 
     private boolean isNear(LocalPlayer player) {

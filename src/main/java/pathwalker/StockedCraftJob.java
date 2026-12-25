@@ -136,6 +136,11 @@ final class StockedCraftJob implements Job {
             walker.done(client, "Crafted " + made + " " + Recipes.name(item) + ".");
             return;
         }
+        if (batch > 0 && depot.isSurprised()) {
+            Walker.say(client, "Something is missing in the chests. I'll look into all of them.");
+            batch = 0;
+            looked = false;
+        }
         if (batch > 0) {
             craft(client, batch);
             return;
@@ -178,6 +183,12 @@ final class StockedCraftJob implements Job {
     /** Goes to the waypoint and then sees what is in the chests, until there is enough. */
     private void look(Minecraft client, LocalPlayer player) {
         if (!isThere(player, waypoint)) {
+            depot.addFound(PathwalkerClient.stock.chests(client, waypoint));
+            if (depot.hasFound() && depot.unknown() == 0) {
+                // No need to go there just to look.
+                looked = true;
+                return;
+            }
             if (travelled) {
                 stop(client, "I can't get to " + name + ".");
                 return;

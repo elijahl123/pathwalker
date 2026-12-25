@@ -119,6 +119,7 @@ final class GotoCommand {
                         .then(toggle("eating", c -> c.eating, (c, v) -> c.eating = v))
                         .then(toggle("countitems", c -> c.countItems, (c, v) -> c.countItems = v))
                         .then(toggle("path", c -> c.showPath, (c, v) -> c.showPath = v))
+                        .then(number("homerange", 0, 100_000, c -> c.homeRange, (c, v) -> c.homeRange = v))
                         .then(number("maxfall", 1, 20, c -> c.maxFall, (c, v) -> c.maxFall = v))
                         .then(number("range", 16, Integer.MAX_VALUE, c -> c.maxRange, (c, v) -> c.maxRange = v)
                                 .executes(c -> tell(c.getSource(), "range is "

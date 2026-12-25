@@ -59,6 +59,8 @@ final class SupplyJob implements Job {
     private int made;
     private int trouble;
     private boolean noFurnace;
+    /** Whether the crafting tables in the player's protected areas can't be reached. */
+    private boolean noHomeTable;
     private BlockPos ownTable;
     private String announced = "";
     private Consumer<SmeltingJob.Load> leave;
@@ -121,7 +123,7 @@ final class SupplyJob implements Job {
         boolean hasTable = hasTable(player);
         boolean hasFurnace = hasFurnace(player);
         SupplyPlanner.Plan<Item> plan = planner.plan(item, amount - made, carried, hasTable, hasFurnace);
-        if (hasTable && workshop.tables().isEmpty() && plan != null && plan.gather().keySet().stream().anyMatch(i -> !stored.contains(i) && sources.cost(i) > FAR)) {
+        if (hasTable && workshop.tables().isEmpty() && remembered(player, Blocks.CRAFTING_TABLE).isEmpty() && plan != null && plan.gather().keySet().stream().anyMatch(i -> !stored.contains(i) && sources.cost(i) > FAR)) {
             // That table will be out of reach by then, so take one along.
             SupplyPlanner.Plan<Item> withTable = planner.plan(item, amount - made, carried, false, hasFurnace);
             return withTable.isPossible() ? withTable : plan;
@@ -164,11 +166,25 @@ final class SupplyJob implements Job {
 
     /** Whether there is a crafting table to go to, so that the player needn't make one. */
     boolean hasTable(LocalPlayer player) {
-        return !workshop.tables().isEmpty() || Station.isNear(player, Blocks.CRAFTING_TABLE, p -> true);
+        return !workshop.tables().isEmpty() || Station.isNear(player, Blocks.CRAFTING_TABLE, p -> true)
+                || !remembered(player, Blocks.CRAFTING_TABLE).isEmpty();
     }
 
     boolean hasFurnace(LocalPlayer player) {
-        return !workshop.furnaces().isEmpty() || !noFurnace && Station.isNear(player, Blocks.FURNACE, p -> true);
+        return !workshop.furnaces().isEmpty() || !noFurnace && (Station.isNear(player, Blocks.FURNACE, p -> true)
+                || !remembered(player, Blocks.FURNACE).isEmpty());
+    }
+
+    /** The crafting tables or furnaces in a protected area that are worth going back to. */
+    private Set<BlockPos> remembered(LocalPlayer player, Block block) {
+        return (block == Blocks.CRAFTING_TABLE ? noHomeTable : noFurnace) ? Set.of()
+                : PathwalkerClient.stock.nearest(Minecraft.getInstance(), player, block, config.homeRange);
+    }
+
+    /** The only ones to use for the next part of the work, or none when any that is near will do, or a new one. */
+    private Set<BlockPos> stations(LocalPlayer player, Block block, Set<BlockPos> given) {
+        return !given.isEmpty() || CraftingJob.carried(player).containsKey(block.asItem()) || Station.isNear(player, block, p -> true)
+                ? given : remembered(player, block);
     }
 
     private static double smelts(Item fuel) {
@@ -397,13 +413,16 @@ final class SupplyJob implements Job {
 
     private void craft(Minecraft client, Item what, int count) {
         CraftingJob[] job = new CraftingJob[1];
-        job[0] = new CraftingJob(walker, config, waypoints, recipes.planner(), what, count, p -> true, true, workshop.tables(), reason -> {
+        Set<BlockPos> tables = stations(client.player, Blocks.CRAFTING_TABLE, workshop.tables());
+        job[0] = new CraftingJob(walker, config, waypoints, recipes.planner(), what, count, p -> true, true, tables, reason -> {
             if (job[0].placed() != null) {
                 ownTable = job[0].placed();
             }
             made += what == item ? job[0].made() : 0;
             finishPart();
-            if (reason != null) {
+            if (CraftingJob.NO_TABLE.equals(reason) && workshop.tables().isEmpty() && !noHomeTable) {
+                noHomeTable = true;
+            } else if (reason != null) {
                 stop(client, reason);
             }
         });
@@ -413,7 +432,8 @@ final class SupplyJob implements Job {
     private void smelt(Minecraft client, SupplyPlanner.Task<Item> task) {
         boolean leaving = leave != null && task.item() == item;
         Walker.say(client, "Smelting " + task.amount() + " " + Recipes.name(task.item()) + "." + (leaving ? " I'll do other things meanwhile." : ""));
-        part = new SmeltingJob(walker, task.input(), task.item(), task.amount(), task.fuel(), smelts(task.fuel()), workshop.furnaces(), leaving ? leave : null, reason -> {
+        part = new SmeltingJob(walker, task.input(), task.item(), task.amount(), task.fuel(), smelts(task.fuel()),
+                stations(client.player, Blocks.FURNACE, workshop.furnaces()), leaving ? leave : null, reason -> {
             finishPart();
             if (reason == null) {
                 made += task.item() == item ? task.amount() : 0;

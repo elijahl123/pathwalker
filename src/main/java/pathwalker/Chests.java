@@ -47,7 +47,7 @@ final class Chests {
             return halves.stream().mapToDouble(p -> player.distanceToSqr(Vec3.atCenterOf(p))).min().orElseThrow();
         }
 
-        private boolean isThere(Level level) {
+        boolean isThere(Level level) {
             return halves.stream().allMatch(p -> isChest(level.getBlockState(p)))
                     && at(level, halves.get(0)).halves.size() == halves.size();
         }
@@ -105,8 +105,15 @@ final class Chests {
     }
 
     /** Not trapped chests, because opening one sets something off. */
-    private static boolean isChest(BlockState state) {
+    static boolean isChest(BlockState state) {
         return state.getBlock() instanceof ChestBlock && !state.is(Blocks.TRAPPED_CHEST);
+    }
+
+    /** Whether the other half of a large chest can be seen from here too. */
+    static boolean isWhole(Level level, BlockPos pos) {
+        BlockState state = level.getBlockState(pos);
+        BlockPos other = state.getValue(ChestBlock.TYPE) == ChestType.SINGLE ? pos : ChestBlock.getConnectedBlockPos(pos, state);
+        return level.getChunkSource().getChunkNow(other.getX() >> 4, other.getZ() >> 4) != null;
     }
 
     /** The chest that this block is a part of. */

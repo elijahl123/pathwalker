@@ -1,9 +1,7 @@
 package pathwalker;
 
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
@@ -20,8 +18,6 @@ import pathwalker.Chests.Chest;
 final class PutAwayJob extends ChestJob {
     private static final int STORAGE_SLOTS = 36;
 
-    /** What was in the chests when they were closed. */
-    private final Map<Chest, List<ItemStack>> known = new HashMap<>();
     private final Set<Chest> used = new HashSet<>();
     private int moved;
 

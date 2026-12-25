@@ -15,6 +15,8 @@ import net.minecraft.commands.arguments.IntegerArgument;
 import net.minecraft.commands.arguments.StringArgument;
 import net.minecraft.commands.arguments.coordinates.BlockPosArgument;
 import net.minecraft.commands.suggestions.SuggestionContext;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.level.block.Blocks;
 import pathwalker.core.Pos;
 
 /** The /wp command. It is not called /waypoint because Minecraft has a command with that name. */
@@ -44,6 +46,8 @@ final class WaypointCommand {
                                 .then(argument("z", IntegerArgument.integer(1, MAX_PROTECT))
                                         .executes(c -> command.protect(c, IntegerArgument.getInteger(c, "x"),
                                                 IntegerArgument.getInteger(c, "z")))))))
+                .then(literal("chests").then(name(waypoints).executes(command::chests)
+                        .then(literal("forget").executes(command::forget))))
                 .then(literal("list").executes(command::list)));
     }
 
@@ -109,6 +113,47 @@ final class WaypointCommand {
         return tell(context.getSource(), changed.isProtecting()
                 ? "I will break nothing around " + name + ", at any height: " + changed.area() + "."
                 : "The area around " + name + " is not protected any more.");
+    }
+
+    /** Tells what is remembered about the chests, crafting tables and furnaces around a waypoint. */
+    private int chests(CommandContext<FabricClientCommandSource> context) {
+        FabricClientCommandSource source = context.getSource();
+        Waypoints.Waypoint area = area(context);
+        if (area == null) {
+            return 0;
+        }
+        String name = StringArgument.getString(context, "name");
+        Stock stock = PathwalkerClient.stock;
+        stock.refresh(source.getClient(), source.getPlayer(), area);
+        int all = stock.chests(source.getClient(), area).size(), unseen = stock.unseen(source.getClient(), area);
+        Map<Item, Integer> items = stock.items(source.getClient(), area);
+        tell(source, "Around " + name + " I know of " + count(all, "chest") + (unseen == 0 ? "" : ", " + unseen + " of them not opened yet") + ", "
+                + count(stock.stations(source.getClient(), area, Blocks.CRAFTING_TABLE).size(), "crafting table") + " and "
+                + count(stock.stations(source.getClient(), area, Blocks.FURNACE).size(), "furnace") + ".");
+        return items.isEmpty() ? 1 : tell(source, "In the chests: " + FetchJob.most(items) + ".");
+    }
+
+    private int forget(CommandContext<FabricClientCommandSource> context) {
+        Waypoints.Waypoint area = area(context);
+        if (area == null) {
+            return 0;
+        }
+        PathwalkerClient.stock.forget(context.getSource().getClient(), area);
+        return tell(context.getSource(), "I forgot what is in the chests around " + StringArgument.getString(context, "name") + " and will look again.");
+    }
+
+    private Waypoints.Waypoint area(CommandContext<FabricClientCommandSource> context) {
+        Waypoints.Waypoint area = find(context, waypoints);
+        if (area != null && !area.isProtecting()) {
+            String name = StringArgument.getString(context, "name");
+            fail(context.getSource(), "There is no protected area around " + name + ". Set it with /wp protect " + name + " 10, for example.");
+            return null;
+        }
+        return area;
+    }
+
+    private static String count(int count, String what) {
+        return count + " " + what + (count == 1 ? "" : "s");
     }
 
     private int remove(CommandContext<FabricClientCommandSource> context) {
