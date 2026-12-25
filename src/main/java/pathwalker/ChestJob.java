@@ -92,7 +92,7 @@ abstract class ChestJob implements Job {
                 closed.add(current);
                 current = null;
             }
-            case CLOSED -> walker.stop(client, "Stopped because the chest was closed.");
+            case CLOSED -> walker.handOver(client, "Stopped because the chest was closed.");
         }
     }
 

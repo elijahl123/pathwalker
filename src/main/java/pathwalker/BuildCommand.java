@@ -60,7 +60,7 @@ final class BuildCommand {
     }
 
     /** The name the way it has to be typed in a command. */
-    private static String quoted(String name) {
+    static String quoted(String name) {
         return name.chars().allMatch(c -> StringReader.isAllowedInUnquotedString((char) c)) ? name
                 : "\"" + name.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }

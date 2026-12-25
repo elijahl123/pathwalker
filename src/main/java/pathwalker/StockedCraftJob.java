@@ -121,7 +121,7 @@ final class StockedCraftJob implements Job {
         if (depot.isBusy()) {
             walker.stay(client, player);
             if (!depot.work(client, player)) {
-                stop(client, "The chest was closed.");
+                walker.handOver(client, "Stopped because the chest was closed.");
             }
             return;
         }
@@ -177,16 +177,13 @@ final class StockedCraftJob implements Job {
 
     /** Goes to the waypoint and then sees what is in the chests, until there is enough. */
     private void look(Minecraft client, LocalPlayer player) {
-        boolean there = Math.abs(player.getY() - waypoint.y()) <= Chests.HEIGHT
-                && (waypoint.protects(player.getBlockX(), player.getBlockZ())
-                || Math.hypot(player.getX() - waypoint.x(), player.getZ() - waypoint.z()) <= NEAR);
-        if (!there) {
+        if (!isThere(player, waypoint)) {
             if (travelled) {
                 stop(client, "I can't get to " + name + ".");
                 return;
             }
             travelled = true;
-            walker.travel(client, new Target.Place(name, new Goal.Near(new Pos(waypoint.x(), waypoint.y(), waypoint.z()), NEAR)));
+            walker.travel(client, near(name, waypoint));
             return;
         }
         if (looking++ < LOOK_TICKS) {
@@ -198,6 +195,16 @@ final class StockedCraftJob implements Job {
             SupplyJob.Stocked way = supply(amount).withStock(player, stock());
             return way.problem() == null && way.gather().isEmpty();
         });
+    }
+
+    /** Whether the player is close enough to a waypoint to see the chests around it. */
+    static boolean isThere(LocalPlayer player, Waypoints.Waypoint waypoint) {
+        return Math.abs(player.getY() - waypoint.y()) <= Chests.HEIGHT && (waypoint.protects(player.getBlockX(), player.getBlockZ())
+                || Math.hypot(player.getX() - waypoint.x(), player.getZ() - waypoint.z()) <= NEAR);
+    }
+
+    static Target near(String name, Waypoints.Waypoint waypoint) {
+        return new Target.Place(name, new Goal.Near(new Pos(waypoint.x(), waypoint.y(), waypoint.z()), NEAR));
     }
 
     /** What is in the chests. One that is finished already isn't taken for a new one. */

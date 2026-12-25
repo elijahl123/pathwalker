@@ -10,7 +10,7 @@ and up. It also rides horses, rows boats and flies far trips with an elytra.
 1. Use Fabric Loader 0.20.1 or newer for Minecraft 26.4.1.
 2. Put Fabric API for 26.4.1 (built against 0.170.1+26.4.1) in your `mods` folder:
    https://modrinth.com/mod/fabric-api/versions
-3. Put `pathwalker-mc26.4.1-1.30.0.jar` in the same folder and start the Fabric profile.
+3. Put `pathwalker-mc26.4.1-1.31.0.jar` in the same folder and start the Fabric profile.
 
 The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Application Support/minecraft` on macOS.
 
@@ -54,6 +54,11 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/build schematics` | List the schematics you have |
 | `/build materials house.schem` | List what a schematic takes |
 | `/build stop` | Take back control. The same command goes on later |
+| `/procedure get me a full set of iron armor` | Say what you want in plain words. ChatGPT turns it into steps, and the mod carries them out |
+| `/procedure stop` | Take back control. So does stopping the step it is on, such as with `/mine stop` |
+| `/procedure signin`, `/procedure signout` | Sign in to your ChatGPT account in the browser, or out of it |
+| `/procedure` | Show what it is doing, or whether you are signed in |
+| `/procedure model`, `/procedure model <name>` | List the models your account may use, or choose one. `default` takes the one OpenAI puts first |
 | `/wp add home` | Save where you stand. Add coordinates to save another place |
 | `/wp protect home 20` | Break nothing within 20 blocks east, west, north and south of it, at any height |
 | `/wp protect home 20 35` | The same with 20 blocks along X and 35 along Z |
@@ -97,6 +102,42 @@ blocks it is going to dig out, and a green box around the destination.
 Settings are kept in `config/pathwalker.json`.
 
 The mod stops by itself when you are hurt and have 3 hearts or fewer, unless you carry food to recover with.
+
+## Asking in plain words
+
+`/procedure` takes a wish in your own words, in any language: `/procedure get me a full set of iron armor`, `/procedure put my
+stuff away at home and then get 32 oak logs`. ChatGPT answers with a list of steps, which you see in the chat, and the
+mod starts on them right away. The steps are the things the mod can do anyway:
+
+- look into the chests around a waypoint, take things out, put things away and sort,
+- mine, craft and smelt, hunt and fish,
+- go to a waypoint, block, mob, structure, biome or position,
+- build a starter home or one of your schematics.
+
+ChatGPT can't do anything else. Every step is checked first: the action has to be on this list, and the blocks, items,
+mobs, waypoints and files in it have to exist. It can't give commands of its own or change settings.
+
+Amounts are what you should have in the end. What you carry and what was taken out of chests counts, so nothing is mined that you
+don't need. Chests are only used around waypoints with a protected area (`/wp protect home 20`).
+
+When a step doesn't work out, ChatGPT hears why and can change the plan. It is asked at most 6 times for one wish, and
+the procedure ends when the same thing goes wrong twice, when your health is low, or when you start something else.
+
+### Your ChatGPT account
+
+You need ChatGPT Plus or Pro, but no API key. `/procedure signin` opens ChatGPT in your browser. Sign in there and allow Pathwalker
+to use your plan. Every question counts towards the usage of your plan. You can see that and set a limit for the
+app in ChatGPT under Settings > Usage, and disconnect it under Settings > Security and login.
+
+Your sign-in is kept in `.config/pathwalker/chatgpt.json` in your home folder, not in the game folder, and only you can read that
+file. Never share it. `/procedure signout` ends the sign-in at OpenAI too. To change to another account, use
+`/procedure signout forget` and sign in again.
+
+With each question, OpenAI gets your wish, what you carry and wear, your health and food, your position and dimension, the names
+of your waypoints in it and how far away they are, what was found in their chests, and the names of your schematics. The
+mod doesn't send your player name or the name of the world or server.
+
+This follows OpenAI's [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source), which is a preview and may change.
 
 ## With a screen open
 

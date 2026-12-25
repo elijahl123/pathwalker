@@ -1,10 +1,15 @@
 package pathwalker;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.suggestion.Suggestion;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -14,6 +19,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import javax.imageio.ImageIO;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
@@ -48,6 +54,8 @@ import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
+import pathwalker.chatgpt.Account;
+import pathwalker.chatgpt.StandIn;
 
 /** Plays short scenarios in a real client and single player world. Run with: gradlew runClientGameTest */
 @SuppressWarnings("UnstableApiUsage")
@@ -1287,6 +1295,8 @@ public class WalkerGameTest implements FabricClientGameTest {
             check("eight sticks", carried("stick") == 8 && carried("birch_planks") == 0);
             check("no table needed", blocks("crafting_table", -14, 1, -14, 14, 5, 14) == 0);
         });
+
+        procedures();
 
         scenario("craft from chests at a waypoint", () -> {
             depot("craft-stock");
@@ -4429,7 +4439,7 @@ public class WalkerGameTest implements FabricClientGameTest {
         lowestHealth = 20;
         lowestAir = 300;
         nearestMob = 1000;
-        while (context.computeOnClient(c -> PathwalkerClient.walker.active())) {
+        while (context.computeOnClient(c -> PathwalkerClient.walker.active() || PathwalkerClient.procedure.active())) {
             boolean looking = context.computeOnClient(c -> PathwalkerClient.walker.looksForTarget());
             if (looking ? System.nanoTime() > end : ticks++ >= limit) {
                 break;
@@ -4459,11 +4469,171 @@ public class WalkerGameTest implements FabricClientGameTest {
         lastTicks = ticks;
         PathwalkerClient.LOGGER.info("SCENARIO {} took {} ticks, lowest health {}, lowest air {}", name, ticks,
                 lowestHealth, lowestAir);
-        if (context.computeOnClient(c -> PathwalkerClient.walker.active())) {
+        if (context.computeOnClient(c -> PathwalkerClient.walker.active() || PathwalkerClient.procedure.active())) {
             photo(name.replace(' ', '-'));
             check(name + " finished in time at " + context.computeOnClient(c -> c.player.position()), false);
             command("goto stop");
         }
+    }
+
+    // Procedures, with a stand-in for ChatGPT
+
+    /** Runs something with a stand-in for OpenAI that the player has signed in to. */
+    private void withChatGpt(Consumer<StandIn> body) {
+        try (StandIn openai = new StandIn()) {
+            Path folder = Files.createTempDirectory("chatgpt");
+            context.runOnClient(c -> PathwalkerClient.procedure.use(new Account(folder.resolve("chatgpt.json"), openai.endpoints())));
+            ProcedureCommand.browser = openai::browse;
+            command("procedure too early");
+            check("needs to be signed in", context.computeOnClient(c -> !PathwalkerClient.procedure.active()));
+            command("procedure signin");
+            for (int i = 0; i < 2000 && !context.computeOnClient(c -> PathwalkerClient.procedure.account().isAllowed()); i++) {
+                context.waitTick();
+            }
+            check("signed in", context.computeOnClient(c -> PathwalkerClient.procedure.account().isAllowed()));
+            body.accept(openai);
+            check("OpenAI got what it expects " + openai.complaints, openai.complaints.isEmpty());
+        } catch (IOException | GeneralSecurityException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static String plan(String... steps) {
+        return "{\"message\":\"Here I go.\",\"steps\":[" + String.join(",", steps) + "]}";
+    }
+
+    /** @param rest more fields, such as {@code "amount":3} */
+    private static String step(String action, String what, String rest) {
+        return "{\"action\":\"" + action + "\",\"what\":" + (what == null ? "null" : "\"" + what + "\"") + (rest.isEmpty() ? "" : "," + rest) + "}";
+    }
+
+    /** What ChatGPT was told in one of the requests. */
+    private static JsonObject told(StandIn openai, int request) {
+        return JsonParser.parseString(openai.requests.get(request).getAsJsonArray("input").get(0).getAsJsonObject().getAsJsonArray("content")
+                .get(0).getAsJsonObject().get("text").getAsString()).getAsJsonObject();
+    }
+
+    private void procedures() {
+        scenario("procedure for a full set of iron armor", () -> withChatGpt(openai -> {
+            depot("procedure-armor");
+            store(6, 1, 5, 4, "iron_ingot", 10);
+            store(9, 1, 0, 2, "raw_iron", 4);
+            store(6, 1, -5, 0, "coal", 8);
+            fill(-10, 1, -8, -7, 3, -8, "iron_ore");
+            fill(-6, 1, 6, -6, 1, 6, "crafting_table");
+            fill(-6, 1, 8, -6, 1, 8, "furnace[facing=north]");
+            server("give @p minecraft:stone_pickaxe");
+            server("give @p minecraft:coal 3");
+            String home = "\"waypoint\":\"depot\"", one = "\"amount\":1", set = "\"amount\":24";
+            openai.answers.add(plan(step("check_chests", null, home),
+                    step("take", "iron_ingot", set + "," + home),
+                    step("take", "raw_iron", set + "," + home + ",\"counting\":[\"iron_ingot\"]"),
+                    step("craft", "stone_pickaxe", one + ",\"counting\":[\"iron_pickaxe\"]"),
+                    step("mine", "iron_ore", set + ",\"counting\":[\"iron_ingot\"]"), step("craft", "iron_ingot", set),
+                    step("craft", "iron_helmet", one), step("craft", "iron_chestplate", one), step("craft", "iron_leggings", one),
+                    step("craft", "iron_boots", one)));
+            go("a full set of iron armor", "procedure get me a full set of iron armor", 9000);
+            for (String part : List.of("iron_helmet", "iron_chestplate", "iron_leggings", "iron_boots")) {
+                check("has " + part, carried(part) == 1);
+            }
+            check("mined only what was missing, " + blocks("iron_ore", -14, 1, -14, 14, 5, 14) + " left", blocks("iron_ore", -14, 1, -14, 14, 5, 14) == 2);
+            check("no iron left over", carried("iron_ingot") == 0 && carried("raw_iron") == 0 && storedInDepot().equals(Map.of("coal", 8)));
+            check("asked once", openai.requests.size() == 1);
+            JsonObject told = told(openai, 0);
+            check("the request is passed on", told.get("request").getAsString().equals("get me a full set of iron armor"));
+            check("ChatGPT knows what is carried " + told, told.getAsJsonObject("situation").getAsJsonObject("inventory").get("coal").getAsInt() == 3);
+            String name = context.computeOnClient(c -> c.getUser().getName());
+            check("the player's name stays here", !openai.requests.toString().contains(name));
+            command("wp remove depot");
+        }));
+
+        scenario("procedure that asks how to go on", () -> withChatGpt(openai -> {
+            depot("procedure-next");
+            store(6, 1, 5, 4, "bread", 7);
+            fill(4, 1, -8, 4, 1, -8, "diamond_ore");
+            openai.answers.add(plan(step("check_chests", null, "\"waypoint\":\"depot\""), step("decide_next", null, "")));
+            openai.answers.add(plan(step("take", "bread", "\"amount\":5,\"waypoint\":\"depot\""), step("mine", "diamond_ore", "\"amount\":1"),
+                    step("goto_position", "-9 101 9", "")));
+            openai.answers.add(plan(step("goto_position", "-9 9", "")));
+            go("asks how to go on", "procedure something", 3000);
+            check("three questions, " + openai.requests.size(), openai.requests.size() == 3);
+            check("knows what is in the chests", told(openai, 1).toString().contains("\"in_chests\":{\"bread\":7}"));
+            check("knows what went wrong " + told(openai, 2), told(openai, 2).get("reason").getAsString().contains("don't have a tool")
+                    && told(openai, 2).getAsJsonArray("steps_done").size() == 2 && told(openai, 2).getAsJsonArray("steps_not_done_yet").size() == 1);
+            check("took the bread", carried("bread") == 7 || carried("bread") == 5);
+            at("went on after that", -9, Y + 1, 9);
+            command("wp remove depot");
+        }));
+
+        scenario("procedure with steps that can't be used", () -> withChatGpt(openai -> {
+            openai.answers.add(plan(step("goto_position", "9 101 9", ""), step("command", "op somebody", "")));
+            openai.answers.add(plan(step("goto_position", "9 101 9; kill", "")));
+            openai.answers.add(plan(step("take", "bread", "\"amount\":5,\"waypoint\":\"nowhere\"")));
+            openai.answers.add(plan(step("mine", "iron_ore", "\"amount\":0")));
+            openai.answers.add(plan(step("craft", "excalibur", "\"amount\":1")));
+            openai.answers.add(plan(step("craft", "excalibur", "\"amount\":1")));
+            go("steps that can't be used", "procedure be naughty", 1000);
+            check("asked again each time, " + openai.requests.size(), openai.requests.size() == 6);
+            check("did nothing", context.computeOnClient(c -> c.player.getX() < 5 && c.player.getZ() < 5));
+            openai.answers.add("text I can't do that.");
+            go("an answer in words", "procedure write a poem", 200);
+            openai.answers.add("429 subscription_sharing_usage_limit_exceeded");
+            go("nothing left of the plan", "procedure come on", 200);
+            command("procedure model model-c");
+            command("procedure model model-b");
+            context.waitTicks(200);
+            openai.answers.add("text Hello.");
+            go("another model", "procedure say hello", 200);
+            check("asked the other model", openai.requests.get(openai.requests.size() - 1).get("model").getAsString().equals("model-b"));
+            command("procedure model default");
+            command("procedure signout");
+            context.waitTicks(200);
+            check("signed out", openai.revoked && context.computeOnClient(c -> !PathwalkerClient.procedure.account().isSignedIn()));
+        }));
+
+        scenario("procedure that the player ends", () -> withChatGpt(openai -> {
+            for (String end : List.of("procedure stop", "mine stop", "goto pos -5 101 0")) {
+                server("tp @p 0.5 101 0.5");
+                openai.answers.add(plan(step("goto_position", "11 101 11", ""), step("goto_position", "-11 101 -11", "")));
+                command("procedure walk around");
+                for (int i = 0; i < 1000 && !context.computeOnClient(c -> PathwalkerClient.walker.active()); i++) {
+                    context.waitTick();
+                }
+                context.waitTicks(5);
+                command(end);
+                context.waitTicks(3);
+                check("ended by " + end, context.computeOnClient(c -> !PathwalkerClient.procedure.active()
+                        && PathwalkerClient.walker.active() == end.startsWith("goto")));
+                command("goto stop");
+            }
+        }));
+
+        scenario("procedure with the other steps", () -> withChatGpt(openai -> {
+            depot("procedure-other");
+            command("wp add far -9 101 9");
+            server("item replace entity @p inventory.3 with minecraft:cobblestone 20");
+            server("give @p minecraft:iron_sword");
+            server("summon minecraft:chicken 3 101 -9");
+            fill(-9, 1, -9, -9, 1, -9, "gold_block");
+            openai.answers.add(plan(step("put_away", null, "\"waypoint\":\"depot\""), step("sort_chests", null, "\"waypoint\":\"depot\""),
+                    step("hunt", "chicken", "\"amount\":1"), step("goto_block", "gold_block", ""), step("craft", "arrow", "\"amount\":4,\"counting\":[\"iron_sword\"]")));
+            openai.answers.add(plan(step("mine", "stone", "\"amount\":1,\"counting\":[\"iron_sword\"]"),
+                    step("goto_waypoint", null, "\"waypoint\":\"far\"")));
+            go("the other steps", "procedure tidy up", 4000);
+            check("cobblestone is in the chests " + storedInDepot(), storedInDepot().getOrDefault("cobblestone", 0) == 20);
+            check("the chicken is gone", context.computeOnClient(c -> {
+                for (var e : c.level.entitiesForRendering()) {
+                    if (e.getType() == EntityTypes.CHICKEN) {
+                        return false;
+                    }
+                }
+                return true;
+            }));
+            at("at the waypoint", -9, Y + 1, 9);
+            check("says why arrows can't be had", openai.requests.size() == 2 && told(openai, 1).has("reason"));
+            command("wp remove depot");
+            command("wp remove far");
+        }));
     }
 
     /** What the chat box offers after this text. */

@@ -679,7 +679,7 @@ final class SchematicJob implements Job, Zone {
         if (depot.isBusy()) {
             walker.stay(client, player);
             if (!depot.work(client, player)) {
-                walker.stop(client, "Stopped because the chest was closed. Use " + command + " to go on.");
+                walker.handOver(client, "Stopped because the chest was closed. Use " + command + " to go on.");
             }
             // The chest may have been far from the site.
             onTheWay = false;
@@ -1282,7 +1282,7 @@ final class SchematicJob implements Job, Zone {
         part = new CollectJob(walker, load.furnace, load.result, mode, (got, left, reason) -> {
             finishPart();
             if (CollectJob.CLOSED.equals(reason)) {
-                walker.stop(client, "Stopped because the furnace was closed. Use " + command + " to go on.");
+                walker.handOver(client, "Stopped because the furnace was closed. Use " + command + " to go on.");
                 return;
             }
             loads.remove(load);

@@ -28,6 +28,10 @@ fabricApi {
     }
 }
 
+// What stands in for OpenAI in both kinds of tests.
+sourceSets.test.java.srcDir 'src/standin/java'
+sourceSets.gametest.java.srcDir 'src/standin/java'
+
 java {
     sourceCompatibility = JavaVersion.VERSION_25
     targetCompatibility = JavaVersion.VERSION_25

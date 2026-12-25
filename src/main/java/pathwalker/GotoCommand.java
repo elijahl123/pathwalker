@@ -251,8 +251,9 @@ final class GotoCommand {
     }
 
     static int stop(CommandContext<FabricClientCommandSource> context, Walker walker) {
+        boolean stopped = PathwalkerClient.procedure.cancel();
         if (!walker.active()) {
-            return tell(context.getSource(), "I'm not going anywhere.");
+            return tell(context.getSource(), stopped ? "Stopped. You have control." : "I'm not going anywhere.");
         }
         walker.stop(context.getSource().getClient(), "Stopped. You have control.");
         return 1;
@@ -373,7 +374,11 @@ final class GotoCommand {
         return 1;
     }
 
+    /** Why a command was turned down last. */
+    static String problem = "";
+
     static int fail(FabricClientCommandSource source, String message) {
+        problem = message;
         source.sendError(Component.literal(message));
         return 0;
     }

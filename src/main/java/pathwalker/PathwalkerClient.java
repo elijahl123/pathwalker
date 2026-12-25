@@ -5,6 +5,8 @@ import net.fabricmc.fabric.api.client.command.v2.ClientCommandRegistrationCallba
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import pathwalker.chatgpt.Account;
+import pathwalker.chatgpt.Endpoints;
 
 public final class PathwalkerClient implements ClientModInitializer {
     public static final Logger LOGGER = LoggerFactory.getLogger("pathwalker");
@@ -12,6 +14,7 @@ public final class PathwalkerClient implements ClientModInitializer {
     static Config config;
     static Walker walker;
     static Waypoints waypoints;
+    static Procedure procedure;
     static final Exposer exposer = new Exposer();
 
     @Override
@@ -19,6 +22,7 @@ public final class PathwalkerClient implements ClientModInitializer {
         config = Config.load();
         waypoints = Waypoints.load();
         walker = new Walker(config, waypoints);
+        procedure = new Procedure(config, walker, waypoints, new Account(Account.FILE, Endpoints.OPENAI));
         ClientCommandRegistrationCallback.EVENT.register(
                 (dispatcher, context) -> {
                     GotoCommand.register(dispatcher, config, walker, waypoints);
@@ -30,10 +34,12 @@ public final class PathwalkerClient implements ClientModInitializer {
                     ChestCommands.register(dispatcher, walker, waypoints);
                     GuardCommand.register(dispatcher, config);
                     ExposeCommand.register(dispatcher, exposer);
+                    ProcedureCommand.register(dispatcher, config, procedure);
                     WaypointCommand.register(dispatcher, walker, waypoints);
                 });
         ClientTickEvents.START_CLIENT_TICK.register(new Deaths(walker, waypoints)::tick);
         ClientTickEvents.START_CLIENT_TICK.register(walker::tick);
+        ClientTickEvents.START_CLIENT_TICK.register(procedure::tick);
         ClientTickEvents.START_CLIENT_TICK.register(exposer::tick);
     }
 }

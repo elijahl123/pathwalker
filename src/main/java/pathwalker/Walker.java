@@ -204,11 +204,31 @@ final class Walker {
     /** Whether the player is to get off the horse. */
     private boolean dismounting;
     private Vec3 troublePlace = Vec3.ZERO;
+    private int runs;
+    private Outcome outcome;
 
     Walker(Config config, Waypoints waypoints) {
         this.config = config;
         this.waypoints = waypoints;
         this.guard = new Guard(waypoints);
+    }
+
+    /**
+     * How something ended that the player or a procedure started.
+     *
+     * @param run    which one, counted by {@link #runs}
+     * @param handed whether the player has to take over, so that nothing may go on by itself
+     */
+    record Outcome(int run, boolean done, boolean handed, String message) { }
+
+    /** How many journeys and jobs have been started so far. */
+    int runs() {
+        return runs;
+    }
+
+    /** How the last one ended that came to an end of its own, or null. */
+    Outcome outcome() {
+        return outcome;
     }
 
     boolean active() {
@@ -241,6 +261,7 @@ final class Walker {
         if (active()) {
             finish(client);
         }
+        runs++;
         level = client.level;
         surfacing = false;
         gasping = false;
@@ -272,6 +293,7 @@ final class Walker {
     /** Ends everything after success. */
     void done(Minecraft client, String message) {
         finish(client);
+        outcome = new Outcome(runs, true, false, message);
         say(client, message, ChatFormatting.GREEN);
     }
 
@@ -298,7 +320,14 @@ final class Walker {
             message += " You are still gliding, so you have to land yourself." + (gliding.isChanged() ? " I'll put back what you wore after that." : "");
         }
         finish(client);
+        outcome = new Outcome(runs, false, false, message);
         say(client, message, ChatFormatting.YELLOW);
+    }
+
+    /** Ends everything because the player is in danger or has taken over. */
+    void handOver(Minecraft client, String message) {
+        stop(client, message);
+        outcome = new Outcome(runs, false, true, message);
     }
 
     /** Plans again with the current settings. */
@@ -428,7 +457,7 @@ final class Walker {
             // Letting go up there would make it worse.
             gliding.hurry();
         } else if (health < lastHealth && health <= LOW_HEALTH && !(config.eating && eating.recover(player))) {
-            stop(client, "Stopped: your health is low. You have control.");
+            handOver(client, "Stopped: your health is low. You have control.");
             return;
         }
         hurt |= health < lastHealth;
@@ -452,7 +481,7 @@ final class Walker {
             drop();
             failures = 0;
             if (gliding.wasHurried() && player.getHealth() <= LOW_HEALTH) {
-                stop(client, "Stopped: your health is low. You have control.");
+                handOver(client, "Stopped: your health is low. You have control.");
                 return;
             }
         }
@@ -623,7 +652,7 @@ final class Walker {
         gasping = false;
         release(client);
         if (player.getAirSupply() <= 0) {
-            stop(client, "Stopped: you are out of air and I can't reach the surface. You have control.");
+            handOver(client, "Stopped: you are out of air and I can't reach the surface. You have control.");
         } else if (player.getAirSupply() >= player.getMaxAirSupply()) {
             surfacing = false;
             displaced = wentRound;

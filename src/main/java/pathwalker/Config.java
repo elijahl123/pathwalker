@@ -67,6 +67,8 @@ public final class Config {
     /** Draw the route in the world while travelling. */
     public boolean showPath = true;
     public int maxFall = 3;
+    /** Which model of ChatGPT to ask, or an empty text for the one that OpenAI puts first. */
+    public String model = "";
     /** How far to look for blocks and mobs, or 0 for no limit. */
     public int maxRange = 0;
 
@@ -80,6 +82,9 @@ public final class Config {
                     }
                     if (config.placeableBlocks == null) {
                         config.placeableBlocks = new ArrayList<>(PLACEABLE);
+                    }
+                    if (config.model == null) {
+                        config.model = "";
                     }
                     return config;
                 }
