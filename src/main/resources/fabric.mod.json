@@ -10,6 +10,7 @@
   "entrypoints": {
     "client": ["pathwalker.PathwalkerClient"]
   },
+  "mixins": ["pathwalker.mixins.json"],
   "depends": {
     "fabricloader": ">=${loader}",
     "minecraft": "~26.4",

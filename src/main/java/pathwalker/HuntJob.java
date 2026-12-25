@@ -23,6 +23,8 @@ import net.minecraft.world.entity.animal.equine.AbstractHorse;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.monster.RangedAttackMob;
+import net.minecraft.world.entity.monster.zombie.Drowned;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import pathwalker.core.Cell;
@@ -64,7 +66,7 @@ class HuntJob implements Job {
     private static final int ENOUGH_FOOD = 18;
     private static final double SAFE = 16;
 
-    private enum Trip { NONE, PREY, DROP, LOOK, HOME }
+    private enum Trip { NONE, PREY, DROP, LOOK, OTHER, HOME }
 
     private final Walker walker;
     private final Config config;
@@ -126,6 +128,66 @@ class HuntJob implements Job {
         return false;
     }
 
+    /** Whether a monster that attacked the player is to be fought. */
+    boolean mayFight(LocalPlayer player, Entity e) {
+        return true;
+    }
+
+    /** Called for each one that has died. */
+    void killed(Minecraft client) {
+        if (then == null) {
+            client.gui.hud.setOverlayMessage(Component.literal("Killed " + kills + " of " + amount + " " + name), false);
+        }
+    }
+
+    /** What to say about the hunt at the end. */
+    String summary() {
+        return "Killed " + kills + (kills < amount ? " of " + amount : "") + " " + name;
+    }
+
+    /** What to say when looking around has led to nothing. */
+    String noneLeft() {
+        return "I couldn't find any more.";
+    }
+
+    /** Whether what the player is looking for can be seen from here. */
+    boolean isInView(LocalPlayer player) {
+        return nearest(player, Double.POSITIVE_INFINITY) != null;
+    }
+
+    /** What to do when there is nothing to fight and nothing to pick up. */
+    void next(Minecraft client, LocalPlayer player) {
+        prey = easiest(player);
+        goClose = false;
+        chases = 0;
+        if (prey == null) {
+            seek(client);
+        }
+    }
+
+    /** Called when a trip that {@link #go} began did not get there. */
+    void missed() { }
+
+    final void go(Minecraft client, Target target) {
+        trip = Trip.OTHER;
+        walker.travel(client, target);
+    }
+
+    /** Ends the job as soon as no monster is left to fight. */
+    final void finish(String reason) {
+        ended = reason;
+    }
+
+    final WorldView look(LocalPlayer player) {
+        return walker.look(player);
+    }
+
+    /** Fights back when a mob has hurt the player. Returns the one that did, or null. */
+    final Entity provoke(LocalPlayer player) {
+        Entity by = player.getLastDamageSource() == null ? null : player.getLastDamageSource().getEntity();
+        return by instanceof Mob mob && mob.isAlive() && mob != prey && !rejected.contains(mob.getId()) && foes.add(mob) ? by : null;
+    }
+
     @Override
     public void failed(String reason) {
         switch (trip) {
@@ -140,6 +202,7 @@ class HuntJob implements Job {
                 homeFailed = true;
                 ended = reason;
             }
+            case OTHER -> missed();
             case LOOK, NONE -> { }
         }
         trip = Trip.NONE;
@@ -147,9 +210,7 @@ class HuntJob implements Job {
 
     @Override
     public boolean interrupts(LocalPlayer player, boolean isHurt) {
-        boolean attacked = isHurt && player.getLastDamageSource() != null
-                && player.getLastDamageSource().getEntity() instanceof Mob mob && mob.isAlive() && mob != prey
-                && !rejected.contains(mob.getId()) && foes.add(mob);
+        boolean attacked = isHurt && provoke(player) != null;
         boolean waits = prey instanceof Creeper && trip == Trip.PREY && !goClose && player.distanceTo(prey) < STANDOFF
                 && player.hasLineOfSight(prey);
         if (attacked || waits || swelling(player) != null) {
@@ -166,13 +227,13 @@ class HuntJob implements Job {
     public void work(Minecraft client, LocalPlayer player) {
         walker.rest(client);
         if (homeFailed) {
-            walker.stop(client, "Killed " + kills + " " + name + ", but I didn't get back. " + ended);
+            walker.stop(client, summary() + ", but I didn't get back. " + ended);
             return;
         }
         Trip last = trip;
         trip = Trip.NONE;
         if (last == Trip.HOME) {
-            walker.done(client, "Killed " + kills + " " + name + " and returned to " + home.name() + ".");
+            walker.done(client, summary() + ", and returned to " + home.name() + ".");
             return;
         }
         if (start == null) {
@@ -203,12 +264,7 @@ class HuntJob implements Job {
         if (enough) {
             end(client);
         } else if (!heal(player)) {
-            prey = easiest(player);
-            goClose = false;
-            chases = 0;
-            if (prey == null) {
-                look(client);
-            }
+            next(client, player);
         }
     }
 
@@ -217,8 +273,7 @@ class HuntJob implements Job {
             then.accept(ended);
             return;
         }
-        String result = ended == null ? "Killed " + kills + " " + name + "."
-                : "Killed " + kills + " of " + amount + " " + name + ". " + ended;
+        String result = summary() + "." + (ended == null ? "" : " " + ended);
         if (leftBehind) {
             result += " Some drops didn't fit and are still on the ground.";
         }
@@ -249,9 +304,7 @@ class HuntJob implements Job {
                 healing = 0;
                 legs = 0;
                 gather(mob);
-                if (then == null) {
-                    client.gui.hud.setOverlayMessage(Component.literal("Killed " + kills + " of " + amount + " " + name), false);
-                }
+                killed(client);
             }
             if (mob.isDeadOrDying() || mob.isRemoved()) {
                 hurt.remove(mob);
@@ -261,7 +314,11 @@ class HuntJob implements Job {
 
     /** Remembers to pick up what this mob has dropped. */
     final void gather(LivingEntity mob) {
-        pickup.add(mob.blockPosition());
+        gather(mob.blockPosition());
+    }
+
+    final void gather(BlockPos place) {
+        pickup.add(place);
         waiting = Pickup.DROP_TICKS;
     }
 
@@ -274,10 +331,10 @@ class HuntJob implements Job {
     // Finding
 
     /** Goes round in ever wider squares until one comes into view. */
-    private void look(Minecraft client) {
+    final void seek(Minecraft client) {
         spiral.advance();
         if (++legs > MAX_LEGS || config.maxRange > 0 && spiral.ring() * LEG > config.maxRange) {
-            ended = "I couldn't find any more.";
+            ended = noneLeft();
             return;
         }
         trip = Trip.LOOK;
@@ -308,10 +365,6 @@ class HuntJob implements Job {
 
         public boolean moved(LocalPlayer player) {
             return ++ticks % CHECK_TICKS == 0 && isInView(player);
-        }
-
-        private boolean isInView(LocalPlayer player) {
-            return nearest(player, Double.POSITIVE_INFINITY) != null;
         }
 
         public AABB marker(LocalPlayer player, Path path) {
@@ -388,7 +441,7 @@ class HuntJob implements Job {
      */
     private boolean fight(Minecraft client, LocalPlayer player, boolean enough) {
         Entity creeper = swelling(player);
-        Predicate<Entity> wanted = e -> (!enough && isPrey(e) || foes.contains(e)) && !rejected.contains(e.getId());
+        Predicate<Entity> wanted = e -> (!enough && isPrey(e) || foes.contains(e) && mayFight(player, e)) && !rejected.contains(e.getId());
         boolean ready = player.getAttackStrengthScale(0) >= 1;
         LivingEntity handy = (LivingEntity) nearest(player, CLOSE, e -> wanted.test(e) && canReach(player, e));
         boolean late = creeper instanceof Creeper c && c.getSwelling(1) > TOO_LATE;
@@ -427,7 +480,12 @@ class HuntJob implements Job {
     }
 
     private static boolean isMelee(Entity e) {
-        return e instanceof Enemy && !(e instanceof RangedAttackMob);
+        return e instanceof Enemy && !shoots(e);
+    }
+
+    /** Whether this one attacks from afar. A drowned only does so with a trident. */
+    static boolean shoots(Entity e) {
+        return e instanceof RangedAttackMob && !(e instanceof Drowned drowned && !drowned.getMainHandItem().is(Items.TRIDENT));
     }
 
     private void strike(Minecraft client, LocalPlayer player) {

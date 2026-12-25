@@ -20,6 +20,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.entity.item.FallingBlockEntity;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
@@ -64,6 +65,19 @@ final class MiningJob implements Job {
     /** Logs from the top of a tree fall this far at most. */
     private static final int MAX_TREE = 30;
 
+    /** From this age on, an item that the player is next to should be picked up, and how long to wait for it at least. */
+    private static final int READY_TICKS = 15;
+    private static final int GRAB_TICKS = 6;
+    /** Drops further away than this are not left for later. */
+    private static final double LEFT_BEHIND = 8;
+    /** The rest of a tree is worth a longer search than that of a batch, which others can take the place of. */
+    private static final int TREE_NODES = 20_000;
+    private static final int BATCH_NODES = 6_000;
+    /** How many batches in different places to compare, and how far to look for a way to each. */
+    private static final int OPTIONS = 3;
+    private static final int SCOUT_NODES = 20_000;
+    private static final long SCOUT_NANOS = 8_000_000;
+
     private enum Trip { NONE, BLOCKS, DROP, HOME }
 
     private final Walker walker;
@@ -83,6 +97,13 @@ final class MiningJob implements Job {
     private final Set<BlockPos> group = new HashSet<>();
     /** What to break next, and nothing else until that is done. A whole tree, or a batch of blocks that are close together. */
     private final List<BlockPos> queue = new ArrayList<>();
+    /** Batches in different places to choose from, the best in a straight line first. Empty once that is done. */
+    private final List<Batches.Batch> options = new ArrayList<>();
+    /** Finds out how long the way to the first of them takes, or null. */
+    private SearchTask scout;
+    /** The best one so far, and the time that it takes for each block. */
+    private Batches.Batch best;
+    private double least;
     /** Whether nothing of the queue has been broken yet, so that it may be far away. */
     private boolean fresh;
     /** Whether there was nothing to line up the last time. */
@@ -105,13 +126,24 @@ final class MiningJob implements Job {
     private final Pickup pickup;
     private final Torches torches = new Torches();
     private Trip trip = Trip.NONE;
+    /** The current trip to drops, or to drops and blocks. */
+    private Target.Gather gather;
+    /** Whether drops and blocks can be headed for at the same time, which there was no way to if not. */
+    private boolean mixing = true;
+    /** The item that the player has come for, until it is picked up, and for how long that has been so. */
+    private ItemEntity awaited;
+    private int awaiting;
+    /** The last block that was broken, and until when its drop may turn up. */
+    private BlockPos broken;
+    private int due;
+    /** Which items come from these blocks, or null when that can't be told. */
+    private Set<Item> yields;
     private BlockPos digging;
     private int digTicks;
     private int digLimit;
     /** Whether the player has been in water while breaking this block, where that takes five times as long. */
     private boolean wet;
     private int misses;
-    private int waiting;
     private int settling;
     private boolean leftBehind;
     private int wastedTrips;
@@ -159,7 +191,7 @@ final class MiningJob implements Job {
         this.walker = walker;
         this.waypoints = waypoints;
         this.trees = blocks.stream().anyMatch(b -> b.defaultBlockState().is(BlockTags.LOGS));
-        this.pickup = new Pickup(walker, Pickup.RADIUS, trees ? MAX_TREE : 0);
+        this.pickup = new Pickup(walker, Pickup.RADIUS, trees ? MAX_TREE : 0, this::isYield);
         this.config = config;
         this.name = name;
         this.blocks = blocks;
@@ -169,6 +201,27 @@ final class MiningJob implements Job {
         this.usable = usable;
         this.then = then;
         this.target = new Target.Block(name, this::wanted, p -> isOutside(waypoints, p) && usable.test(p), config.maxRange);
+    }
+
+    /** Whether this is what is mined here, and not something that lies there for another reason. */
+    private boolean isYield(Item item) {
+        if (items != null) {
+            return items.contains(item);
+        }
+        if (yields == null) {
+            yields = new HashSet<>();
+            for (Block block : blocks) {
+                Item drop = Drops.of(block);
+                if (drop == null) {
+                    // It takes luck, so anything may come from it.
+                    yields.clear();
+                    break;
+                }
+                yields.add(drop);
+                yields.add(block.asItem());
+            }
+        }
+        return yields.isEmpty() || yields.contains(item);
     }
 
     /** Has the job end after each tree, since another kind may be closer by then. */
@@ -208,7 +261,13 @@ final class MiningJob implements Job {
                     group.clear();
                 }
             }
-            case DROP -> pickup.failed();
+            case DROP -> {
+                if (gather.isMixed()) {
+                    mixing = false;
+                } else {
+                    pickup.giveUp(gather.left());
+                }
+            }
             case HOME -> {
                 homeFailed = true;
                 ended = reason;
@@ -223,6 +282,9 @@ final class MiningJob implements Job {
         if (climbing != null) {
             climbing.planned(end);
             return;
+        }
+        if (trip == Trip.DROP) {
+            gather.planned(end);
         }
         BlockPos head = new BlockPos(end.x(), end.y() + 1, end.z());
         if (trip != Trip.BLOCKS || !group.isEmpty() || queue.stream().anyMatch(p -> p.closerThan(head, LOG_REACH))) {
@@ -264,6 +326,7 @@ final class MiningJob implements Job {
         if (climbing != null) {
             climbing.close();
         }
+        stopScouting();
         target.close();
     }
 
@@ -304,7 +367,13 @@ final class MiningJob implements Job {
             return;
         }
         if (last == Trip.DROP) {
-            waiting = Pickup.DROP_TICKS;
+            awaited = gather.headed();
+            awaiting = 0;
+            if (awaited != null) {
+                pickup.tried(awaited);
+            } else if (gather.isMixed()) {
+                last = Trip.BLOCKS;
+            }
         }
         if (digging != null) {
             dig(client, player);
@@ -319,9 +388,8 @@ final class MiningJob implements Job {
             ended = "Your inventory is full.";
         }
         int expected = items == null ? mined : carried + pickup.count(player, items);
-        if (items != null && expected + 1 == amount && waiting > Pickup.DROP_TICKS - APPEAR_TICKS) {
+        if (items != null && expected + 1 == amount && isDropDue(player)) {
             // What just broke may have given the last one.
-            waiting--;
             walker.stay(client, player);
             return;
         }
@@ -339,17 +407,19 @@ final class MiningJob implements Job {
             if (last == Trip.BLOCKS) {
                 giveUpOnTouched(player);
             }
+            if (!trees && (isDropDue(player) || isAwaiting())) {
+                walker.stay(client, player);
+                return;
+            }
             if (goOn(client, player)) {
                 return;
             }
         }
-        walker.stay(client, player);
-        if (waiting > 0) {
-            waiting--;
+        if (trees && player.tickCount < due - APPEAR_TICKS + Pickup.DROP_TICKS || isDropDue(player) || isAwaiting()) {
+            walker.stay(client, player);
             return;
         }
-        if (pickup.travel(client, player)) {
-            trip = Trip.DROP;
+        if (collect(client, player, false)) {
             return;
         }
         leftBehind |= pickup.isFull(player);
@@ -357,12 +427,13 @@ final class MiningJob implements Job {
         if (!isEnough() && ended == null && goOn(client, player)) {
             return;
         }
+        walker.stay(client, player);
         if (oneTree && mined > 0 && !isEnough() && ended == null) {
             then.accept(null);
             return;
         }
         if (!isEnough() && ended == null) {
-            target.prefer(List.of(), false);
+            target.prefer(List.of(), 0);
             trip = Trip.BLOCKS;
             walker.travel(client, target);
         } else {
@@ -394,6 +465,40 @@ final class MiningJob implements Job {
         }
         trip = Trip.HOME;
         walker.travel(client, home);
+    }
+
+    // What was dropped
+
+    /** Whether the drop of the block that was just broken has yet to turn up. */
+    private boolean isDropDue(LocalPlayer player) {
+        return player.tickCount < due && player.level().getEntitiesOfClass(ItemEntity.class, new AABB(broken).inflate(1),
+                item -> item.tickCount <= APPEAR_TICKS && isYield(item.getItem().getItem())).isEmpty();
+    }
+
+    /** Whether the player is next to an item that can't be picked up yet. */
+    private boolean isAwaiting() {
+        if (awaited != null && awaited.isAlive() && (awaited.tickCount < READY_TICKS || awaiting < GRAB_TICKS)) {
+            awaiting++;
+            return true;
+        }
+        awaited = null;
+        return false;
+    }
+
+    /**
+     * Sets off to the nearest drop. False when there is none left to pick up.
+     *
+     * @param mixed whether to go to a block of the queue instead when that is nearer
+     */
+    private boolean collect(Minecraft client, LocalPlayer player, boolean mixed) {
+        List<ItemEntity> open = pickup.open(player);
+        if (open.isEmpty()) {
+            return false;
+        }
+        gather = new Target.Gather(open, pickup::isStubborn, mixed ? target : null);
+        trip = Trip.DROP;
+        walker.travel(client, gather);
+        return true;
     }
 
     // What to mine together
@@ -428,10 +533,63 @@ final class MiningJob implements Job {
             return;
         }
         looked = true;
-        for (Pos p : Batches.choose(candidates(player), Walker.feet(player), size(), p -> burden(player, p))) {
-            queue.add(new BlockPos(p.x(), p.y(), p.z()));
+        stopScouting();
+        options.addAll(Batches.best(candidates(player), Walker.feet(player), size(), p -> burden(player, p), OPTIONS));
+        if (!options.isEmpty()) {
+            queue.addAll(blocks(options.get(0)));
         }
         fresh = true;
+    }
+
+    private static List<BlockPos> blocks(Batches.Batch batch) {
+        return batch.blocks().stream().map(p -> new BlockPos(p.x(), p.y(), p.z())).toList();
+    }
+
+    private void stopScouting() {
+        if (scout != null) {
+            scout.cancel();
+        }
+        scout = null;
+        best = null;
+        least = Double.POSITIVE_INFINITY;
+        options.clear();
+    }
+
+    /**
+     * Finds out which of the batches is the quickest to get to for what it brings, since the nearest one in a straight
+     * line may be behind a lake or thick rock. True while that is going on.
+     */
+    private boolean isScouting(LocalPlayer player) {
+        if (options.size() < 2 && scout == null && best == null) {
+            return false;
+        }
+        while (!options.isEmpty()) {
+            Batches.Batch next = options.get(0);
+            // Not even a straight way would make this one better.
+            if (next.share() < least) {
+                if (scout == null) {
+                    scout = walker.scout(player, target, target.touching(player, next.blocks(), Set.of()), SCOUT_NODES);
+                }
+                if (!scout.work(SCOUT_NANOS)) {
+                    return true;
+                }
+                double share = scout.failed() ? Double.POSITIVE_INFINITY : next.share(scout.cost());
+                PathwalkerClient.LOGGER.info("{} {} from {} on would take {} ticks each, {} in a straight line", next.blocks().size(), name,
+                        next.blocks().get(0), Math.round(share), Math.round(next.share()));
+                scout = null;
+                if (share < least) {
+                    least = share;
+                    best = next;
+                }
+            }
+            options.remove(0);
+        }
+        if (best != null) {
+            queue.clear();
+            queue.addAll(blocks(best));
+        }
+        stopScouting();
+        return false;
     }
 
     private int size() {
@@ -492,11 +650,22 @@ final class MiningJob implements Job {
     /** Goes to what is next in the queue, or the rest of the tree. False when there is nothing left of it, or it has to wait. */
     private boolean goOn(Minecraft client, LocalPlayer player) {
         if (!trees) {
-            if (queue.isEmpty() || !pickup.isEmpty()) {
-                // In a long vein the drops would be left far behind. Under a tree they lie together.
+            if (queue.isEmpty()) {
                 return false;
             }
-            target.prefer(queue.stream().map(p -> new Pos(p.getX(), p.getY(), p.getZ())).toList(), !fresh);
+            List<ItemEntity> drops = pickup.open(player);
+            if (fresh && !pickup.isEmpty() || !drops.isEmpty() && (!mixing || drops.stream().anyMatch(item -> !item.closerThan(player, LEFT_BEHIND)))) {
+                // They would be left far behind.
+                return false;
+            }
+            if (fresh && isScouting(player)) {
+                walker.stay(client, player);
+                return true;
+            }
+            target.prefer(queue.stream().map(p -> new Pos(p.getX(), p.getY(), p.getZ())).toList(), fresh ? 0 : BATCH_NODES);
+            if (collect(client, player, true)) {
+                return true;
+            }
             trip = Trip.BLOCKS;
             walker.travel(client, target);
             return true;
@@ -511,7 +680,7 @@ final class MiningJob implements Job {
         if (getDirt(client, player)) {
             return true;
         }
-        target.prefer(group.stream().map(p -> new Pos(p.getX(), p.getY(), p.getZ())).toList(), true);
+        target.prefer(group.stream().map(p -> new Pos(p.getX(), p.getY(), p.getZ())).toList(), TREE_NODES);
         trip = Trip.BLOCKS;
         walker.travel(client, target);
         return true;
@@ -558,6 +727,8 @@ final class MiningJob implements Job {
         if (!queue.contains(pos)) {
             lineUp(player, pos);
         }
+        stopScouting();
+        awaited = null;
         digging = pos;
         walker.wasDisplaced();
         digTicks = 0;
@@ -573,6 +744,9 @@ final class MiningJob implements Job {
             walker.stay(client, player);
             settling = SETTLE_TICKS;
             pickup.add(digging);
+            broken = digging;
+            due = player.tickCount + APPEAR_TICKS;
+            mixing = true;
             group.remove(digging);
             base = Math.min(base, digging.getY());
             stuck = false;
@@ -590,7 +764,6 @@ final class MiningJob implements Job {
             }
             wastedTrips = 0;
             target.progressed();
-            waiting = Pickup.DROP_TICKS;
             client.gui.hud.setOverlayMessage(Component.literal((items == null ? "Mined " : "") + now + " of " + amount + " " + name
                     + (now < amount && !queue.isEmpty() ? ", " + queue.size() + " lined up" : "")), false);
             return;
@@ -620,7 +793,7 @@ final class MiningJob implements Job {
         if (settling == 0) {
             return false;
         }
-        BlockPos last = pickup.last();
+        BlockPos last = broken;
         AABB column = new AABB(last).expandTowards(0, 12, 0).expandTowards(0, -2, 0);
         if (!player.level().getEntitiesOfClass(FallingBlockEntity.class, column).isEmpty()) {
             return true;

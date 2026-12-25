@@ -88,8 +88,8 @@ public class WalkerGameTest implements FabricClientGameTest {
             server("difficulty peaceful");
             scenarios();
         }
-        if (selected("ride terrain") || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("horseback terrain part " + i)) || selected("ocean terrain") || selected("dig terrain") || selected("walk terrain") || selected("deep terrain") || selected("far terrain") || selected("craft terrain") || selected("mine terrain")
-                || selected("build terrain") || selected("hunt terrain") || selectsPlaces()) {
+        if (selected("ride terrain") || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("horseback terrain part " + i)) || selected("ocean terrain") || selected("dig terrain") || selected("walk terrain") || selected("deep terrain") || selected("far terrain") || selected("craft terrain") || selected("mine terrain") || selected("expose terrain")
+                || selected("build terrain") || selected("hunt terrain") || selected("fish terrain") || selectsPlaces()) {
             runTerrain();
         }
         Drawing.enabled = true;
@@ -141,6 +141,9 @@ public class WalkerGameTest implements FabricClientGameTest {
             if (selected("craft terrain")) {
                 craftTerrain();
             }
+            if (selected("expose terrain")) {
+                exposeTerrain();
+            }
             if (selected("mine terrain")) {
                 mineTerrain();
             }
@@ -149,6 +152,9 @@ public class WalkerGameTest implements FabricClientGameTest {
             }
             if (selectsPlaces()) {
                 placeTerrain();
+            }
+            if (selected("fish terrain")) {
+                fishTerrain();
             }
             if (selected("hunt terrain")) {
                 huntTerrain();
@@ -1072,6 +1078,78 @@ public class WalkerGameTest implements FabricClientGameTest {
             server("effect clear @p");
             context.waitFor(c -> !PathwalkerClient.walker.active(), 1200);
             check("nothing is lined up any more", context.computeOnClient(c -> PathwalkerClient.walker.queue().isEmpty()));
+        });
+        scenario("mine without a pause", () -> {
+            int[] took = new int[2];
+            for (int i = 0; i < 2; i++) {
+                // All of it is in reach from the start.
+                fill(2, 1, -1, 2, 2, 1, "stone");
+                server("clear @p");
+                server("give @p minecraft:iron_pickaxe");
+                server("tp @p 0.5 101 0.5");
+                command("goto set breakpause " + (i == 0));
+                go("mine without a pause", "mine stone 6", 600);
+                took[i] = lastTicks;
+                check("six stones", carried("cobblestone") == 6);
+            }
+            command("goto set breakpause false");
+            check("quicker without the pause, " + took[1] + " instead of " + took[0], took[1] <= took[0] - 12);
+        });
+        scenario("mine only for what was asked", () -> {
+            fill(5, 1, -2, 5, 1, 2, "diamond_ore");
+            server("give @p minecraft:iron_pickaxe");
+            for (int z = -4; z <= 4; z += 4) {
+                server("summon minecraft:item 7.5 101 " + z + ".5 {Item:{id:\"minecraft:rotten_flesh\",count:1}}");
+            }
+            go("mine only for what was asked", "mine diamond_ore 5", 600);
+            check("five diamonds", carried("diamond") == 5);
+            check("two of the others stay, but " + carried("rotten_flesh") + " were picked up", carried("rotten_flesh") <= 1);
+        });
+        scenario("expose", () -> {
+            fill(-3, 1, -14, -3, 5, 14, "stone");
+            fill(-7, 1, 0, -7, 1, 0, "chest");
+            fill(-6, 1, 5, -6, 1, 5, "chest");
+            fill(-8, 2, -5, -8, 2, -4, "diamond_ore");
+            fill(-8, 3, -4, -8, 3, -4, "deepslate_diamond_ore");
+            command("expose chest");
+            command("expose diamond_ore");
+            context.waitTicks(200);
+            check("both chests", exposed("chest").equals(Set.of(new BlockPos(-7, Y + 1, 0), new BlockPos(-6, Y + 1, 5))));
+            check("ore of both kinds", exposed("diamond_ore").size() == 3);
+            check("two colors", new HashSet<>(PathwalkerClient.exposer.kinds().values()).size() == 2);
+            server("tp @p 4.5 101 0.5 90 10");
+            photo("expose-through-a-wall");
+            fill(-7, 1, 0, -7, 1, 0, "air");
+            fill(6, 1, 6, 6, 1, 6, "chest");
+            context.waitTicks(40);
+            check("the new one instead of the old one", exposed("chest").equals(Set.of(new BlockPos(6, Y + 1, 6), new BlockPos(-6, Y + 1, 5))));
+            go("walk while it is on", "goto pos 0 101 5", 200);
+            command("expose off chest");
+            check("only the ore is left", PathwalkerClient.exposer.kinds().keySet().equals(Set.of("minecraft:diamond_ore")));
+            command("expose off");
+            check("nothing is left", PathwalkerClient.exposer.kinds().isEmpty());
+        });
+        scenario("expose what is everywhere", () -> {
+            command("expose bedrock");
+            command("expose emerald_block");
+            context.waitTicks(200);
+            List<BlockPos> shown = context.computeOnClient(c -> PathwalkerClient.exposer.shown("minecraft:bedrock"));
+            check("no more than the most, but " + shown.size(), shown.size() == Exposer.MOST);
+            check("the nearest ones", shown.stream().allMatch(p -> p.closerThan(new BlockPos(0, Y, 0), 40)));
+            check("none of what isn't there", exposed("emerald_block").isEmpty());
+            command("expose off");
+        });
+        scenario("mine what is quick to get to", () -> {
+            // The nearest one is behind a wall that goes on for a long way.
+            fill(5, 0, -14, 5, 12, 12, "bedrock");
+            fill(7, 1, 0, 7, 1, 0, "iron_ore");
+            fill(-9, 1, 0, -9, 1, 0, "iron_ore");
+            server("give @p minecraft:iron_pickaxe");
+            go("mine what is quick to get to", "mine iron_ore 1", 600);
+            check("the one behind the wall stands", blocks("iron_ore", 7, 1, 0, 7, 1, 0) == 1);
+            server("clear @p minecraft:raw_iron");
+            go("mine behind a wall", "mine iron_ore 1", 900);
+            check("then that one too", carried("raw_iron") == 1);
         });
         scenario("mine a vein before the next one", () -> {
             fill(5, 1, 0, 7, 3, 3, "stone");
@@ -2264,6 +2342,101 @@ public class WalkerGameTest implements FabricClientGameTest {
             check("nothing was built", blocks("stone_bricks", -14, 1, -14, 14, 14, 14) == 0);
         });
 
+        scenario("fish in a pond", () -> {
+            fill(6, -3, -14, 14, 0, 14, "water");
+            server("give @p minecraft:dirt 9");
+            server("item replace entity @p inventory.5 with minecraft:fishing_rod");
+            command("wp add base 0 101 -9");
+            int before = items();
+            go("fish in a pond", "fish 6 return base", 9000);
+            at("fish in a pond", 0, Y + 1, -9);
+            check("caught six, but " + (items() - before), items() - before >= 6);
+            command("wp remove base");
+        });
+
+        scenario("fish in a small pool below a roof", () -> {
+            fill(-14, 4, -14, 14, 4, 14, "stone");
+            fill(-3, 1, -7, 3, 3, -7, "stone");
+            fill(4, 0, 3, 5, 0, 5, "water");
+            server("give @p minecraft:fishing_rod");
+            int before = items();
+            go("fish in a small pool", "fish 2", 9000);
+            check("caught two, but " + (items() - before), items() - before >= 2);
+        });
+
+        scenario("fish behind the inventory", () -> {
+            fill(6, -3, -14, 14, 0, 14, "water");
+            server("give @p minecraft:fishing_rod");
+            behind(() -> new InventoryScreen(Minecraft.getInstance().player));
+            int before = items();
+            go("fish behind the inventory", "fish 2", 5000);
+            check("caught two behind the inventory, but " + (items() - before), items() - before >= 2);
+            context.setScreen(() -> null);
+        });
+
+        scenario("fish until something runs out", () -> {
+            fill(6, -3, -14, 14, 0, 14, "water");
+            server("give @p minecraft:fishing_rod[damage=62]");
+            server("give @p minecraft:fishing_rod[damage=60,custom_name=\"Old Faithful\"]");
+            int before = items();
+            go("fish until the rod breaks", "fish", 5000);
+            check("the plain rod is gone and the other one is not", carried("fishing_rod") >= 1);
+            check("caught two before it broke, but " + (items() + 1 - before), items() + 1 - before >= 2);
+            server("clear @p");
+            server("give @p minecraft:fishing_rod");
+            for (int i = 0; i < 35; i++) {
+                server("give @p minecraft:dirt 64");
+            }
+            go("fish until the inventory is full", "fish", 5000);
+            check("still has the dirt", carried("dirt") == 35 * 64);
+        });
+
+        scenario("no fishing without a rod", () -> {
+            command("fish");
+            check("needs a rod", context.computeOnClient(c -> !PathwalkerClient.walker.active()));
+        });
+
+        for (String mob : List.of("zombie", "skeleton", "creeper", "spider", "drowned")) {
+            scenario("fish and fight a " + mob, () -> {
+                night();
+                fill(6, -3, -13, 13, 0, 13, "water");
+                server("give @p minecraft:fishing_rod");
+                server("give @p minecraft:iron_sword");
+                server("item replace entity @p armor.chest with minecraft:iron_chestplate");
+                String more = mob.equals("skeleton") ? " {equipment:{mainhand:{id:\"minecraft:bow\"}}}" : "";
+                server("summon minecraft:" + mob + " -10 101 6" + more);
+                server("summon minecraft:" + mob + " -10 101 -6" + more);
+                server("summon minecraft:cow -3 101 3");
+                int before = items();
+                fight("fish and fight a " + mob, "fish 4", 9000);
+                check("no " + mob + " is left", mobs(mob) == 0);
+                check("the cow lives", mobs("cow") == 1);
+                check("caught four with a " + mob + ", but " + (items() - before), items() - before >= 4);
+            });
+        }
+
+        scenario("fish without a sword", () -> {
+            night();
+            fill(6, -3, -13, 13, 0, 13, "water");
+            server("give @p minecraft:fishing_rod");
+            server("item replace entity @p armor.chest with minecraft:iron_chestplate");
+            server("summon minecraft:zombie -10 101 6 {IsBaby:0b}");
+            fight("fish without a sword", "fish 3", 9000);
+            check("no zombie is left", mobs("zombie") == 0);
+        });
+
+        scenario("fish and leave the calm alone", () -> {
+            night();
+            fill(6, -3, -13, 13, 0, 13, "water");
+            server("give @p minecraft:fishing_rod");
+            server("give @p minecraft:iron_sword");
+            server("summon minecraft:zombified_piglin -3 101 3 {IsBaby:0b}");
+            server("summon minecraft:villager -3 101 -3");
+            server("summon minecraft:wolf -4 101 0");
+            go("fish and leave the calm alone", "fish 3", 9000);
+            check("nobody was harmed", mobs("zombified_piglin") == 1 && mobs("villager") == 1 && mobs("wolf") == 1);
+        });
+
         scenario("hunt cows and return", () -> {
             meadow();
             pen();
@@ -2721,6 +2894,32 @@ public class WalkerGameTest implements FabricClientGameTest {
         });
     }
 
+    /** How long it takes to light up blocks in ordinary generated terrain. */
+    private void exposeTerrain() {
+        server("tp @p " + ground());
+        context.waitTicks(100);
+        for (String name : List.of("chest", "iron_ore", "stone")) {
+            command("expose " + name);
+            long[] times = new long[300];
+            for (int i = 0; i < times.length; i++) {
+                times[i] = context.computeOnClient(c -> {
+                    long begin = System.nanoTime();
+                    PathwalkerClient.exposer.tick(c);
+                    return System.nanoTime() - begin;
+                });
+                context.waitTick();
+            }
+            java.util.Arrays.sort(times);
+            PathwalkerClient.LOGGER.info("SCENARIO expose {} took {} us per tick, {} us in the slowest", name, times[150] / 1000, times[299] / 1000);
+            check(name + " is quick enough to look for", times[150] < 10_000_000);
+            context.runOnClient(c -> PathwalkerClient.exposer.shown("minecraft:" + name).stream()
+                    .min(Comparator.comparingDouble(p -> p.distSqr(c.player.blockPosition())))
+                    .ifPresent(p -> Walker.face(c.player, Vec3.atCenterOf(p))));
+            photo("expose-" + name);
+            command("expose off");
+        }
+    }
+
     /** Mining in ordinary generated terrain, some of it out of sight, and the way back up. */
     private void mineTerrain() {
         server("gamemode survival @p");
@@ -2874,6 +3073,47 @@ public class WalkerGameTest implements FabricClientGameTest {
             server("kill @e[type=minecraft:donkey]");
             context.waitTicks(10);
         }
+    }
+
+    /** Finds water in ordinary generated terrain and fishes there through a night with monsters. */
+    private void fishTerrain() {
+        String ground = ground();
+        server("gamemode survival @p");
+        server("tp @p " + ground);
+        context.waitTicks(100);
+        server("give @p minecraft:fishing_rod");
+        int before = items();
+        go("fish terrain by day", "fish 10", 15000);
+        check("caught ten by day, but " + (items() - before), items() - before >= 10);
+        server("tp @p " + ground);
+        server("give @p minecraft:iron_sword");
+        for (String part : List.of("head:helmet", "chest:chestplate", "legs:leggings", "feet:boots")) {
+            server("item replace entity @p armor." + part.split(":")[0] + " with minecraft:iron_" + part.split(":")[1]);
+        }
+        server("give @p minecraft:cooked_beef 16");
+        server("gamerule minecraft:advance_time false");
+        server("time set midnight");
+        server("difficulty normal");
+        int night = items();
+        fight("fish terrain by night", "fish 15", 25000);
+        check("caught fifteen by night, but " + (items() - night), items() - night >= 10);
+        server("tp @p " + ground);
+        server("effect give @p minecraft:instant_health 1 5");
+        boolean[] thrown = {false};
+        watch = () -> {
+            BlockPos bobber = context.computeOnClient(c -> c.player.fishing != null && c.player.fishing.isInWater() ? c.player.fishing.blockPosition() : null);
+            if (!thrown[0] && bobber != null) {
+                thrown[0] = true;
+                server("summon minecraft:drowned " + bobber.getX() + " " + (bobber.getY() - 1) + " " + bobber.getZ()
+                        + " {equipment:{mainhand:{id:\"minecraft:trident\"}}}");
+            }
+        };
+        // It may give up at low health, but it has to get away alive.
+        run("fish terrain near a trident", "fish 5", 15000);
+        check("fish terrain near a trident was survived", lowestHealth > 0);
+        watch = null;
+        check("a drowned was there", thrown[0]);
+        server("difficulty peaceful");
     }
 
     /** Across a real ocean, further than what is loaded, by swimming and by boat. */
@@ -3249,6 +3489,10 @@ public class WalkerGameTest implements FabricClientGameTest {
     }
 
     /** Takes a picture for a person to look at, when asked for with -Pphotos. */
+    private Set<BlockPos> exposed(String name) {
+        return context.computeOnClient(c -> Set.copyOf(PathwalkerClient.exposer.shown("minecraft:" + name)));
+    }
+
     private void photo(String name) {
         if (PHOTOS) {
             boolean before = Drawing.enabled;
@@ -3607,6 +3851,17 @@ public class WalkerGameTest implements FabricClientGameTest {
             for (int slot = 0; slot < 36; slot++) {
                 var stack = c.player.getInventory().getItem(slot);
                 count += stack.getItem().toString().equals("minecraft:" + item) ? stack.getCount() : 0;
+            }
+            return count;
+        });
+    }
+
+    /** How many items of any kind the player carries. */
+    private int items() {
+        return context.computeOnClient(c -> {
+            int count = 0;
+            for (int slot = 0; slot < 36; slot++) {
+                count += c.player.getInventory().getItem(slot).getCount();
             }
             return count;
         });

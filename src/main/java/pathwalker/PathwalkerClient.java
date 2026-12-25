@@ -12,6 +12,7 @@ public final class PathwalkerClient implements ClientModInitializer {
     static Config config;
     static Walker walker;
     static Waypoints waypoints;
+    static final Exposer exposer = new Exposer();
 
     @Override
     public void onInitializeClient() {
@@ -25,11 +26,14 @@ public final class PathwalkerClient implements ClientModInitializer {
                     CraftCommand.register(dispatcher, config, walker, waypoints);
                     BuildCommand.register(dispatcher, config, walker, waypoints);
                     HuntCommand.register(dispatcher, config, walker, waypoints);
+                    FishCommand.register(dispatcher, config, walker, waypoints);
                     ChestCommands.register(dispatcher, walker, waypoints);
                     GuardCommand.register(dispatcher, config);
+                    ExposeCommand.register(dispatcher, exposer);
                     WaypointCommand.register(dispatcher, walker, waypoints);
                 });
         ClientTickEvents.START_CLIENT_TICK.register(new Deaths(walker, waypoints)::tick);
         ClientTickEvents.START_CLIENT_TICK.register(walker::tick);
+        ClientTickEvents.START_CLIENT_TICK.register(exposer::tick);
     }
 }

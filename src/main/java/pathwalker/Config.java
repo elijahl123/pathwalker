@@ -53,6 +53,8 @@ public final class Config {
     public double breakCost = 1;
     /** Count more for breaking blocks when the tool for it is worn. */
     public boolean wearCost = true;
+    /** Wait for a moment after every block, as the game has it. Without that only in a world of the player's own. */
+    public boolean breakPause = false;
     /** Light up dark places while mining. */
     public boolean torches = true;
     /** How many blocks to line up at a time while mining. A tree always counts as one. */

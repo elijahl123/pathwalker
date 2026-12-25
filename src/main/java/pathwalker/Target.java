@@ -147,9 +147,7 @@ interface Target {
         private static final int MUCH_NEARER = 8;
         /** The feet can be this far below a block that is broken from right under it. */
         private static final int MAX_DEPTH = 5;
-        /** Something close by that can't be reached within this many positions is not worth the search. */
         private static final int MAX_AVOID = 12;
-        private static final int GROUP_NODES = 20_000;
         private final String name;
         private final Predicate<BlockState> matcher;
         private final Predicate<Pos> usable;
@@ -163,6 +161,7 @@ interface Target {
         /** Whether they are so close by that a long search for a way isn't worth it. */
         private boolean near;
         private boolean grouped;
+        private int limit;
         /** Places from which nothing of the group could be broken. */
         private final Set<Pos> avoid = new HashSet<>();
         private SeedSearch seedSearch;
@@ -208,7 +207,12 @@ interface Target {
         }
 
         private Goal touching(LocalPlayer player) {
-            return new Goal.Touching(found, found.stream().map(p -> depth(player, p)).toList(), grouped ? avoid : Set.of());
+            return touching(player, found, grouped ? avoid : Set.of());
+        }
+
+        /** Where to stand to break any one of these. */
+        Goal touching(LocalPlayer player, List<Pos> blocks, Set<Pos> avoid) {
+            return new Goal.Touching(blocks, blocks.stream().map(p -> depth(player, p)).toList(), avoid);
         }
 
         /** How far below a block the feet may be to break it, when there is only air or more of the same in between. */
@@ -233,9 +237,11 @@ interface Target {
         /**
          * Sets the blocks to go for before any others.
          *
-         * @param near whether to give them up when there is no short way
+         * @param limit how many positions to search at most before giving them up, or 0 to go to them from any distance
          */
-        void prefer(List<Pos> group, boolean near) {
+        void prefer(List<Pos> group, int limit) {
+            boolean near = limit > 0;
+            this.limit = limit;
             this.group = group;
             this.near = near;
             grouped = near && !group.isEmpty();
@@ -248,7 +254,7 @@ interface Target {
         }
 
         public int limit() {
-            return grouped ? GROUP_NODES : 0;
+            return grouped ? limit : 0;
         }
 
         public boolean isWary() {
@@ -436,6 +442,11 @@ interface Target {
         }
 
         public boolean moved(LocalPlayer player) {
+            return isGone(item, plannedAt);
+        }
+
+        /** Whether an item isn't where the way leads any more. */
+        private static boolean isGone(ItemEntity item, Pos plannedAt) {
             // One that a stream carries off is followed a little at a time.
             return !item.isAlive() || !Creature.at(item).equals(plannedAt) && item.onGround()
                     || item.isInWater() && item.distanceToSqr(plannedAt.x() + 0.5, item.getY(), plannedAt.z() + 0.5) > DRIFT * DRIFT;
@@ -447,6 +458,94 @@ interface Target {
 
         public AABB marker(LocalPlayer player, Path path) {
             return item.getBoundingBox();
+        }
+    }
+
+    /** The nearest of several items on the ground, or a block to break when that is quicker to get to. */
+    final class Gather implements Target {
+        private static final int MOST = 16;
+        private final List<ItemEntity> items;
+        private final Predicate<ItemEntity> stubborn;
+        /** The blocks, or null for only the items. */
+        private final Block blocks;
+        /** The item that the way leads to, and where it was. Null when it leads to a block. */
+        private ItemEntity headed;
+        private Pos plannedAt;
+
+        /**
+         * @param items    the nearest first
+         * @param stubborn those to stand right on rather than next to
+         */
+        Gather(List<ItemEntity> items, Predicate<ItemEntity> stubborn, Block blocks) {
+            this.items = List.copyOf(items.subList(0, Math.min(MOST, items.size())));
+            this.stubborn = stubborn;
+            this.blocks = blocks;
+        }
+
+        /** The item that the way led to, or null. */
+        ItemEntity headed() {
+            return headed;
+        }
+
+        boolean isMixed() {
+            return blocks != null;
+        }
+
+        List<ItemEntity> left() {
+            return items.stream().filter(ItemEntity::isAlive).toList();
+        }
+
+        public boolean mayPlace() {
+            return blocks != null && blocks.mayPlace();
+        }
+
+        public int limit() {
+            return blocks == null ? 0 : blocks.limit();
+        }
+
+        public boolean isWary() {
+            return true;
+        }
+
+        public Predicate<BlockState> keep() {
+            return blocks == null ? state -> false : blocks.keep();
+        }
+
+        public String name() {
+            return blocks == null ? "the dropped items" : blocks.name() + " or dropped items";
+        }
+
+        private Goal goal(ItemEntity item) {
+            Pos at = Creature.at(item);
+            return stubborn.test(item) ? new Goal.At(at) : new Goal.PickUp(at);
+        }
+
+        public Goal locate(LocalPlayer player) {
+            headed = null;
+            List<Goal> goals = new ArrayList<>(left().stream().map(this::goal).toList());
+            Goal block = blocks == null ? null : blocks.locate(player);
+            if (block != null) {
+                goals.add(block);
+            }
+            return goals.isEmpty() ? null : new Goal.First(goals);
+        }
+
+        /** Called with where the way leads. */
+        void planned(Pos end) {
+            headed = left().stream().filter(item -> goal(item).reached(end.x(), end.y(), end.z())).findFirst().orElse(null);
+            plannedAt = headed == null ? null : Creature.at(headed);
+        }
+
+        public boolean moved(LocalPlayer player) {
+            return headed != null ? Drop.isGone(headed, plannedAt) : blocks != null && blocks.moved(player);
+        }
+
+        public boolean isWaiting(LocalPlayer player) {
+            return headed != null && headed.isAlive() && player.isInWater();
+        }
+
+        public AABB marker(LocalPlayer player, Path path) {
+            return headed != null ? headed.getBoundingBox() : blocks == null ? null : blocks.marker(player, path);
         }
     }
 

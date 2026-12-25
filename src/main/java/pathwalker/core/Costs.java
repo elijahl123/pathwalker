@@ -20,6 +20,8 @@ public final class Costs {
     public static final double DOOR = 6;
     /** Turning to a block and starting on it, on top of the break time itself. */
     public static final double BREAK_EXTRA = 6;
+    /** The part of that which is the game's pause after every block. */
+    public static final double BREAK_PAUSE = 5;
     /** Sneaking to the edge and putting a block there. Enough to make a short way round better than using up blocks. */
     public static final double BRIDGE = 26;
     /** Jumping up and putting a block underneath. */

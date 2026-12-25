@@ -55,6 +55,7 @@ public class Search {
     private int[] heap = new int[1024];
     private int heapSize;
 
+    private final double breakExtra;
     private double digFactor = 1;
     private int current;
     private int closest;
@@ -77,6 +78,7 @@ public class Search {
         this.skills = skills;
         this.maxNodes = maxNodes;
         this.greed = greed;
+        breakExtra = Costs.BREAK_EXTRA - (skills.pause() ? 0 : Costs.BREAK_PAUSE);
         columns = new Columns(world);
         shortestCrossing = shortestCrossing(skills.parkour());
         Pos place = goal.place(start);
@@ -164,6 +166,11 @@ public class Search {
             return build(closest, false);
         }
         return null;
+    }
+
+    /** About how many ticks the way takes, or infinite when none was found. */
+    public double cost() {
+        return status == Status.FOUND ? g[current] : INF;
     }
 
     private Path build(int node, boolean complete) {
@@ -506,7 +513,7 @@ public class Search {
     }
 
     private double effort(Cell c) {
-        return (c.breakTicks() * digFactor + Costs.BREAK_EXTRA) * c.effort();
+        return (c.breakTicks() * digFactor + breakExtra) * c.effort();
     }
 
     final Cell cell(int x, int y, int z) {

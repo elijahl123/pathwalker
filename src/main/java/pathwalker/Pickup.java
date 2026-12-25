@@ -7,6 +7,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
@@ -26,19 +27,22 @@ final class Pickup {
     private final Walker walker;
     private final int radius;
     private final int below;
+    private final Predicate<Item> wanted;
     private final List<BlockPos> places = new ArrayList<>();
     private final Map<Integer, Integer> trips = new HashMap<>();
     private ItemEntity current;
 
     Pickup(Walker walker) {
-        this(walker, RADIUS, 0);
+        this(walker, RADIUS, 0, item -> true);
     }
 
     /**
      * @param radius how far from the places to look
      * @param below  how much further to look below them, for what falls from high up
+     * @param wanted which items to pick up, and to say something about when there is no room for them
      */
-    Pickup(Walker walker, int radius, int below) {
+    Pickup(Walker walker, int radius, int below, Predicate<Item> wanted) {
+        this.wanted = wanted;
         this.below = below;
         this.walker = walker;
         this.radius = radius;
@@ -46,10 +50,6 @@ final class Pickup {
 
     void add(BlockPos place) {
         places.add(place);
-    }
-
-    BlockPos last() {
-        return places.get(places.size() - 1);
     }
 
     boolean isEmpty() {
@@ -62,14 +62,35 @@ final class Pickup {
 
     /** Sets off to the nearest dropped item. False when there is none left to pick up. */
     boolean travel(Minecraft client, LocalPlayer player) {
-        current = drops(player, true).stream().filter(item -> trips.getOrDefault(item.getId(), 0) < MAX_TRIPS)
-                .min(Comparator.comparingDouble(item -> item.distanceToSqr(player))).orElse(null);
-        if (current == null) {
+        List<ItemEntity> open = open(player);
+        if (open.isEmpty()) {
             return false;
         }
-        int tries = trips.merge(current.getId(), 1, Integer::sum);
-        walker.travel(client, new Target.Drop(current, tries > 1));
+        current = open.get(0);
+        walker.travel(client, new Target.Drop(current, isStubborn(current)));
+        tried(current);
         return true;
+    }
+
+    /** The items that are still worth going to, the nearest first. */
+    List<ItemEntity> open(LocalPlayer player) {
+        return drops(player, true).stream().filter(item -> trips.getOrDefault(item.getId(), 0) < MAX_TRIPS)
+                .sorted(Comparator.comparingDouble(item -> item.distanceToSqr(player))).toList();
+    }
+
+    /** Whether it was not picked up from next to it. */
+    boolean isStubborn(ItemEntity item) {
+        return trips.getOrDefault(item.getId(), 0) > 0;
+    }
+
+    /** Counts a trip to this item. */
+    void tried(ItemEntity item) {
+        trips.merge(item.getId(), 1, Integer::sum);
+    }
+
+    /** There is no way to these. */
+    void giveUp(List<ItemEntity> items) {
+        items.forEach(item -> trips.put(item.getId(), MAX_TRIPS));
     }
 
     /** The last trip did not get there. */
@@ -89,13 +110,17 @@ final class Pickup {
     }
 
     private Set<ItemEntity> drops(LocalPlayer player, boolean fitting) {
-        Inventory inventory = player.getInventory();
         Set<ItemEntity> items = new HashSet<>();
         for (BlockPos p : places) {
             items.addAll(player.level().getEntitiesOfClass(ItemEntity.class, new AABB(p).inflate(radius).expandTowards(0, -below, 0),
-                    item -> item.isAlive() && fitting == (inventory.getFreeSlot() >= 0
-                            || inventory.getSlotWithRemainingSpace(item.getItem()) >= 0)));
+                    item -> item.isAlive() && wanted.test(item.getItem().getItem()) && fitting == fits(player, item)));
         }
         return items;
+    }
+
+    /** Whether there is room in the inventory for at least a part of this. */
+    static boolean fits(LocalPlayer player, ItemEntity item) {
+        Inventory inventory = player.getInventory();
+        return inventory.getFreeSlot() >= 0 || inventory.getSlotWithRemainingSpace(item.getItem()) >= 0;
     }
 }

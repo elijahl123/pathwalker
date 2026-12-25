@@ -92,6 +92,37 @@ public interface Goal {
         }
     }
 
+    /** Whatever is reached first. */
+    record First(List<Goal> goals) implements Goal {
+        public First {
+            goals = List.copyOf(goals);
+            if (goals.isEmpty()) {
+                throw new IllegalArgumentException("no goals");
+            }
+        }
+
+        public Pos place(Pos from) {
+            return goals.get(0).place(from);
+        }
+
+        public boolean reached(int x, int y, int z) {
+            for (Goal g : goals) {
+                if (g.reached(x, y, z)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public double estimate(int x, int y, int z) {
+            double best = Double.POSITIVE_INFINITY;
+            for (Goal g : goals) {
+                best = Math.min(best, g.estimate(x, y, z));
+            }
+            return best;
+        }
+    }
+
     /** Feet in any one of these blocks. */
     record AnyOf(List<Pos> targets) implements Goal {
         public AnyOf {
@@ -181,6 +212,25 @@ public interface Goal {
 
         public double estimate(int x, int y, int z) {
             return Math.max(0, travel(target.x() - x, target.y() - y, target.z() - z) - radius * Costs.WALK);
+        }
+    }
+
+    /** Anywhere that is at least this far from a position. */
+    record Away(Pos from, double radius) implements Goal {
+        public Pos place(Pos position) {
+            return position;
+        }
+
+        public boolean reached(int x, int y, int z) {
+            return Math.hypot(x - from.x(), z - from.z()) >= radius;
+        }
+
+        public boolean needsAir() {
+            return true;
+        }
+
+        public double estimate(int x, int y, int z) {
+            return Math.max(0, radius - Math.hypot(x - from.x(), z - from.z())) * Costs.WALK;
         }
     }
 

@@ -102,6 +102,7 @@ final class GotoCommand {
                                     changed(c);
                                     return tell(c.getSource(), "breakcost is now " + config.breakCost + ".");
                                 })))
+                        .then(toggle("breakpause", c -> c.breakPause, (c, v) -> c.breakPause = v))
                         .then(toggle("wearcost", c -> c.wearCost, (c, v) -> c.wearCost = v))
                         .then(toggle("pauseonscreen", c -> c.pauseOnScreen, (c, v) -> c.pauseOnScreen = v))
                         .then(toggle("avoid", c -> c.avoid, (c, v) -> c.avoid = v))

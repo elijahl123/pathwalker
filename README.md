@@ -10,7 +10,7 @@ and up. It also rides horses and rows boats.
 1. Use Fabric Loader 0.20.1 or newer for Minecraft 26.4.1.
 2. Put Fabric API for 26.4.1 (built against 0.170.1+26.4.1) in your `mods` folder:
    https://modrinth.com/mod/fabric-api/versions
-3. Put `pathwalker-mc26.4.1-1.10.0.jar` in the same folder and start the Fabric profile.
+3. Put `pathwalker-mc26.4.1-1.25.0.jar` in the same folder and start the Fabric profile.
 
 The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Application Support/minecraft` on macOS.
 
@@ -34,6 +34,13 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/hunt zombie 5` | Find and kill 5 of a mob and pick up the drops |
 | `/hunt cow 3 return home` | The same, then walk to the waypoint `home` |
 | `/hunt stop` | Take back control |
+| `/fish` | Fish until you stop it, and fight monsters that come near |
+| `/fish 10` | The same, until 10 things are caught |
+| `/fish 10 return home` | The same, then walk to the waypoint `home`. `/fish return home` works too |
+| `/fish stop` | Take back control |
+| `/expose chest` | Light up all chests in the loaded land, also through walls. Tags such as `#minecraft:logs` work too |
+| `/expose off`, `/expose off chest` | Stop lighting up everything, or only one of them |
+| `/expose` | List what is lit up |
 | `/putaway home` | Put everything but your hotbar into the chests in the protected area around `home` |
 | `/sortchests home` | Sort what is in those chests |
 | `/craft stone_pickaxe` | Craft an item. Gets the materials that are missing, or tells you which it can't get |
@@ -65,6 +72,7 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/guard on`, `/guard off` | Hit hostile mobs that come within reach with your sword. Off by default |
 | `/guard radius 2` | How close they may come, 1 to 3 blocks. 3 is the default and as far as a player can hit |
 | `/goto set batch 8` | Line up 8 blocks at a time while mining. 1 to 64, 16 by default |
+| `/goto set breakpause true` | Wait for a quarter of a second after each block, as the game does. Always so on servers and in worlds open to LAN |
 | `/goto set breaking false` | Turn digging off completely |
 | `/goto set containers false` | Allow breaking chests, furnaces, beds and similar (protected by default) |
 | `/goto set sprint false` | Walk only, which also turns parkour off |
@@ -237,8 +245,9 @@ inventory is full, and then it still returns to the waypoint. It does not return
 
 It mines in batches. Before it sets off it lines up as many as 16 blocks that are close together, and breaks no others of
 that kind until these are done. Yellow boxes show them through walls, and the one it is breaking is pink. It takes the batch
-with the least walking for each block, so a vein comes before a single block that is up to 8 blocks closer. No batch has more
-blocks than you still need. `/goto set batch 8` changes the size, from 1 to 64. A tree always counts as one batch, whatever
+with the least walking for each block, so a vein comes before a single block that is up to 8 blocks closer. It looks for the
+real way to as many as three batches in different places, so one behind a lake or thick rock comes after one that is quicker
+to get to. No batch has more blocks than you still need. `/goto set batch 8` changes the size, from 1 to 64. A tree always counts as one batch, whatever
 its size, and it goes to the nearest one.
 
 Once it has begun a vein, it lines up the rest of it, also across corners, before anything else, unless it has enough or
@@ -246,6 +255,13 @@ can't get to it. It may still dig through other blocks on the way, which are ora
 on, it digs up some dirt nearby first.
 
 If something much closer comes into sight on the way, it goes there instead.
+
+What drops is picked up along the way: after each block it goes to the next block or the next item, whichever is quicker to
+get to, and leaves nothing further than 8 blocks behind. Under a tree it picks everything up after the cutting. It does not
+go for items that you didn't ask for, though you still pick up those you walk over.
+
+Minecraft makes you wait for about a quarter of a second after each block you break. In your own single player world the mod
+leaves that out whenever it digs, which is faster than you could dig by hand. `/goto set breakpause true` brings the wait back.
 
 It leaves blocks that touch lava, that would drop you further than `maxfall`, or that would bring sand down on your head.
 Blocks on the never-break list are never mined.
@@ -273,6 +289,36 @@ Mobs with a name, on a lead or tame, young animals, and animals in protected are
 walks around to look for one, up to 48 times 80 blocks or as far as `/goto set range` allows. When it finds no more, it
 still returns to the waypoint. With 5 hearts or fewer and nothing dangerous near, it waits for you to heal if you are fed well
 enough. At 3 hearts it stops where it is and does not return, so watch it at night.
+
+## Fishing
+
+`/fish` needs a fishing rod in your inventory. It casts from where you stand if there is open water in front of you, where
+treasure can bite, and otherwise walks to a better place at the shore within 64 blocks or looks further away. Where
+there is only a small pool, it uses that. A catch counts whether it is a fish, treasure or junk, and what lands short of you is
+picked up. Fish bite about half as often without open sky above the water.
+
+It fights monsters that it can see within 5 blocks, creepers within 7, and those that shoot within 8, as well as anything that
+hurts you, and then goes back to fishing. Animals, villagers and pets are left alone, and so are endermen, zombified
+piglins and others that only defend themselves, until they attack. It does not swim after monsters. When one attacks
+from the water, such as a drowned with a trident, it gets away and fishes somewhere else. A trident takes up to 4 hearts even
+in iron armor, so that can go wrong. As with `/hunt`, wear armor and carry a sword at night, and note that it stops at 3 hearts.
+
+It ends early when your inventory is full or no rod is left. Plain rods are used until they break. Rods that are enchanted or
+have a name are put away with 5 uses left, and the one with the most enchantment levels is used first.
+
+## Lighting up blocks
+
+`/expose diamond_ore` draws a bright box around every block of that kind, which you can see through walls. Far away the boxes are drawn larger
+than the block, so that you can still spot them. Naming an
+ore also lights up its deepslate kind. You can light up several kinds at once, each in its own color, and it goes on
+until you use `/expose off` or quit the game. It works while you play and while the mod is in control.
+
+It covers all the land that is loaded, which goes about as far as your render distance, and follows you as you move. New blocks near you light
+up within half a second and further away within a few seconds. Of something very common it lights up only the nearest 1000. When it has looked everywhere it tells
+you how many there are and where the nearest one is.
+
+It only shows blocks, so a chest in a minecart does not light up. Many servers forbid seeing through walls, so ask before
+you use it on one.
 
 ## Crafting
 

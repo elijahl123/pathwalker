@@ -50,6 +50,7 @@ import pathwalker.core.Pos;
 import pathwalker.core.Search;
 import pathwalker.core.Skills;
 import pathwalker.core.Step;
+import pathwalker.mixin.MultiPlayerGameModeAccessor;
 
 /**
  * Follows paths by pressing the same movement and attack keys the player would. Runs at the start of each client
@@ -635,15 +636,29 @@ final class Walker {
                 && skills.maxFall() <= config.maxFall && player.getHealth() >= HEALTHY && !(target instanceof Target.Perch);
     }
 
-    private Skills skills(LocalPlayer player) {
+    private Skills skills(LocalPlayer player, Target target) {
         Mount mount = Riding.mount(player);
         if (mount != null) {
             return new Skills(mount, Set.copyOf(refused)::contains);
         }
         boolean unhurt = player.getAbilities().invulnerable;
-        return new Skills(unhurt ? 100 : config.maxFall, config.bucket && !unhurt && BucketLanding.ready(player),
+        Skills all = new Skills(unhurt ? 100 : config.maxFall, config.bucket && !unhurt && BucketLanding.ready(player),
                 canParkour(player) && failures < CAREFUL_FAILURES, air(player), Set.copyOf(refused)::contains,
                 target.mayPlace() ? Scaffold.count(player, config, this::reserved) : 0, config.boat && boating.isReady(player));
+        return hasBreakPause() ? all : all.withoutPause();
+    }
+
+    /** Whether the game's pause after every block is to be kept. Others may be playing in a world that is not the player's own. */
+    private boolean hasBreakPause() {
+        Minecraft client = Minecraft.getInstance();
+        return config.breakPause || !client.hasSingleplayerServer() || client.getSingleplayerServer().isPublished();
+    }
+
+    /** A search from where the player is, only to learn how long the way to a target would take. */
+    SearchTask scout(LocalPlayer player, Target to, Goal goal, int maxNodes) {
+        WorldView from = survey(player, to);
+        Skills now = skills(player, to);
+        return new SearchTask(from, startOf(player, from, now), goal, false, now, maxNodes, 1);
     }
 
     /** What is needed for the job is only placed when there is no other way. The job gets more of it later. */
@@ -685,9 +700,9 @@ final class Walker {
             if (!player.onGround() && !player.isInWater() && !player.onClimbable() && !player.isPassenger()) {
                 return;
             }
-            view = survey(player);
-            skills = skills(player);
-            Pos start = startOf(player);
+            view = survey(player, target);
+            skills = skills(player, target);
+            Pos start = startOf(player, view, skills);
             boolean close = goal.estimate(start.x(), start.y(), start.z()) < CLOSE;
             int most = target.limit() > 0 ? target.limit() : close ? CLOSE_NODES : MAX_NODES;
             climbing = !climbed && skills.mount() == null && target.limit() == 0 && isBuried(start, goal.place(start));
@@ -706,7 +721,7 @@ final class Walker {
         }
         if (search.status() == Search.Status.LIMIT && target.limit() == 0 && search.maxNodes() == CLOSE_NODES
                 && search.expanded() >= CLOSE_NODES) {
-            search = new SearchTask(view, startOf(player), goal, false, skills, MAX_NODES, GREED);
+            search = new SearchTask(view, startOf(player, view, skills), goal, false, skills, MAX_NODES, GREED);
             return;
         }
         if (search.status() == Search.Status.NO_PATH && !search.sawUnloaded() && !spending && target.mayPlace() && skills.mount() == null
@@ -718,8 +733,9 @@ final class Walker {
         if (isStranded(player)) {
             // A few hearts at most, and better than staying up there.
             PathwalkerClient.LOGGER.info("Stuck at {}, so falls of {} blocks are fine", player.position(), config.maxFall + DEEPER);
-            skills = new Skills(config.maxFall + DEEPER, skills.bucket(), skills.parkour(), skills.maxSubmerged(), skills.refused(), skills.blocks(), skills.boat());
-            search = new SearchTask(view, startOf(player), goal, false, skills, search.maxNodes(), 1);
+            Skills deeper = new Skills(config.maxFall + DEEPER, skills.bucket(), skills.parkour(), skills.maxSubmerged(), skills.refused(), skills.blocks(), skills.boat());
+            skills = skills.pause() ? deeper : deeper.withoutPause();
+            search = new SearchTask(view, startOf(player, view, skills), goal, false, skills, search.maxNodes(), 1);
             return;
         }
         Path found = search.path();
@@ -869,8 +885,8 @@ final class Walker {
             if (dodging && !rejoining) {
                 return;
             }
-            aheadSkills = skills(player);
-            aheadView = survey(player);
+            aheadSkills = skills(player, target);
+            aheadView = survey(player, target);
             ahead = new SearchTask(aheadView, steps.get(start).pos(), goal, false, aheadSkills, MAX_NODES, GREED);
         }
         if (!ahead.work(AHEAD_NANOS)) {
@@ -965,7 +981,7 @@ final class Walker {
     }
 
     /** The world for a new search, with the monsters that are there now. */
-    private WorldView survey(LocalPlayer player) {
+    private WorldView survey(LocalPlayer player, Target target) {
         // On a hunt there is no keeping away, and a short trip with a limit must not use that up on detours.
         risks = config.avoid && !(job instanceof HuntJob) && target.isWary() ? Risks.around(player) : Risks.NONE;
         return look(player, target.keep()).avoiding(risks, level.getGameTime() < flowingUntil);
@@ -1498,6 +1514,9 @@ final class Walker {
 
     private void strike(Minecraft client, LocalPlayer player, BlockHitResult hit) {
         striking = true;
+        if (!hasBreakPause()) {
+            ((MultiPlayerGameModeAccessor) client.gameMode).pathwalker$setDestroyDelay(0);
+        }
         if (client.gui.screen() == null) {
             // Closing a screen keeps the game from hitting anything until the key has been up for a moment.
             client.missTime = 0;
@@ -1762,7 +1781,7 @@ final class Walker {
     }
 
     /** Like {@link #feet}, but when standing on a block's edge with the centre over a drop, uses that block. */
-    private Pos startOf(LocalPlayer player) {
+    private static Pos startOf(LocalPlayer player, WorldView view, Skills skills) {
         if (skills.mount() != null) {
             return Riding.at(Riding.horse(player), view, skills.mount());
         }

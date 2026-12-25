@@ -140,6 +140,10 @@ final class SearchTask {
         return search.maxNodes();
     }
 
+    double cost() {
+        return search.cost();
+    }
+
     Path path() {
         return search.path();
     }
