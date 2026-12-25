@@ -61,6 +61,7 @@ final class SupplyJob implements Job {
     private boolean noFurnace;
     private BlockPos ownTable;
     private String announced = "";
+    private Consumer<SmeltingJob.Load> leave;
 
     SupplyJob(Walker walker, Config config, Waypoints waypoints, Recipes recipes, Item item, int amount) {
         this(walker, config, waypoints, recipes, item, amount, p -> true, null);
@@ -90,6 +91,12 @@ final class SupplyJob implements Job {
         this.amount = amount;
         this.usable = usable;
         this.then = then;
+    }
+
+    /** Leaves what is asked for in the furnace instead of waiting for it, and ends then. One stack at most. */
+    SupplyJob leaving(Consumer<SmeltingJob.Load> leave) {
+        this.leave = leave;
+        return this;
     }
 
     // Planning
@@ -225,6 +232,15 @@ final class SupplyJob implements Job {
             }
         }
         return new Stocked(take, plan.gather(), null);
+    }
+
+    /** Whether it can be made at once with what is carried and in chests, without waiting for a furnace to make a part of it. */
+    boolean isReady(LocalPlayer player, Map<Item, Integer> stock) {
+        Map<Item, Integer> all = new LinkedHashMap<>(CraftingJob.carried(player));
+        stock.forEach((i, count) -> all.merge(i, count, Integer::sum));
+        SupplyPlanner.Plan<Item> plan = plan(player, new Sources(player, config, waypoints, unavailable.keySet(), usable), all, Set.of(), Set.of());
+        return plan != null && plan.isPossible() && plan.gather().isEmpty()
+                && plan.tasks().stream().allMatch(t -> t.input() == null || t.item() == item);
     }
 
     /** What to take for it out of the things in chests. */
@@ -395,8 +411,9 @@ final class SupplyJob implements Job {
     }
 
     private void smelt(Minecraft client, SupplyPlanner.Task<Item> task) {
-        Walker.say(client, "Smelting " + task.amount() + " " + Recipes.name(task.item()) + ".");
-        part = new SmeltingJob(walker, task.input(), task.item(), task.amount(), task.fuel(), smelts(task.fuel()), workshop.furnaces(), reason -> {
+        boolean leaving = leave != null && task.item() == item;
+        Walker.say(client, "Smelting " + task.amount() + " " + Recipes.name(task.item()) + "." + (leaving ? " I'll do other things meanwhile." : ""));
+        part = new SmeltingJob(walker, task.input(), task.item(), task.amount(), task.fuel(), smelts(task.fuel()), workshop.furnaces(), leaving ? leave : null, reason -> {
             finishPart();
             if (reason == null) {
                 made += task.item() == item ? task.amount() : 0;

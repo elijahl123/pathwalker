@@ -6,6 +6,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.level.block.state.BlockState;
 import pathwalker.core.Pos;
 
 /** Something that takes several journeys, with other work in between. */
@@ -56,6 +57,14 @@ interface Job {
 
     /** Called when a block was placed on the way to walk on it. */
     default void placed(BlockPos pos) { }
+
+    /** Called every tick while a block is being broken to get through. */
+    default void digging(BlockPos pos) { }
+
+    /** What the tool for breaking a block on the way has to be good for besides being quick. */
+    default Tools.Want want(BlockState state) {
+        return Tools.Want.NOTHING;
+    }
 
     /** Called when a way to the current target was found. {@code end} is where it leads. */
     default void planned(Pos end) { }

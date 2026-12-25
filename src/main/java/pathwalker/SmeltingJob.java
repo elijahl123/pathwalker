@@ -15,7 +15,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 
-/** Smelts items at the nearest empty furnace, or at one that the player carries, and waits for them. */
+/** Smelts items at the nearest empty furnace, or at one that the player carries, and waits for them or leaves them in it. */
 final class SmeltingJob implements Job {
     private static final int STACK = 64;
     private static final int PAUSE_TICKS = 3;
@@ -23,7 +23,10 @@ final class SmeltingJob implements Job {
     private static final int MAX_WAIT = 400;
     static final String NO_FURNACE = "There is no furnace I can use.";
 
-    private enum Stage { CHECK, COOK, TAKE }
+    /** Items that were left in a furnace. */
+    record Load(BlockPos furnace, Item result, int count) { }
+
+    private enum Stage { CHECK, LIGHT, COOK, TAKE }
 
     private final Walker walker;
     private final Item input;
@@ -32,7 +35,9 @@ final class SmeltingJob implements Job {
     private final Item fuel;
     private final double smelts;
     private final Consumer<String> then;
+    private final Consumer<Load> leave;
     private final Station furnace;
+    private boolean left;
     private Stage stage = Stage.CHECK;
     private int done;
     private int batch;
@@ -43,9 +48,12 @@ final class SmeltingJob implements Job {
     /**
      * @param smelts   how many items one piece of fuel can smelt
      * @param furnaces the only ones to use, however far away they are, or none for any that are near
+     * @param leave  gets what is in the furnace as soon as it burns, one stack at most, or null to wait for the items
      * @param then   called at the end, with the reason if it ended early or else null
      */
-    SmeltingJob(Walker walker, Item input, Item result, int amount, Item fuel, double smelts, Set<BlockPos> furnaces, Consumer<String> then) {
+    SmeltingJob(Walker walker, Item input, Item result, int amount, Item fuel, double smelts, Set<BlockPos> furnaces,
+                Consumer<Load> leave, Consumer<String> then) {
+        this.leave = leave;
         this.walker = walker;
         this.input = input;
         this.result = result;
@@ -74,7 +82,7 @@ final class SmeltingJob implements Job {
     @Override
     public void close() {
         Minecraft client = Minecraft.getInstance();
-        if (furnace.isOpen() && stage != Stage.CHECK && client.player != null
+        if (furnace.isOpen() && stage != Stage.CHECK && !left && client.player != null
                 && client.player.containerMenu instanceof FurnaceMenu menu) {
             empty(client, client.player, menu);
         }
@@ -116,6 +124,15 @@ final class SmeltingJob implements Job {
                 }
                 load(client, player, menu);
             }
+            case LIGHT -> {
+                if (menu.isLit()) {
+                    left = true;
+                    leave.accept(new Load(furnace.last(), result, batch));
+                    then.accept(null);
+                } else if (--timer <= 0) {
+                    then.accept("The furnace doesn't smelt " + Recipes.name(input) + ".");
+                }
+            }
             case COOK -> {
                 int now = output.getItem().is(result) ? output.getItem().getCount() : 0;
                 if (now > ready) {
@@ -149,7 +166,7 @@ final class SmeltingJob implements Job {
         batch = Math.min(amount - done, STACK);
         int burning = Math.min(STACK, (int) Math.ceil(batch / smelts));
         int there = menu.getSlot(AbstractFurnaceMenu.FUEL_SLOT).getItem().getCount();
-        stage = Stage.COOK;
+        stage = leave == null ? Stage.COOK : Stage.LIGHT;
         ready = 0;
         timer = MAX_WAIT;
         if (!put(client, player, menu, input, batch, AbstractFurnaceMenu.INGREDIENT_SLOT)
@@ -181,7 +198,7 @@ final class SmeltingJob implements Job {
     }
 
     /** Takes back whatever is in the furnace. */
-    private static void empty(Minecraft client, LocalPlayer player, FurnaceMenu menu) {
+    static void empty(Minecraft client, LocalPlayer player, FurnaceMenu menu) {
         for (int slot = 0; slot < AbstractFurnaceMenu.SLOT_COUNT; slot++) {
             if (menu.getSlot(slot).hasItem()) {
                 CraftingJob.click(client, player, menu, slot, 0, ContainerInput.QUICK_MOVE);

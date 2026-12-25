@@ -10,7 +10,7 @@ and up. It also rides horses, rows boats and flies far trips with an elytra.
 1. Use Fabric Loader 0.20.1 or newer for Minecraft 26.4.1.
 2. Put Fabric API for 26.4.1 (built against 0.170.1+26.4.1) in your `mods` folder:
    https://modrinth.com/mod/fabric-api/versions
-3. Put `pathwalker-mc26.4.1-1.29.0.jar` in the same folder and start the Fabric profile.
+3. Put `pathwalker-mc26.4.1-1.30.0.jar` in the same folder and start the Fabric profile.
 
 The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Application Support/minecraft` on macOS.
 
@@ -261,7 +261,14 @@ another one that works, it uses the other. With Silk Touch only, it counts the o
 drops is chosen from your inventory. Mining ends early when nothing is left to find, no suitable tool is left or your
 inventory is full, and then it still returns to the waypoint. It does not return when you stop it or your health gets low.
 
-It mines in batches. Before it sets off it lines up as many as 16 blocks that are close together, and breaks no others of
+Blocks that make up the ground are mined another way than ores, wood and everything else, because there is always another one next
+to them. These are stone, deepslate, granite, diorite, andesite, tuff, cobblestone, dirt and other soil, sand, gravel, sandstone,
+terracotta in badlands, netherrack, basalt, blackstone and end stone. It doesn't line them up. It takes whatever is within
+reach, the nearest first, goes on to the next without a break and walks only when nothing is left to reach. Only blocks that
+it can reach have a yellow box. `/mine cobblestone` also digs stone and `/mine dirt` also takes grass blocks, since they drop the
+same item.
+
+It mines everything else in batches. Before it sets off it lines up as many as 16 blocks that are close together, and breaks no others of
 that kind until these are done. Yellow boxes show them through walls, and the one it is breaking is pink. It takes the batch
 with the least walking for each block, so a vein comes before a single block that is up to 8 blocks closer. It looks for the
 real way to as many as three batches in different places, so one behind a lake or thick rock comes after one that is quicker
@@ -403,14 +410,26 @@ work: open such a file in WorldEdit and save it again. A name with a folder or a
 2. tells you if there are things that it can't get. It builds the rest without them. Once you have them, carry them or put
    them in one of those chests and give the same command again.
 3. adds up the raw materials for everything that is still missing, such as "80 Cobblestone, 14 Oak Log", and gathers all of
-   them, one material after another. Only then it smelts and crafts: first everything that goes through a furnace, all of
-   one kind at once, and then the rest, with things of the same material one after another. If that is more than fits in
+   them, one material after another. Then it crafts the rest, with things of the same material one after another. If that is more than fits in
    your inventory, it makes chests, places them next to the building and keeps the materials there.
+   What has to be smelted goes into a furnace first, as soon as the material for it is there. While that burns, it gathers
+   the other materials, crafts and builds. When the furnace is done, it comes back for the items. See below.
 4. clears the ground, builds layer by layer from the bottom and climbs on dirt or similar blocks, which it takes away in
    the end. The chests stay.
 
 From your own chests it only takes what the building needs. It doesn't look into trapped chests, barrels, shulker boxes or
 chests more than 20 blocks above or below the waypoint, and it leaves named, enchanted and worn items alone.
+
+### Smelting
+
+- It fills a furnace with up to 64 items and leaves. If there are several furnaces in the storage area, it divides the items
+  among all that are empty, so more furnaces there make it faster. Without a storage area it uses one furnace.
+- It builds only up to the layer that needs something from the furnace. If nothing else is left to do, it goes to the furnace
+  and waits. The same goes if the site is so far away that the furnace would stand still.
+- If you stop it, the items stay in the furnace, and it tells you where that is. Give the same command again and it gets them.
+- If someone takes the items or the furnace away, it gets the material once more.
+
+`/craft` still waits at the furnace, since it has nothing else to do.
 
 ### Scaffolding
 

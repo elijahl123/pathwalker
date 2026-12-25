@@ -152,6 +152,8 @@ interface Target {
         private final Predicate<BlockState> matcher;
         private final Predicate<Pos> usable;
         private final int range;
+        /** Whether to break them on the way as well, since there are plenty. */
+        private boolean plenty;
         private final Set<Pos> unreachable = new HashSet<>();
         /** Matches outside the loaded area. */
         private final List<Pos> far = new ArrayList<>();
@@ -184,8 +186,13 @@ interface Target {
             return name;
         }
 
+        /** Whether the way may lead through them instead of around them. */
+        void breakOnTheWay(boolean plenty) {
+            this.plenty = plenty;
+        }
+
         public Predicate<BlockState> keep() {
-            return matcher;
+            return plenty ? state -> false : matcher;
         }
 
         public Goal locate(LocalPlayer player) {

@@ -23,11 +23,14 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.AbstractSignEditScreen;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.InteractionHand;
@@ -109,6 +112,11 @@ final class SchematicJob implements Job, Zone {
     /** How often to go through everything together before going on with one thing after another. */
     private static final int MAX_ROUNDS = 2;
     private static final int MAX_DEPTH = 5;
+    private static final int STACK = 64;
+    private static final int SMELT_TICKS = 200;
+    private static final int COAL_SMELTS = 8;
+    /** For fewer items than this it isn't worth going to a furnace before all raw materials are there. */
+    private static final int WORTH_LOADING = 8;
     private static final int SPARE_BLOCKS = 4;
     /** How many blocks to have ready to build against, when there is scaffolding to climb on. */
     private static final int FEW_BLOCKS = 8;
@@ -126,6 +134,13 @@ final class SchematicJob implements Job, Zone {
             return new Task(pos, null, false, false);
         }
     }
+
+    /**
+     * Something that is being smelted while the player does other things.
+     *
+     * @param ready the time of the world when it should be done, if the furnace is never too far away to work
+     */
+    private record Load(BlockPos furnace, Item result, int count, long ready, int tries) { }
 
     /** Somewhere to stand, with the eyes and body the player would have there. */
     private record Stand(BlockPos feet, Vec3 eye, AABB body) { }
@@ -214,6 +229,17 @@ final class SchematicJob implements Job, Zone {
     private boolean gathered;
     private int rounds;
     private String announced = "";
+    private final List<Load> loads = new ArrayList<>();
+    /** How many furnaces can be used at the same time. */
+    private int maxLoads = Integer.MAX_VALUE;
+    /** What can't be made before something comes out of a furnace or more materials are there. */
+    private final Set<Object> blocked = new HashSet<>();
+    /** What can be made now, as was just found out. */
+    private Object ready;
+    /** Whether there is nothing left to make until then. */
+    private boolean waiting;
+    /** What the things that are made after that take. */
+    private final Set<Item> kept = new HashSet<>();
     private boolean toWorkshop;
     private boolean noWorkshop;
 
@@ -366,6 +392,8 @@ final class SchematicJob implements Job, Zone {
             }
             extras.chests().stream().filter(p -> level.getBlockState(p).is(Blocks.CHEST))
                     .forEach(p -> depot.add(Chests.at(level, p), false));
+            extras.furnaces().forEach(f -> loads.add(new Load(new BlockPos(f.x(), f.y(), f.z()), BuiltInRegistries.ITEM.getValue(Identifier.parse(f.item())),
+                    f.count(), f.ready(), 0)));
         }
         Predicate<BlockState> isProtected = WorldView.protection(config);
         int obstacles = 0;
@@ -553,7 +581,7 @@ final class SchematicJob implements Job, Zone {
 
     @Override
     public int reserved(Item item) {
-        return need.containsKey(item) ? Integer.MAX_VALUE : part != null ? part.reserved(item) : 0;
+        return need.containsKey(item) || waiting && kept.contains(item) ? Integer.MAX_VALUE : part != null ? part.reserved(item) : 0;
     }
 
     // The job
@@ -619,12 +647,17 @@ final class SchematicJob implements Job, Zone {
         }
         depot.close();
         save();
+        if (Minecraft.getInstance().player != null) {
+            loads.forEach(load -> Walker.say(Minecraft.getInstance(), "There are " + load.count + " " + Recipes.name(load.result) + " in the furnace at "
+                    + load.furnace.toShortString() + ". I'll get them when you go on."));
+        }
     }
 
     private void save() {
         Minecraft client = Minecraft.getInstance();
         if (!surveyed.isEmpty() && client.level != null) {
-            Builds.save(client, key, depot.chests(), scaffold.keySet());
+            Builds.save(client, key, depot.chests(), scaffold.keySet(), loads.stream().map(l -> new Builds.Furnace(l.furnace.getX(),
+                    l.furnace.getY(), l.furnace.getZ(), BuiltInRegistries.ITEM.getKey(l.result).toString(), l.count, l.ready)).toList());
         }
     }
 
@@ -681,6 +714,9 @@ final class SchematicJob implements Job, Zone {
         }
         if (storage != null && storage.isVisiting()) {
             visitStorage(client, player);
+            return;
+        }
+        if (!loads.isEmpty() && !player.getAbilities().instabuild && raising == null && toppling == null && next == null && tendFurnace(client, player)) {
             return;
         }
         if (returning) {
@@ -755,7 +791,12 @@ final class SchematicJob implements Job, Zone {
     }
 
     private int have(LocalPlayer player, Item item) {
-        return carried(player, item) + depot.count(item);
+        return carried(player, item) + depot.count(item) + coming(item);
+    }
+
+    /** How many of it are in furnaces. */
+    private int coming(Item item) {
+        return loads.stream().filter(l -> l.result == item).mapToInt(Load::count).sum();
     }
 
     private static int carried(LocalPlayer player, Item item) {
@@ -795,7 +836,7 @@ final class SchematicJob implements Job, Zone {
     }
 
     private boolean isGatheringLeft(LocalPlayer player) {
-        return !player.getAbilities().instabuild && toInspect != null && toInspect.isEmpty()
+        return !player.getAbilities().instabuild && !waiting && toInspect != null && toInspect.isEmpty()
                 && shortfall(player).keySet().stream().anyMatch(i -> !unavailable.containsKey(i))
                 && (!isCrammed(player) || depot.hasStorage());
     }
@@ -860,7 +901,7 @@ final class SchematicJob implements Job, Zone {
         if (stage.ordinal() >= Stage.COME_DOWN.ordinal()) {
             return true;
         }
-        if (!lacking.isEmpty()) {
+        if (!lacking.isEmpty() && !waiting) {
             if (rounds <= MAX_ROUNDS && !planGroup(player, lacking)) {
                 return false;
             }
@@ -871,7 +912,9 @@ final class SchematicJob implements Job, Zone {
             if (rounds > MAX_ROUNDS) {
                 gather(client, player, lacking);
             } else if (!raw.isEmpty()) {
-                gatherRaw(client, player, raw);
+                if (!loadEarly(client, player)) {
+                    gatherRaw(client, player, raw);
+                }
             } else if (gathered) {
                 // Some of it may have been used up for tools, or something else has to do.
                 group = null;
@@ -931,15 +974,26 @@ final class SchematicJob implements Job, Zone {
     }
 
     private SupplyJob supply(Item item, int amount, Consumer<String> then) {
-        return new SupplyJob(walker, config, waypoints, recipes, item, amount, this::isAway,
-                storage == null ? Storage.Workshop.ANY : storage.workshop(), reason -> {
-                    if (storage != null && storage.dropped(reason)) {
+        return new SupplyJob(walker, config, waypoints, recipes, item, amount, this::isAway, workshop(), reason -> {
+                    boolean busy = !loads.isEmpty() && SmeltingJob.NO_FURNACE.equals(reason);
+                    if (!busy && storage != null && storage.dropped(reason)) {
                         // It is tried again with others, which may take more materials.
                         finishPart();
                     } else {
                         then.accept(reason);
                     }
                 });
+    }
+
+    /** Where to make things: at the furnaces that aren't at work for this building yet. */
+    private Storage.Workshop workshop() {
+        if (storage == null) {
+            return Storage.Workshop.ANY;
+        }
+        Storage.Workshop all = storage.workshop();
+        Set<BlockPos> furnaces = new HashSet<>(all.furnaces());
+        loads.forEach(l -> furnaces.remove(l.furnace));
+        return new Storage.Workshop(all.tables(), furnaces, all.newFurnace());
     }
 
     // Everything together: first the raw materials, then what is made of them
@@ -950,6 +1004,7 @@ final class SchematicJob implements Job, Zone {
             Sources sources = new Sources(player, config, waypoints, unavailable.keySet(), this::isAway);
             Map<Item, Integer> spare = depot.contents();
             CraftingJob.carried(player).forEach((item, count) -> spare.merge(item, count, Integer::sum));
+            loads.forEach(l -> spare.merge(l.result, l.count, Integer::sum));
             need.forEach((item, count) -> spare.computeIfPresent(item, (i, there) -> there > count ? there - count : null));
             SupplyJob any = supply(Items.CRAFTING_TABLE, 1, null);
             boolean hasTable = any.hasTable(player), hasFurnace = any.hasFurnace(player);
@@ -973,6 +1028,8 @@ final class SchematicJob implements Job, Zone {
             toSmelt.clear();
             toMake.clear();
             fetchedFor.clear();
+            blocked.clear();
+            ready = null;
             gathered = false;
         }
         long end = System.nanoTime() + PLAN_NANOS;
@@ -1028,8 +1085,9 @@ final class SchematicJob implements Job, Zone {
             Walker.say(client, "First I'll get all the raw materials: " + text + ". Then I'll make everything else.");
         }
         Sources sources = new Sources(player, config, waypoints, unavailable.keySet(), this::isAway);
-        // What takes no tool comes first, since the tools may be made of it.
-        Item item = raw.keySet().stream().min(Comparator.comparing((Item i) -> !sources.isReady(i)).thenComparingDouble(sources::cost)).orElseThrow();
+        // What takes no tool comes first, since the tools may be made of it. Then what goes into a furnace, so that it can begin.
+        Set<Item> smelted = smelted();
+        Item item = raw.keySet().stream().min(Comparator.comparing((Item i) -> !sources.isReady(i)).thenComparing(i -> !smelted.contains(i)).thenComparingDouble(sources::cost)).orElseThrow();
         if (sources.cost(item) == Double.POSITIVE_INFINITY) {
             // It can't be had any more.
             rawGoals.remove(item);
@@ -1041,49 +1099,218 @@ final class SchematicJob implements Job, Zone {
 
     /** Smelts and crafts, once all raw materials are there: things of the same material one after another. */
     private void makeAll(Minecraft client, LocalPlayer player, Map<Item, Integer> lacking) {
-        if (storage != null && storage.isFound() && !noWorkshop && !storage.isNear(player)) {
-            if (toWorkshop) {
-                noWorkshop = true;
+        toMake.removeIf(g -> lacking.getOrDefault(g.item(), 0) <= 0);
+        Item smelt = nextToSmelt();
+        GroupPlanner.Goal<Item> goal = smelt != null ? null : toMake.stream().filter(g -> !blocked.contains(g)).findFirst().orElse(null);
+        if (smelt == null && goal == null) {
+            if (loads.isEmpty()) {
+                group = null;
+                rounds++;
             } else {
-                Walker.say(client, "I have the raw materials. Going to " + storage.name() + " to make the rest.");
-                storage.goBack(client);
+                waiting = true;
+                kept.clear();
+                kept.addAll(smelted());
+                toMake.forEach(g -> kept.addAll(g.used().keySet()));
             }
-            toWorkshop = !toWorkshop;
             return;
         }
-        toWorkshop = false;
-        if (!toSmelt.isEmpty()) {
-            var first = toSmelt.entrySet().iterator().next();
-            Item item = first.getKey();
-            int all = first.getValue();
-            make(client, player, item, Math.min(all, MAX_BATCH), (made, reason) -> {
-                if (reason != null || made >= all) {
-                    // If something went wrong, it is tried again for each thing that needs it.
-                    toSmelt.remove(item);
-                } else {
-                    toSmelt.put(item, all - made);
-                }
-            });
+        int amount = smelt != null ? portion(smelt) : Math.min(goal.amount(), lacking.get(goal.item()));
+        if (!loads.isEmpty() && !isReady(player, smelt != null ? smelt : goal, smelt != null ? smelt : goal.item(), amount)) {
             return;
         }
-        GroupPlanner.Goal<Item> goal = toMake.peek();
-        if (goal == null) {
-            group = null;
-            rounds++;
+        if (goToWorkshop(client, player, "I have the raw materials. Going to " + (storage == null ? "" : storage.name()) + " to make the rest.")) {
             return;
         }
-        int amount = Math.min(goal.amount(), lacking.getOrDefault(goal.item(), 0));
-        if (amount <= 0) {
-            toMake.remove();
+        if (smelt != null) {
+            load(client, player, smelt);
             return;
         }
         if (fetchedFor.add(goal.base()) && fetchForGroup(player, goal.base())) {
             return;
         }
-        make(client, player, goal.item(), Math.min(amount, MAX_BATCH), (made, reason) -> {
+        make(client, player, goal.item(), Math.min(amount, MAX_BATCH), null, (made, reason) -> {
             if (reason != null) {
                 toMake.remove(goal);
             }
+        });
+    }
+
+    /** Goes to the storage area if things are to be made there. False when the player is there, or can't get there. */
+    private boolean goToWorkshop(Minecraft client, LocalPlayer player, String news) {
+        if (storage == null || !storage.isFound() || noWorkshop || storage.isNear(player)) {
+            toWorkshop = false;
+            return false;
+        }
+        if (toWorkshop) {
+            noWorkshop = true;
+        } else {
+            Walker.say(client, news);
+            storage.goBack(client);
+        }
+        toWorkshop = !toWorkshop;
+        return true;
+    }
+
+    // Furnaces that work while the player does something else
+
+    /** What goes into furnaces, and what may keep them burning. */
+    private Set<Item> smelted() {
+        Set<Item> items = new HashSet<>();
+        if (!toSmelt.isEmpty()) {
+            items.addAll(List.of(Items.COAL, Items.CHARCOAL));
+        }
+        toSmelt.keySet().forEach(item -> recipes.smelting(item).forEach(s -> items.addAll(s.input().options())));
+        return items;
+    }
+
+    private int freeFurnaces() {
+        return Math.min(storage == null ? 1 : Math.max(1, storage.workshop().furnaces().size()), maxLoads) - loads.size();
+    }
+
+    /** How many of it to put into one furnace, so that all that are free get some. One coal is enough for eight. */
+    private int portion(Item item) {
+        int all = toSmelt.get(item), each = (all - 1) / Math.max(1, freeFurnaces()) + 1;
+        return Math.min(all, Math.min(STACK, (each + COAL_SMELTS - 1) / COAL_SMELTS * COAL_SMELTS));
+    }
+
+    /** What to put into a furnace next, or null when there is nothing or no furnace is free. */
+    private Item nextToSmelt() {
+        return freeFurnaces() <= 0 ? null : toSmelt.keySet().stream().filter(i -> !blocked.contains(i)).findFirst().orElse(null);
+    }
+
+    /** Whether something can be made at once. Looks at one thing at a time, since that takes a moment. */
+    private boolean isReady(LocalPlayer player, Object thing, Item item, int amount) {
+        if (thing.equals(ready)) {
+            return true;
+        }
+        if (supply(item, amount, null).isReady(player, spare(player))) {
+            ready = thing;
+        } else {
+            blocked.add(thing);
+        }
+        return false;
+    }
+
+    /** Fills a furnace before all raw materials are there. False when there is nothing to put into one yet. */
+    private boolean loadEarly(Minecraft client, LocalPlayer player) {
+        Item item = nextToSmelt();
+        if (item == null) {
+            return false;
+        }
+        int amount = portion(item);
+        if (toSmelt.get(item) < WORTH_LOADING) {
+            blocked.add(item);
+        } else if (isReady(player, item, item, amount) && !goToWorkshop(client, player, "Going to " + (storage == null ? "" : storage.name())
+                + " to smelt " + Recipes.name(item) + " while I get the rest.")) {
+            load(client, player, item);
+        }
+        return true;
+    }
+
+    /** Puts something into a furnace and leaves it there. */
+    private void load(Minecraft client, LocalPlayer player, Item item) {
+        int before = loads.size(), all = toSmelt.get(item);
+        make(client, player, item, portion(item), load -> {
+            loads.add(new Load(load.furnace(), load.result(), load.count(), client.level.getGameTime() + (long) SMELT_TICKS * load.count(), 0));
+            save();
+        }, (made, reason) -> {
+            int loaded = loads.size() > before ? loads.get(before).count : made;
+            if (loads.size() > before && !rawLacking(client.player).isEmpty()) {
+                // What it took doesn't have to be found again.
+                group = null;
+            }
+            if (reason != null && before > 0) {
+                // The others are taken, so this one has to wait for them.
+                maxLoads = before;
+            } else if (reason != null || loaded >= all) {
+                // If something went wrong, it is tried again for each thing that needs it.
+                toSmelt.remove(item);
+            } else {
+                toSmelt.put(item, all - loaded);
+            }
+        });
+    }
+
+    /** Goes back to a furnace that is done, or to wait for one if there is nothing else to do. */
+    private boolean tendFurnace(Minecraft client, LocalPlayer player) {
+        Load first = loads.stream().min(Comparator.comparingLong(Load::ready)).orElseThrow();
+        if (first.ready <= player.level().getGameTime()) {
+            collect(client, player, first, CollectJob.Mode.FINISHED);
+            return true;
+        }
+        if ((waiting || shortfall(player).keySet().stream().allMatch(unavailable::containsKey)) && !canBuildMeanwhile(player, first)) {
+            collect(client, player, first, CollectJob.Mode.WAIT);
+            return true;
+        }
+        return false;
+    }
+
+    /** Whether there is something to build before the first one of the blocks that are still to come. */
+    private boolean canBuildMeanwhile(LocalPlayer player, Load load) {
+        // Farther away than this the furnace would stand still.
+        int range = player.level() instanceof ClientLevel level ? level.getServerSimulationDistance() - 1 : 0;
+        if (Math.max(Math.abs((load.furnace.getX() >> 4) - (waypoint.x() >> 4)), Math.abs((load.furnace.getZ() >> 4) - (waypoint.z() >> 4))) > range) {
+            return false;
+        }
+        if (!wrong.isEmpty()) {
+            return true;
+        }
+        for (Set<BlockPos> row : missing.values()) {
+            if (row.stream().anyMatch(p -> isCarried(player, p) || depot.count(material(player, p)) > 0)) {
+                return true;
+            }
+            if (row.stream().anyMatch(p -> isAwaited(player, p))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Whether the block for this place comes out of a furnace or is made of something that does. */
+    private boolean isAwaited(LocalPlayer player, BlockPos p) {
+        Item item = material(player, p);
+        return !loads.isEmpty() && !isCarried(player, p) && depot.count(item) == 0 && (coming(item) > 0 || waiting && !unavailable.containsKey(item));
+    }
+
+    private void collect(Minecraft client, LocalPlayer player, Load load, CollectJob.Mode mode) {
+        if (freeSlots(player) == 0 && makeRoom(client, player)) {
+            return;
+        }
+        heading = List.of();
+        Walker.say(client, mode == CollectJob.Mode.WAIT ? "Waiting for the " + Recipes.name(load.result) + " in the furnace."
+                : "Getting the " + Recipes.name(load.result) + " out of the furnace.");
+        part = new CollectJob(walker, load.furnace, load.result, mode, (got, left, reason) -> {
+            finishPart();
+            if (CollectJob.CLOSED.equals(reason)) {
+                walker.stop(client, "Stopped because the furnace was closed. Use " + command + " to go on.");
+                return;
+            }
+            loads.remove(load);
+            if (CollectJob.FULL.equals(reason)) {
+                full = true;
+                left = load.count;
+            }
+            if (reason != null && load.tries < MAX_FAILURES) {
+                // Another try after a while.
+                loads.add(new Load(load.furnace, load.result, load.count, client.level.getGameTime() + SMELT_TICKS, load.tries + 1));
+            } else if (left > 0) {
+                loads.add(new Load(load.furnace, load.result, left, client.level.getGameTime() + (long) SMELT_TICKS * left, 0));
+            }
+            if (reason != null && load.tries >= MAX_FAILURES) {
+                Walker.say(client, "I couldn't get the " + Recipes.name(load.result) + " out of the furnace at " + load.furnace.toShortString() + ".",
+                        ChatFormatting.YELLOW);
+            }
+            if (got + left < load.count && reason == null || load.tries >= MAX_FAILURES) {
+                // Some of it is gone and has to be made again.
+                group = null;
+            }
+            waiting = false;
+            maxLoads = Integer.MAX_VALUE;
+            if (stage.ordinal() > Stage.LAYER.ordinal() && got > 0 && need.containsKey(load.result)) {
+                stage = Stage.DIG;
+                later.clear();
+            }
+            save();
         });
     }
 
@@ -1116,7 +1343,7 @@ final class SchematicJob implements Job, Zone {
             gather(client, player, sources, item, lacking.get(item));
             return;
         }
-        make(client, player, item, Math.min(lacking.get(item), MAX_BATCH), (made, reason) -> {
+        make(client, player, item, Math.min(lacking.get(item), MAX_BATCH), null, (made, reason) -> {
             if (made > 0) {
                 failures.remove(item);
             }
@@ -1181,9 +1408,10 @@ final class SchematicJob implements Job, Zone {
     /**
      * Smelts or crafts something, or first takes what it is made of from the chests.
      *
-     * @param then gets how many there are more than before, and the reason if it ended early or else null
+     * @param leave gets what was put into a furnace to stay there, or null to wait for it
+     * @param then  gets how many there are more than before, and the reason if it ended early or else null
      */
-    private void make(Minecraft client, LocalPlayer player, Item item, int amount, BiConsumer<Integer, String> then) {
+    private void make(Minecraft client, LocalPlayer player, Item item, int amount, Consumer<SmeltingJob.Load> leave, BiConsumer<Integer, String> then) {
         int room = room(player), before = carried(player, item);
         amount = Math.min(amount, room * new ItemStack(item).getMaxStackSize());
         while (amount > 1 && slots(supply(item, amount, null).fromStock(player, spare(player))) > room) {
@@ -1212,7 +1440,7 @@ final class SchematicJob implements Job, Zone {
                 full = true;
             }
             then.accept(carried(client.player, item) - before, reason);
-        });
+        }).leaving(leave);
     }
 
     /** What is in the chests and not needed for the building as it is. */
@@ -1251,6 +1479,8 @@ final class SchematicJob implements Job, Zone {
         supplied = false;
         onTheWay = false;
         dirty = true;
+        blocked.clear();
+        ready = null;
     }
 
     // Storage
@@ -1886,6 +2116,11 @@ final class SchematicJob implements Job, Zone {
             attempt(client, player, List.of(helper), () -> noHelper(helperFor.get(helper.pos)));
             return;
         }
+        if (missing.get(y).stream().anyMatch(p -> isAwaited(player, p))) {
+            // What goes on top of it comes later, since it may not hold without it.
+            collect(client, player, loads.stream().min(Comparator.comparingLong(Load::ready)).orElseThrow(), CollectJob.Mode.WAIT);
+            return;
+        }
         layer = y + 1;
     }
 
@@ -2313,6 +2548,11 @@ final class SchematicJob implements Job, Zone {
 
     private void finish(Minecraft client, LocalPlayer player) {
         refresh(player);
+        if (!loads.isEmpty()) {
+            Load load = loads.get(0);
+            collect(client, player, load, need.containsKey(load.result) ? CollectJob.Mode.WAIT : CollectJob.Mode.EVERYTHING);
+            return;
+        }
         int left = left();
         StringBuilder text = new StringBuilder(left == 0 ? "Finished " + file + " at " + name + "."
                 : "Built " + (total - left) + " of " + total + " blocks of " + file + " at " + name + ".");

@@ -20,10 +20,22 @@ final class Builds {
     private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("pathwalker-builds.json");
     private static final Gson GSON = new GsonBuilder().create();
 
-    /** Chests with materials, and blocks that were only placed to stand on or build against. */
+    /**
+     * A furnace that something was left in.
+     *
+     * @param ready the time of the world when it should be done
+     */
+    record Furnace(int x, int y, int z, String item, int count, long ready) { }
+
+    /** Chests with materials, furnaces that work for it, and blocks that were only placed to stand on or build against. */
     static final class Extras {
         private List<int[]> chests = new ArrayList<>();
         private List<int[]> scaffold = new ArrayList<>();
+        private List<Furnace> furnaces = new ArrayList<>();
+
+        List<Furnace> furnaces() {
+            return furnaces == null ? List.of() : furnaces;
+        }
 
         List<BlockPos> chests() {
             return positions(chests);
@@ -59,12 +71,13 @@ final class Builds {
         return read().getOrDefault(key(client, building), new Extras());
     }
 
-    static void save(Minecraft client, String building, Iterable<BlockPos> chests, Iterable<BlockPos> scaffold) {
+    static void save(Minecraft client, String building, Iterable<BlockPos> chests, Iterable<BlockPos> scaffold, List<Furnace> furnaces) {
         Extras extras = new Extras();
         chests.forEach(p -> extras.chests.add(new int[] {p.getX(), p.getY(), p.getZ()}));
         scaffold.forEach(p -> extras.scaffold.add(new int[] {p.getX(), p.getY(), p.getZ()}));
+        extras.furnaces.addAll(furnaces);
         Map<String, Extras> all = read();
-        if (extras.chests.isEmpty() && extras.scaffold.isEmpty()) {
+        if (extras.chests.isEmpty() && extras.furnaces.isEmpty() && extras.scaffold.isEmpty()) {
             if (all.remove(key(client, building)) == null) {
                 return;
             }

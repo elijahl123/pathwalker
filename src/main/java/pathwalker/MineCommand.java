@@ -69,6 +69,9 @@ final class MineCommand {
         if (blocks.isEmpty()) {
             return fail(source, name + " can't be mined.");
         }
+        if (config.countItems && !player.getAbilities().instabuild) {
+            blocks.addAll(Plenty.sources(player, blocks));
+        }
         Predicate<BlockState> isProtected = WorldView.protection(config);
         // Protecting an ore by name also means not going for its deepslate kind instead.
         boolean named = config.protectedBlocks.contains(name);

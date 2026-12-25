@@ -29,6 +29,7 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
@@ -84,6 +85,11 @@ final class Walker {
     /** How many steps ahead to check that nothing has changed for the worse. */
     private static final int CHECKED = 10;
     private static final int FLOW_TICKS = 200;
+    /** For how long the player has to be held up before jumping. */
+    private static final int BLOCKED_TICKS = 6;
+    /** Roughly how far ahead a jump leads. */
+    private static final int AIR_TICKS = 5;
+    private static final int SHORT_FALL = 3;
     private static final int STUCK_TICKS = 60;
     private static final int MAX_WAIT = 30;
     private static final int MAX_FAILURES = 6;
@@ -1346,7 +1352,9 @@ final class Walker {
         switch (next.move()) {
             case WALK, DIAGONAL -> {
                 sprint = config.sprint && !water && straightAhead(steps);
-                jump = water ? player.getY() < to.y() + 0.3 : ground && player.horizontalCollision;
+                // Brushing against a wall at the side is no reason to jump: on a brink that would lead over the edge.
+                jump = water ? player.getY() < to.y() + 0.3 : ground && player.horizontalCollision && idleTicks > BLOCKED_TICKS;
+                careful = !water && !ground && isBrinkAhead(player);
                 if (water) {
                     if (isLow(from, to)) {
                         // Floating at the surface would bump the head.
@@ -1411,6 +1419,18 @@ final class Walker {
         if (!sprint && player.isSprinting()) {
             player.setSprinting(false);
         }
+    }
+
+    /** Whether the player, who is in the air, would come down somewhere without a floor at this speed. */
+    private boolean isBrinkAhead(LocalPlayer player) {
+        Vec3 there = player.position().add(player.getDeltaMovement().multiply(AIR_TICKS, 0, AIR_TICKS));
+        int x = Mth.floor(there.x), y = Mth.floor(player.getY()), z = Mth.floor(there.z);
+        for (int depth = 0; depth <= SHORT_FALL; depth++) {
+            if (!view.now(x, y - depth, z).passable()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Whether there is no room above the head on the way from one step to the next. */
@@ -1486,7 +1506,7 @@ final class Walker {
 
     private void mine(Minecraft client, LocalPlayer player, Pos p, Cell cell, Pos from) {
         BlockPos pos = new BlockPos(p.x(), p.y(), p.z());
-        if (!dig(client, player, pos, Tools.Want.NOTHING, false)) {
+        if (!dig(client, player, pos, job == null ? Tools.Want.NOTHING : job.want(level.getBlockState(pos)), false)) {
             aimFailures++;
             press(client.options.keyJump, player.isInWater());
             press(client.options.keyShift, false);
@@ -1498,6 +1518,9 @@ final class Walker {
             return;
         }
         if (striking) {
+            if (job != null) {
+                job.digging(pos);
+            }
             settleTicks = 8;
             if (!pos.equals(miningPos)) {
                 miningPos = pos;
@@ -1559,7 +1582,12 @@ final class Walker {
     private void strike(Minecraft client, LocalPlayer player, BlockHitResult hit) {
         striking = true;
         if (!hasBreakPause()) {
-            ((MultiPlayerGameModeAccessor) client.gameMode).pathwalker$setDestroyDelay(0);
+            MultiPlayerGameModeAccessor mode = (MultiPlayerGameModeAccessor) client.gameMode;
+            mode.pathwalker$setDestroyDelay(0);
+            if (isWorn(mode.pathwalker$getDestroyingItem(), player.getMainHandItem())) {
+                // The wear from the block before arrives only now, and the game would take it for another tool.
+                mode.pathwalker$setDestroyingItem(player.getMainHandItem());
+            }
         }
         if (client.gui.screen() == null) {
             // Closing a screen keeps the game from hitting anything until the key has been up for a moment.
@@ -1570,6 +1598,16 @@ final class Walker {
             player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getAttackAnimation(), false);
             player.connection.send(ServerboundPunchPacket.INSTANCE);
         }
+    }
+
+    /** Whether two stacks are the same tool but for how much it has been used. */
+    private static boolean isWorn(ItemStack before, ItemStack now) {
+        if (!ItemStack.isSameItem(before, now) || !now.isDamageableItem() || before.getDamageValue() == now.getDamageValue()) {
+            return false;
+        }
+        ItemStack same = before.copy();
+        same.setDamageValue(now.getDamageValue());
+        return ItemStack.isSameItemSameComponents(same, now);
     }
 
     boolean canAim(LocalPlayer player, BlockPos pos) {
@@ -1769,7 +1807,8 @@ final class Walker {
             BlockState other = level.getBlockState(hit.getBlockPos());
             // Grass and flowers, and also carpets, rails and signs, which take only a moment.
             float hardness = other.getDestroySpeed(level, hit.getBlockPos());
-            if (clearing && plant == null && hardness >= 0 && hardness <= 1
+            // Scaffolding does as well, but the player may be standing on it.
+            if (clearing && plant == null && !other.is(Blocks.SCAFFOLDING) && hardness >= 0 && hardness <= 1
                     && (other.getCollisionShape(level, hit.getBlockPos()).isEmpty()
                     || view.now(hit.getBlockPos().getX(), hit.getBlockPos().getY(), hit.getBlockPos().getZ()).passable()) && !view.isProtected(other, hit.getBlockPos())) {
                 plant = hit;

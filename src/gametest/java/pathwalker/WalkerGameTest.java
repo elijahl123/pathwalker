@@ -93,6 +93,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             elytraScenarios();
         }
         if (selected("ride terrain") || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("horseback terrain part " + i)) || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("elytra terrain part " + i)) || selected("ocean terrain") || selected("dig terrain") || selected("walk terrain") || selected("deep terrain") || selected("far terrain") || selected("craft terrain") || selected("mine terrain") || selected("expose terrain")
+                || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("plenty terrain part " + i))
                 || selected("build terrain") || selected("hunt terrain") || selected("fish terrain") || selectsPlaces()) {
             runTerrain();
         }
@@ -130,6 +131,11 @@ public class WalkerGameTest implements FabricClientGameTest {
             for (int part = 1; part <= 3; part++) {
                 if (selected("elytra terrain part " + part)) {
                     elytraTerrain(part);
+                }
+            }
+            for (int part = 1; part <= 3; part++) {
+                if (selected("plenty terrain part " + part)) {
+                    plentyTerrain(part);
                 }
             }
             if (selected("ocean terrain")) {
@@ -1056,10 +1062,10 @@ public class WalkerGameTest implements FabricClientGameTest {
         });
         scenario("mine only what is lined up", () -> {
             meadow();
-            fill(3, 1, -3, 7, 2, 3, "stone");
+            fill(3, 1, -3, 7, 2, 3, "iron_ore");
             server("give @p minecraft:iron_pickaxe");
             command("goto set batch 10");
-            queues("mine only what is lined up", "mine stone 25", "stone", 3000);
+            queues("mine only what is lined up", "mine iron_ore 25", "iron_ore", 3000);
             check("ten at a time, but " + batches, batches.size() == 3
                     && batches.get(0) == 10 && batches.get(1) == 10 && batches.get(2) <= 6);
             command("goto set batch 16");
@@ -1103,6 +1109,31 @@ public class WalkerGameTest implements FabricClientGameTest {
             }
             command("goto set breakpause false");
             check("quicker without the pause, " + took[1] + " instead of " + took[0], took[1] <= took[0] - 12);
+        });
+        scenario("mine plenty of stone in a hill", () -> {
+            meadow();
+            fill(3, 1, -12, 14, 8, 12, "stone");
+            plenty("a hill", "minecraft:iron_pickaxe", "stone", "cobblestone");
+        });
+        scenario("mine plenty of stone below the ground", () -> {
+            fill(-14, -12, -14, 14, -3, 14, "stone");
+            meadow();
+            plenty("the ground", "minecraft:iron_pickaxe", "stone", "cobblestone");
+        });
+        scenario("mine plenty of cobblestone where there is none", () -> {
+            meadow();
+            fill(3, 1, -12, 14, 8, 12, "stone");
+            plenty("a hill of stone", "minecraft:iron_pickaxe", "cobblestone", "cobblestone");
+        });
+        scenario("mine plenty of dirt", () -> {
+            fill(-14, -5, -14, 14, -3, 14, "stone");
+            meadow();
+            plenty("a meadow", "minecraft:iron_shovel", "dirt", "dirt");
+        });
+        scenario("mine plenty of deepslate in a tunnel", () -> {
+            fill(-14, -4, -14, 14, 10, 14, "deepslate");
+            fill(-14, 1, -1, 4, 3, 1, "air");
+            plenty("a tunnel", "minecraft:diamond_pickaxe", "deepslate", "cobbled_deepslate");
         });
         scenario("mine only for what was asked", () -> {
             fill(5, 1, -2, 5, 1, 2, "diamond_ore");
@@ -2372,6 +2403,90 @@ public class WalkerGameTest implements FabricClientGameTest {
             check("no chest at the site", blocks("chest", -14, 1, -14, 14, 5, 14) == 0);
             noStorageArea();
         });
+        SchematicFiles.Design greenhouse = new SchematicFiles.Design().box(0, 0, 0, 6, 0, 6, "oak_planks").box(0, 1, 0, 6, 1, 6, "oak_planks")
+                .box(1, 1, 1, 5, 1, 5, "air").box(0, 2, 0, 6, 2, 6, "glass").box(1, 2, 1, 5, 2, 5, "air");
+        greenhouse.blocks.values().removeIf(BlockState::isAir);
+        SchematicFiles.write("test/greenhouse.schem", greenhouse);
+        scenario("smelt while building", () -> {
+            greenhouseSite(24);
+            command("build schematic \"test/greenhouse.schem\" home storage depot");
+            long most = 0;
+            int ticks = 0;
+            for (; ticks < 12000 && context.computeOnClient(c -> PathwalkerClient.walker.active()); ticks += 5) {
+                context.waitTicks(5);
+                if (stored(51, 1, -1).getOrDefault("sand", 0) > 0) {
+                    most = Math.max(most, blocks("oak_planks", -14, 1, -14, 14, 5, 14));
+                }
+            }
+            PathwalkerClient.LOGGER.info("SCENARIO smelt while building took {} ticks", ticks);
+            check("built while the furnace was at work " + most, most == 73);
+            check("nothing is left in the furnace " + stored(51, 1, -1), stored(51, 1, -1).isEmpty());
+            built("greenhouse", greenhouse, "test/greenhouse.schem", 0, 0, 1, -7);
+            check("used the table and furnace there", workshopOnly());
+            noStorageArea();
+        });
+        scenario("smelt more than a furnace holds", () -> {
+            greenhouseSite(100);
+            server("setblock 51 101 -2 minecraft:furnace[facing=west]");
+            SchematicFiles.Design tank = new SchematicFiles.Design().box(0, 0, 0, 8, 0, 8, "glass").box(0, 1, 0, 8, 1, 0, "oak_planks");
+            SchematicFiles.write("test/tank.schem", tank);
+            command("build schematic \"test/tank.schem\" home storage depot");
+            boolean both = false;
+            int ticks = 0;
+            for (; ticks < 30000 && context.computeOnClient(c -> PathwalkerClient.walker.active()); ticks += 20) {
+                context.waitTicks(20);
+                both |= stored(51, 1, -1).containsKey("sand") && stored(51, 1, -2).containsKey("sand");
+            }
+            PathwalkerClient.LOGGER.info("SCENARIO smelt in two furnaces took {} ticks", ticks);
+            check("used both furnaces at the same time", both);
+            built("tank", tank, "test/tank.schem", 0, 0, 1, -7);
+            check("nothing is left in the furnaces", stored(51, 1, -1).isEmpty() && stored(51, 1, -2).isEmpty());
+            noStorageArea();
+        });
+        scenario("smelt and stop meanwhile", () -> {
+            greenhouseSite(24);
+            command("build schematic \"test/greenhouse.schem\" home storage depot");
+            for (int i = 0; i < 3000 && blocks("oak_planks", -14, 1, -14, 14, 5, 14) < 10; i += 5) {
+                context.waitTicks(5);
+            }
+            command("build stop");
+            context.waitTicks(5);
+            Map<String, Integer> there = stored(51, 1, -1);
+            check("left it in the furnace " + there, there.getOrDefault("sand", 0) + there.getOrDefault("glass", 0) == 24);
+            go("smelt and go on", "build schematic \"test/greenhouse.schem\" home storage depot", 9000);
+            built("greenhouse", greenhouse, "test/greenhouse.schem", 0, 0, 1, -7);
+            check("nothing is left in the furnace " + stored(51, 1, -1), stored(51, 1, -1).isEmpty());
+            noStorageArea();
+        });
+        scenario("smelt in a furnace that disappears", () -> {
+            greenhouseSite(48);
+            command("build schematic \"test/greenhouse.schem\" home storage depot");
+            for (int i = 0; i < 3000 && blocks("oak_planks", -14, 1, -14, 14, 5, 14) < 10; i += 5) {
+                context.waitTicks(5);
+            }
+            server("item replace block 51 101 -1 container.0 with minecraft:air");
+            context.waitTicks(20);
+            for (int i = 0; i < 20000 && context.computeOnClient(c -> PathwalkerClient.walker.active()); i += 20) {
+                context.waitTicks(20);
+            }
+            built("greenhouse with stolen sand", greenhouse, "test/greenhouse.schem", 0, 0, 1, -7);
+            fill(-7, 1, -14, 7, 4, 0, "air");
+            store(48, 1, -3, 20, "oak_planks", 64);
+            store(48, 1, -3, 21, "oak_planks", 20);
+            store(48, 1, -3, 22, "sand", 48);
+            store(48, 1, -3, 23, "coal", 10);
+            store(48, 1, -3, 24, "cobblestone", 8);
+            command("build schematic \"test/greenhouse.schem\" home storage depot");
+            for (int i = 0; i < 3000 && blocks("oak_planks", -14, 1, -14, 14, 5, 14) < 10; i += 5) {
+                context.waitTicks(5);
+            }
+            fill(51, 1, -1, 51, 1, -1, "air");
+            for (int i = 0; i < 20000 && context.computeOnClient(c -> PathwalkerClient.walker.active()); i += 20) {
+                context.waitTicks(20);
+            }
+            built("greenhouse without the furnace", greenhouse, "test/greenhouse.schem", 0, 0, 1, -7);
+            noStorageArea();
+        });
         scenario("group materials", () -> {
             meadow();
             fill(-14, -5, -14, 14, -1, 14, "stone");
@@ -3217,6 +3332,37 @@ public class WalkerGameTest implements FabricClientGameTest {
         photo("terrain-mine-end");
     }
 
+    /** Stone and dirt in two places in ordinary generated terrain. */
+    private void plentyTerrain(int part) {
+        server("gamemode survival @p");
+        BlockPos start = context.computeOnClient(c -> c.player.blockPosition());
+        int[][] places = {{0, 0}, {60, 0}, {0, 60}, {-60, 0}, {0, -60}, {60, 60}};
+        for (int place = 2 * part - 2; place < 2 * part; place++) {
+            server("gamemode spectator @p");
+            server("tp @p " + (start.getX() + places[place][0]) + " 200 " + (start.getZ() + places[place][1]));
+            context.waitTicks(40);
+            singleplayerReady();
+            String ground = ground();
+            server("gamemode survival @p");
+            for (String block : List.of("stone", "dirt")) {
+                server("clear @p");
+                server("give @p minecraft:iron_pickaxe");
+                server("give @p minecraft:iron_shovel");
+                server("tp @p " + ground);
+                context.waitTicks(40);
+                String item = block.equals("stone") ? "cobblestone" : block;
+                go("plenty terrain " + place + ": 64 " + block, "mine " + block + " 64", 8000);
+                check("64 " + item, carried(item) >= 64);
+            }
+        }
+    }
+
+    /** Waits until the land around the player is there. */
+    private void singleplayerReady() {
+        world.getConnection().waitForChunksRender();
+        context.waitTicks(100);
+    }
+
     /** A whole house in ordinary generated terrain, with nothing but one log to begin with. */
     private void buildTerrain() {
         server("gamemode survival @p");
@@ -3736,6 +3882,13 @@ public class WalkerGameTest implements FabricClientGameTest {
     }
 
     /** Turns the platform into a field of grass. */
+    private void plenty(String where, String tool, String block, String item) {
+        server("give @p " + tool);
+        server("tp @p 0.5 101 0.5");
+        go("mine 64 " + block + " in " + where, "mine " + block + " 64", 6000);
+        check("64 " + item + " from " + where + ", " + carried(item), carried(item) >= 64);
+    }
+
     private void meadow() {
         fill(-14, -2, -14, 14, -1, 14, "dirt");
         fill(-14, 0, -14, 14, 0, 14, "grass_block");
@@ -3783,6 +3936,21 @@ public class WalkerGameTest implements FabricClientGameTest {
         server("setblock 51 101 -1 minecraft:furnace[facing=west]");
         command("wp add depot 46 101 0");
         command("wp protect depot 6");
+    }
+
+    /** A site and a storage area with planks and sand for a small greenhouse. */
+    private void greenhouseSite(int sand) {
+        meadow();
+        storageArea();
+        store(48, 1, -3, 20, "oak_planks", 64);
+        store(48, 1, -3, 21, "oak_planks", 20);
+        store(48, 1, -3, 22, "sand", Math.min(sand, 64));
+        if (sand > 64) {
+            store(48, 1, -3, 25, "sand", sand - 64);
+        }
+        store(48, 1, -3, 23, "coal", 20);
+        server("give @p minecraft:dirt 30");
+        command("wp add home 0 101 -7");
     }
 
     private void noStorageArea() {
