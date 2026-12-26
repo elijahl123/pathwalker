@@ -31,6 +31,15 @@ public final class Costs {
     public static final double TRAMPLING = 60;
     /** Breaking a block that holds back water, which then fills the tunnel. */
     public static final double FLOODING = 200;
+    /**
+     * For every block that is broken with the head under water, on top of the time it takes. It means going up for air
+     * and coming back, so a good way round on dry land is better.
+     */
+    public static final double WET_DIGGING = 40;
+    /** The most that one step of digging counts towards holding the player's breath. They can come up for air in between. */
+    public static final double WET_STEP = 60;
+    /** The same for water that is deep, which goes on coming in wherever the tunnel leads down from there. */
+    public static final double DEEP_FLOODING = 800;
     /** Digging next to sand or gravel that hangs over a hole, which brings all of it down. */
     public static final double CAVE_IN = 40;
     /** Digging is this many times slower with the head under water, and again when not standing on anything. */

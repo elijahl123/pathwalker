@@ -10,7 +10,7 @@ and up. It also rides horses, rows boats and flies far trips with an elytra.
 1. Use Fabric Loader 0.20.1 or newer for Minecraft 26.4.1.
 2. Put Fabric API for 26.4.1 (built against 0.170.1+26.4.1) in your `mods` folder:
    https://modrinth.com/mod/fabric-api/versions
-3. Put `pathwalker-mc26.4.1-1.41.0.jar` in the same folder and start the Fabric profile.
+3. Put `pathwalker-mc26.4.1-1.43.0.jar` in the same folder and start the Fabric profile.
 
 The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Application Support/minecraft` on macOS.
 
@@ -260,9 +260,17 @@ is loaded. Nothing is saved when you fall into the void.
 
 ## Eating
 
-While it is in control, the mod stops to eat when you have 7 food symbols or fewer, or when you are down to 5 hearts and
-not full enough to heal. It picks the food that fills you best without waste. At 3 hearts it stays put and eats until you
-are above 5 hearts again, and stops if you are hurt once more.
+While it is in control, the mod eats for two reasons:
+
+- **You lost health.** Health only comes back with 9 hunger symbols or more, so below that it eats as soon as you have lost
+  half a heart. With 3 hearts or more missing it also fills up the last symbol, because health then comes back up to 8 times
+  as fast. It takes the food that gives the most hunger and saturation points you have room for.
+- **You are hungry.** It picks the food with the most points and waits until all of its hunger points fit: at 6 symbols for
+  steak, 7 for bread, 5 for rabbit stew. It never waits below 4 symbols, so that you can keep sprinting.
+
+After a hit it first walks on for a second, and it doesn't eat to heal while you burn, are under water, or in peaceful, where
+health comes back by itself. At 3 hearts it stays put and eats until you are above 5 hearts again, and stops if you are hurt
+once more.
 
 It never eats anything that can harm you, such as rotten flesh, raw chicken, pufferfish or spider eyes, nor chorus fruit
 and suspicious stew. Golden apples and food with a name are kept. It doesn't eat with a monster within 8 blocks in sight.
@@ -449,8 +457,13 @@ It leaves blocks that touch lava, that would drop you further than `maxfall`, or
 Blocks on the never-break list are never mined.
 
 In flowing water it holds its place against the current while it digs, standing on the ground where the water is shallow and
-floating with your head out where it is deep. Items that drift away are followed. It leaves blocks under water that take
-longer to break than you can hold your breath.
+floating with your head out where it is deep. Items that drift away are followed.
+
+It keeps out of the water when it can. Blocks that border on deep water come last: it takes one on dry land instead unless
+that takes about 20 seconds longer for each block. What lies below a lake, a river or the sea it digs for from dry land, since a shaft
+that begins in the water fills up with it. If you are swimming, it goes ashore first. That also goes for `/goto` to a place
+below the ground. When there is nothing but water in the loaded area, it says so and stops. If there is no other way than
+under water, it goes up for air in time, and leaves blocks that take longer to break than you can hold your breath.
 
 If you carry torches, it places one wherever it mines when the light there is 7 or less, so that no monsters appear around
 it. That goes for caves and for the surface at night. It does not light the tunnels on the way there. Without torches it tells

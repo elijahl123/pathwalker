@@ -73,6 +73,27 @@ public interface Goal {
         }
     }
 
+    /** On dry land close to a place there. */
+    record Ashore(Pos landing) implements Goal {
+        private static final int NEAR = 2;
+
+        public Pos place(Pos from) {
+            return landing;
+        }
+
+        public boolean reached(int x, int y, int z) {
+            return Math.abs(x - landing.x()) <= NEAR && Math.abs(z - landing.z()) <= NEAR && y >= landing.y() - 1;
+        }
+
+        public boolean needsAir() {
+            return true;
+        }
+
+        public double estimate(int x, int y, int z) {
+            return travel(landing.x() - x, landing.y() - y, landing.z() - z);
+        }
+    }
+
     /** The nearest place to breathe. */
     record Air() implements Goal {
         public Pos place(Pos from) {

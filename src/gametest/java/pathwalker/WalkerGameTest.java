@@ -89,6 +89,8 @@ public class WalkerGameTest implements FabricClientGameTest {
     private final java.util.ArrayDeque<String> recent = new java.util.ArrayDeque<>();
     private float lastHealth = 20;
     private int lowestAir;
+    /** For how many ticks the player dug with the head under water. */
+    private int wetDigging;
     /** Something to do once during the next run, when the player has come this far along x. */
     /** Runs in every tick of a scenario. */
     private Runnable watch;
@@ -1553,6 +1555,52 @@ public class WalkerGameTest implements FabricClientGameTest {
             check("ate bread, " + carried("bread") + " left", carried("bread") < 10);
         });
 
+        scenario("eats when a little hurt", () -> {
+            server("difficulty easy");
+            server("give @p minecraft:bread 10");
+            server("item replace entity @p inventory.13 with minecraft:cooked_beef 3");
+            hunger(16);
+            go("not hungry enough", "goto pos 10 101 4", 600);
+            check("kept the food, " + carried("bread") + " bread, " + carried("cooked_beef") + " steaks",
+                    carried("bread") == 10 && carried("cooked_beef") == 3);
+            hunger(16);
+            server("damage @p 4");
+            context.waitTicks(15);
+            run("eats when a little hurt", "goto pos -12 101 4", 1500);
+            check("ate the best food, " + carried("bread") + " bread, " + carried("cooked_beef") + " steaks",
+                    carried("bread") == 10 && carried("cooked_beef") == 2);
+            context.waitTicks(60);
+            float health = context.computeOnClient(c -> c.player.getHealth());
+            check("healed, " + health + " health", health >= 19);
+        });
+
+        scenario("eats when all of it fits", () -> {
+            server("difficulty easy");
+            server("give @p minecraft:bread 10");
+            server("item replace entity @p inventory.13 with minecraft:cooked_beef 3");
+            hunger(13);
+            go("a steak would be wasted", "goto pos 10 101 4", 600);
+            check("no steak yet", carried("bread") == 10 && carried("cooked_beef") == 3);
+            hunger(12);
+            go("a steak fits", "goto pos -12 101 4", 600);
+            check("ate a steak, " + carried("bread") + " bread, " + carried("cooked_beef") + " steaks",
+                    carried("bread") == 10 && carried("cooked_beef") == 2);
+        });
+
+        scenario("doesn't eat in a fire", () -> {
+            server("difficulty easy");
+            server("give @p minecraft:bread 10");
+            hunger(16);
+            command("goto pos 12 101 12");
+            context.waitTicks(10);
+            server("damage @p 2 minecraft:on_fire");
+            context.waitTicks(5);
+            check("goes on right after a hit", context.computeOnClient(c -> !c.player.isUsingItem()));
+            context.waitFor(c -> !PathwalkerClient.walker.active(), 1500);
+            at("eats once it is over", 12, Y + 1, 12);
+            check("ate later, " + carried("bread") + " bread", carried("bread") < 10);
+        });
+
         scenario("eats after a hard hit", () -> {
             server("difficulty easy");
             server("give @p minecraft:bread 10");
@@ -1719,6 +1767,82 @@ public class WalkerGameTest implements FabricClientGameTest {
             context.waitTicks(15);
             go("mines under water", "mine iron_ore 3", 3000);
             check("three iron from the bottom", carried("raw_iron") >= 3);
+        });
+
+        scenario("lake: digs to ore below it from the shore", () -> {
+            pond();
+            fill(6, -8, 0, 8, -8, 0, "iron_ore");
+            server("give @p minecraft:iron_pickaxe");
+            go("ore below a lake", "mine iron_ore 3", 4000);
+            check("three iron from below the lake", carried("raw_iron") >= 3);
+            check("stayed dry below the lake, " + wetDigging + " ticks of digging under water", wetDigging == 0);
+        });
+
+        scenario("lake: prefers dry ore", () -> {
+            pond();
+            fill(4, -4, 0, 6, -4, 0, "iron_ore");
+            fill(-12, -1, 8, -12, -1, 10, "iron_ore");
+            server("give @p minecraft:iron_pickaxe");
+            go("dry ore first", "mine iron_ore 3", 3000);
+            check("three iron from dry land", carried("raw_iron") >= 3);
+            check("left the ore in the lake alone", blocks("iron_ore", 4, -4, 0, 6, -4, 0) == 3);
+            go("then the ore in the lake", "mine iron_ore 6", 3000);
+            check("six iron in the end", carried("raw_iron") >= 6);
+        });
+
+        scenario("lake: ore in its bed", () -> {
+            pond();
+            fill(6, -4, 0, 8, -4, 0, "iron_ore");
+            fill(7, -5, 0, 7, -7, 0, "iron_ore");
+            server("give @p minecraft:stone_pickaxe");
+            go("ore in the bed of a lake", "mine iron_ore 6", 6000);
+            check("six iron from the bed", carried("raw_iron") >= 6);
+        });
+
+        scenario("lake: goes to a cave below it", () -> {
+            pond();
+            fill(6, -9, -1, 8, -8, 1, "air");
+            server("give @p minecraft:iron_pickaxe");
+            go("cave below a lake", "goto pos 7 " + (Y - 9) + " 0", 3000);
+            at("cave below a lake", 7, Y - 9, 0);
+            check("the cave stayed dry", blocks("water", 6, -9, -1, 8, -8, 1) == 0);
+            go("and back up", "goto pos -10 101 0", 3000);
+            at("back from the cave", -10, Y + 1, 0);
+        });
+
+        scenario("lake: from the middle of it", () -> {
+            pond();
+            fill(6, -8, 0, 8, -8, 0, "iron_ore");
+            server("give @p minecraft:iron_pickaxe");
+            server("tp @p 7.5 100 0.5");
+            go("ore below while swimming", "mine iron_ore 3", 4000);
+            check("three iron from below while swimming", carried("raw_iron") >= 3);
+            check("swam to the shore first, " + wetDigging + " ticks of digging under water", wetDigging == 0);
+        });
+
+        scenario("lake: to a cave from the middle of it", () -> {
+            pond();
+            fill(6, -9, -1, 8, -8, 1, "air");
+            server("give @p minecraft:iron_pickaxe");
+            server("tp @p 7.5 100 0.5");
+            go("cave below while swimming", "goto pos 7 " + (Y - 9) + " 0", 3000);
+            at("cave below while swimming", 7, Y - 9, 0);
+            check("the cave stayed dry from the shore", blocks("water", 6, -9, -1, 8, -8, 1) == 0 && wetDigging == 0);
+        });
+
+        scenario("lake: far down", () -> {
+            fill(-14, 1, -14, 14, 13, 14, "bedrock");
+            fill(-13, 1, -13, 13, 13, 13, "water");
+            fill(6, 0, 0, 8, 0, 0, "iron_ore");
+            server("give @p minecraft:diamond_pickaxe");
+            server("tp @p -3.5 113 0.5");
+            context.waitTicks(15);
+            go("dive to the ground", "goto pos 5 101 3", 1500);
+            at("dive to the ground", 5, Y + 1, 3);
+            go("up from the ground", "goto pos -14 114 0", 1500);
+            at("up from the ground", -14, Y + 14, 0);
+            go("ore far down", "mine iron_ore 3", 6000);
+            check("three iron from far down", carried("raw_iron") >= 3);
         });
 
         scenario("mines under water below a ceiling", () -> {
@@ -4295,7 +4419,7 @@ public class WalkerGameTest implements FabricClientGameTest {
 
     // Whole tasks as a player would give them, timed and recorded, to compare versions.
 
-    private static final List<String> BENCHES = List.of("travel", "mine", "armor", "armorsplit", "build", "farm");
+    private static final List<String> BENCHES = List.of("travel", "mine", "wetmine", "armor", "armorsplit", "build", "farm");
     private static final int[][] BENCH_PLACES = {{0, 0}, {320, 0}, {0, 320}, {-320, 0}, {0, -320}};
     private Probe probe;
 
@@ -4312,6 +4436,7 @@ public class WalkerGameTest implements FabricClientGameTest {
         private String trace = "";
         private final List<String> lines = new ArrayList<>();
         private int stillFor, longestStill;
+        private boolean wet;
 
         Probe(String name) {
             this.name = name;
@@ -4338,6 +4463,16 @@ public class WalkerGameTest implements FabricClientGameTest {
                     trace = state;
                     changes++;
                     PathwalkerClient.LOGGER.info("BENCH {} @{} {} at {} {} {}", name, ticks, state, c.player.getBlockX(), c.player.getBlockY(), c.player.getBlockZ());
+                }
+                if (c.player.isInWater() != wet) {
+                    wet = !wet;
+                    PathwalkerClient.LOGGER.info("BENCH {} @{} {} the water at {}", name, ticks, wet ? "in" : "out of", c.player.position());
+                    if (wet && Boolean.getBoolean("pathwalker.debug")) {
+                        BlockPos here = c.player.blockPosition();
+                        PathwalkerClient.LOGGER.info("BENCH {} water sources near: {}", name, BlockPos.betweenClosedStream(here.offset(-4, -2, -4), here.offset(4, 6, 4))
+                                .filter(p -> c.level.getFluidState(p).isSource()).map(p -> p.getX() + " " + p.getY() + " " + p.getZ()).toList());
+                        PathwalkerClient.LOGGER.info("BENCH {} follows {}", name, PathwalkerClient.walker.ahead());
+                    }
                 }
                 boolean busy = c.gameMode.isDestroying() || c.player.isUsingItem();
                 if (moved > 0.03) {
@@ -4391,7 +4526,18 @@ public class WalkerGameTest implements FabricClientGameTest {
         Drawing.enabled = true;
         singleplayerReady();
         Drawing.enabled = false;
-        String[] ground = ground().split(" ");
+        if (task.equals("wetmine")) {
+            // In the middle of a river or the sea.
+            BlockPos water = world.getServer().computeOnServer(s -> s.overworld().findClosestBiome3d(
+                    b -> b.is(net.minecraft.tags.BiomeTags.IS_RIVER) || b.is(net.minecraft.tags.BiomeTags.IS_OCEAN),
+                    new BlockPos(spawn.getX() + BENCH_PLACES[place][0] * 3, 63, spawn.getZ() + BENCH_PLACES[place][1] * 3), 6400, 32, 64).getFirst());
+            server("tp @p " + water.getX() + " 200 " + water.getZ());
+            context.waitTicks(40);
+            Drawing.enabled = true;
+            singleplayerReady();
+            Drawing.enabled = false;
+        }
+        String[] ground = (task.equals("wetmine") ? context.computeOnClient(c -> c.player.getBlockX() + " 63 " + c.player.getBlockZ()) : ground()).split(" ");
         int x = Integer.parseInt(ground[0]), y = Integer.parseInt(ground[1]), z = Integer.parseInt(ground[2]);
         server("gamemode survival @p");
         server("clear @p");
@@ -4429,6 +4575,16 @@ public class WalkerGameTest implements FabricClientGameTest {
                 run(name + " coal", "mine coal_ore 24 return base", 20000);
                 result = carried("raw_iron") + "/12 raw iron, " + carried("coal") + "/24 coal, "
                         + (context.computeOnClient(c -> c.player.blockPosition().closerThan(new BlockPos(x, y, z), 2)) ? "came back" : "NOT BACK");
+            }
+            case "wetmine" -> {
+                kit();
+                server("give @p minecraft:torch 32");
+                probe = new Probe(name);
+                run(name + " iron", "mine iron_ore 8", 12000);
+                int air = lowestAir, wet = wetDigging;
+                run(name + " coal", "mine coal_ore 12", 12000);
+                result = carried("raw_iron") + "/8 raw iron, " + carried("coal") + "/12 coal, lowest air " + Math.min(air, lowestAir)
+                        + ", dug under water " + (wet + wetDigging) + ", lowest health " + lowestHealth;
             }
             case "dbgplan" -> {
                 for (String give : List.of("cooked_beef 32", "crafting_table 1", "birch_planks 16", "furnace 4", "oak_planks 11", "raw_iron 23", "cobblestone 54", "dirt 9")) {
@@ -5439,6 +5595,7 @@ public class WalkerGameTest implements FabricClientGameTest {
         }
         lowestHealth = 20;
         lowestAir = 300;
+        wetDigging = 0;
         nearestMob = 1000;
         while (isBusy()) {
             boolean looking = context.computeOnClient(c -> PathwalkerClient.walker.looksForTarget());
@@ -5479,6 +5636,7 @@ public class WalkerGameTest implements FabricClientGameTest {
                 }
                 lowestHealth = Math.min(lowestHealth, c.player.getHealth());
                 lowestAir = Math.min(lowestAir, c.player.getAirSupply());
+                wetDigging += c.gameMode.isDestroying() && c.player.isUnderWater() ? 1 : 0;
                 for (var e : c.level.entitiesForRendering()) {
                     if (e instanceof Enemy) {
                         nearestMob = Math.min(nearestMob, e.distanceTo(c.player));
@@ -5488,8 +5646,8 @@ public class WalkerGameTest implements FabricClientGameTest {
         }
         surprise = null;
         lastTicks = ticks;
-        PathwalkerClient.LOGGER.info("SCENARIO {} took {} ticks, lowest health {}, lowest air {}", name, ticks,
-                lowestHealth, lowestAir);
+        PathwalkerClient.LOGGER.info("SCENARIO {} took {} ticks, lowest health {}, lowest air {}, digging under water {}", name, ticks,
+                lowestHealth, lowestAir, wetDigging);
         if (isBusy()) {
             photo(name.replace(' ', '-'));
             check(name + " finished in time at " + context.computeOnClient(c -> c.player.position()), false);
@@ -6241,6 +6399,13 @@ public class WalkerGameTest implements FabricClientGameTest {
             }
             return count;
         });
+    }
+
+    /** Stone all over with a lake of four blocks deep in it, from x 2 to 12. */
+    private void pond() {
+        fill(-14, -9, -14, 14, 0, 14, "stone");
+        fill(2, -3, -8, 12, 0, 8, "water");
+        context.waitTicks(10);
     }
 
     /** A channel along x in which water runs from -8 towards higher x, with the player in the middle of it. */

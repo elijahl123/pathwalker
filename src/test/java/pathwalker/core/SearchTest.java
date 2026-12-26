@@ -613,6 +613,46 @@ class SearchTest {
         assertTrue(out.reached(0, 40, 5));
     }
 
+    /** Rock with a lake in it that is three deep, and room for the player to stand at the shore. */
+    private static Grid rockyLake() {
+        return new Grid().fill(-10, -12, -10, 20, 0, 10, STONE).fill(3, -2, -6, 15, 0, 6, Cell.WATER);
+    }
+
+    private static void staysDry(Grid w, Path p) {
+        for (Step s : p.steps()) {
+            Pos at = s.pos();
+            assertFalse(w.get(at.x(), at.y() + 1, at.z()).water(), "head under water at " + at);
+        }
+    }
+
+    @Test
+    void digsBelowALakeFromTheShore() {
+        Grid w = rockyLake();
+        for (Skills skills : List.of(WALKER, PARKOUR)) {
+            Search s = run(w, new Pos(0, 1, 0), new Goal.At(new Pos(7, -6, 0)), skills);
+            assertEquals(Search.Status.FOUND, s.status());
+            staysDry(w, s.path());
+        }
+    }
+
+    @Test
+    void swimsToTheShoreToDigBelowALake() {
+        Grid w = rockyLake();
+        Path p = find(w, new Pos(7, 0, 0), new Goal.At(new Pos(7, -7, 0)));
+        staysDry(w, p);
+    }
+
+    @Test
+    void digsUnderWaterWhenThereIsNoOtherWay() {
+        Grid w = new Grid().fill(-10, -12, -10, 20, 0, 10, BEDROCK).fill(3, -1, -6, 15, 0, 6, Cell.WATER).fill(7, -2, 0, 7, -2, 0, STONE);
+        find(w, new Pos(0, 1, 0), new Goal.At(new Pos(7, -2, 0)));
+        // All the way down the shaft would be full of water.
+        w.fill(7, -9, 0, 7, -2, 0, STONE);
+        assertNotEquals(Search.Status.FOUND, run(w, new Pos(0, 1, 0), new Goal.At(new Pos(7, -9, 0))).status());
+        assertEquals(Search.Status.FOUND, run(w, new Pos(0, 1, 0), new Goal.At(new Pos(7, -9, 0)),
+                new Skills(3, false, false, Double.POSITIVE_INFINITY, leap -> false)).status());
+    }
+
     /** A lake with a way round it along one side. */
     private static Grid lake(int length, int width) {
         return new Grid().fill(3, -3, -4, 3 + length, 0, width, Cell.WATER);

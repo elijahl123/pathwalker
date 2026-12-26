@@ -29,6 +29,13 @@ public class Search {
     private static final double MIN_PROGRESS = 3 * Costs.WALK;
     /** Further than this, jumps onto ground one block lower are left out where the ground just goes down. */
     private static final double DOWNHILL = 3.1;
+    /** How far below the player and how close by a goal is that counts as right below. */
+    private static final int DEPTH = 3;
+    private static final int BELOW = 24;
+    /** How far water spreads on level ground. */
+    private static final int SPREAD = 7;
+    /** Added to that when it is over the player's head and not only at the feet. */
+    private static final int OVERHEAD = 16;
     /** How far back to look for a dug block that a later step would need to stand on. */
     private static final int DUG_MEMORY = 24;
 
@@ -41,10 +48,14 @@ public class Search {
     private final double shortestCrossing;
 
     private final LongIntMap index = new LongIntMap();
+    /** The same for places that are under water once the way there has been dug, which are no good to go on digging from. */
+    private final LongIntMap flooded = new LongIntMap();
     private long[] keys = new long[1024];
     private double[] g = new double[1024];
     private double[] f = new double[1024];
     private double[] submerged = new double[1024];
+    /** How much further water that comes in where the path digs would spread from each position, or 0 where it stays dry. */
+    private byte[] flood = new byte[1024];
     /** How far each position is across open water, or 0. */
     private float[] afloat = new float[1024];
     private int[] parent = new int[1024];
@@ -57,10 +68,16 @@ public class Search {
 
     private final double breakExtra;
     private double digFactor = 1;
+    /** Whether the player's head is under water at the current position. */
+    private boolean diving;
+    /** Whether the player is in water there, so that no more of it can come in. */
+    private boolean wading;
     private int current;
     private int closest;
     private double closestEstimate;
     private final double startEstimate;
+    private final Pos goalPlace;
+    private final boolean dryStart;
     private boolean sawUnloaded;
     private boolean atEdge;
     private final boolean goalUnloaded;
@@ -82,6 +99,8 @@ public class Search {
         columns = new Columns(world);
         shortestCrossing = shortestCrossing(skills.parkour());
         Pos place = goal.place(start);
+        goalPlace = place;
+        dryStart = !world.get(start.x(), start.y(), start.z()).water();
         goalUnloaded = !world.get(place.x(), place.y(), place.z()).loaded();
         startEstimate = goal.estimate(start.x(), start.y(), start.z());
         closestEstimate = startEstimate;
@@ -105,7 +124,11 @@ public class Search {
 
     /** Whether the goal is reached at this position. */
     boolean isThere(Pos p) {
-        return goal.reached(p.x(), p.y(), p.z()) && !(goal.needsAir() && cell(p.x(), p.y() + 1, p.z()).water());
+        return goal.reached(p.x(), p.y(), p.z()) && !(goal.needsAir() && isUnder(p));
+    }
+
+    private boolean isUnder(Pos p) {
+        return cell(p.x(), p.y() + 1, p.z()).water() || flood[current] > OVERHEAD;
     }
 
     /** Whether the way to the closest point is of use even when nothing better can be found. */
@@ -200,7 +223,7 @@ public class Search {
         }
         double estimate = goal.estimate(p.x(), p.y(), p.z());
         // A path that stops short must not leave the player out on a ledge with no blocks left, or without air.
-        if (estimate < closestEstimate && !moves[current].places()
+        if (estimate < closestEstimate && !moves[current].places() && !isAboveInWater(p)
                 && (submerged[current] == 0 || skills.maxSubmerged() == INF)) {
             closestEstimate = estimate;
             closest = current;
@@ -214,11 +237,22 @@ public class Search {
         }
     }
 
+    /**
+     * Whether this is out on the water with the goal below its ground. That is close to it in a straight line, but no
+     * place to dig from for someone who is on land.
+     */
+    private boolean isAboveInWater(Pos p) {
+        return dryStart && goalPlace.y() < p.y() - DEPTH && Math.abs(goalPlace.x() - p.x()) + Math.abs(goalPlace.z() - p.z()) < BELOW
+                && cell(p.x(), p.y(), p.z()).water() && !cell(goalPlace.x(), goalPlace.y(), goalPlace.z()).water();
+    }
+
     void expand(int x, int y, int z) {
         Cell feet = cell(x, y, z);
         double top = moves[current].places() ? 1 : cell(x, y - 1, z).top();
         boolean swimming = feet.water();
-        digFactor = (cell(x, y + 1, z).water() ? Costs.SLOW_DIGGING : 1) * (top > 0 ? 1 : Costs.SLOW_DIGGING);
+        wading = swimming;
+        diving = skills.maxSubmerged() < INF && (cell(x, y + 1, z).water() || flood[current] > OVERHEAD);
+        digFactor = (cell(x, y + 1, z).water() || flood[current] > OVERHEAD ? Costs.SLOW_DIGGING : 1) * (top > 0 ? 1 : Costs.SLOW_DIGGING);
 
         for (int[] d : SIDES) {
             int nx = x + d[0], nz = z + d[1];
@@ -497,18 +531,21 @@ public class Search {
         if (isLoose(x, y - 1, z)) {
             return INF;
         }
-        boolean flood = false;
+        boolean flood = false, deep = false;
         for (int i = 0; i < 5; i++) {
             Cell side = i == 4 ? cell(x, up, z) : cell(x + SIDES[i][0], y, z + SIDES[i][1]);
             if (side.passable() && side.danger()) {
                 return INF;
             }
-            flood |= side.water();
+            if (side.water()) {
+                flood = true;
+                deep |= !wading && cell(i == 4 ? x : x + SIDES[i][0], (i == 4 ? up : y) + 1, i == 4 ? z : z + SIDES[i][1]).water();
+            }
             if (i < 4 && side.falling() && isLoose(x + SIDES[i][0], y, z + SIDES[i][1])) {
                 cost += Costs.CAVE_IN;
             }
         }
-        return flood ? cost + Costs.FLOODING : cost;
+        return deep ? cost + Costs.DEEP_FLOODING : flood ? cost + Costs.FLOODING : cost;
     }
 
     /** Whether this is sand or gravel over a hole, which stays up only until a block next to it changes. */
@@ -521,7 +558,45 @@ public class Search {
     }
 
     private double effort(Cell c) {
-        return (c.breakTicks() * digFactor + breakExtra) * c.effort();
+        return (c.breakTicks() * digFactor + breakExtra) * c.effort() + (diving ? Costs.WET_DIGGING : 0);
+    }
+
+    private static boolean isSolid(Cell c) {
+        return !c.passable() && !c.door();
+    }
+
+    /**
+     * How much water comes in at a place that a step leads to. The world is read as it is now, so without this a shaft in
+     * the ground of a lake would look dry.
+     */
+    private int flooding(int x, int y, int z, Move move) {
+        if (current < 0 || skills.mount() != null || move == Move.LEAP || move.places()) {
+            return 0;
+        }
+        Cell feet = cell(x, y, z), head = cell(x, y + 1, z);
+        if (head.water() || !isSolid(feet) && !isSolid(head)) {
+            return 0;
+        }
+        Pos from = Pos.unpack(keys[current]);
+        boolean over = cell(from.x(), from.y() + 1, from.z()).water();
+        int comes = Math.max(flood[current], over ? OVERHEAD + SPREAD + 1 : cell(from.x(), from.y(), from.z()).water() ? SPREAD + 1 : 0);
+        int level = 0;
+        if (y < from.y()) {
+            level = comes > 0 ? OVERHEAD + SPREAD + 1 : 0;
+        } else if (y == from.y()) {
+            level = comes == OVERHEAD + 1 ? 0 : Math.max(0, comes - 1);
+        } else if (over) {
+            level = SPREAD;
+        }
+        for (int[] d : SIDES) {
+            if (isSolid(head) && cell(x + d[0], y + 1, z + d[1]).water()) {
+                return Math.max(level, OVERHEAD + SPREAD);
+            }
+            if (isSolid(feet) && cell(x + d[0], y, z + d[1]).water()) {
+                level = Math.max(level, SPREAD);
+            }
+        }
+        return isSolid(head) && cell(x, y + 2, z).water() ? Math.max(level, OVERHEAD + SPREAD) : level;
     }
 
     final Cell cell(int x, int y, int z) {
@@ -535,12 +610,22 @@ public class Search {
 
     final void offer(int x, int y, int z, double cost, Move move) {
         double total = current < 0 ? 0 : g[current] + cost * world.risk(x, y, z);
-        double held = current >= 0 && cell(x, y + 1, z).water() ? submerged[current] + cost : 0;
+        int water = flooding(x, y, z, move);
+        boolean dug = water > OVERHEAD;
+        double held = 0;
+        if (dug) {
+            held = submerged[current] + Math.min(cost, Costs.WET_STEP);
+            total += Costs.SUBMERGED;
+        } else if (current >= 0 && cell(x, y + 1, z).water()) {
+            held = submerged[current] + (isSolid(cell(x, y, z)) ? Math.min(cost, Costs.WET_STEP) : cost);
+        }
         if (held > skills.maxSubmerged()) {
             return;
         }
         long key = Pos.pack(x, y, z);
-        int n = index.get(key);
+        // A dry way to the same place may take longer and still be the only one that leads on.
+        LongIntMap known = dug ? flooded : index;
+        int n = known.get(key);
         if (n >= 0 && total >= g[n] - 1e-6 || dugOnTheWay(x, y - 1, z)) {
             return;
         }
@@ -549,13 +634,14 @@ public class Search {
             if (n == keys.length) {
                 grow();
             }
-            index.put(key, n);
+            known.put(key, n);
             keys[n] = key;
             heapSlot[n] = -1;
         }
         g[n] = total;
         f[n] = total + greed * goal.estimate(x, y, z);
         submerged[n] = held;
+        flood[n] = (byte) water;
         afloat[n] = current >= 0 && skills.boat() && isFlat(move) && isOpenWater(world, x, y, z)
                 ? afloat[current] + (move == Move.WALK ? 1 : 1.414F) : 0;
         parent[n] = current;
@@ -597,6 +683,7 @@ public class Search {
         g = Arrays.copyOf(g, size);
         f = Arrays.copyOf(f, size);
         submerged = Arrays.copyOf(submerged, size);
+        flood = Arrays.copyOf(flood, size);
         afloat = Arrays.copyOf(afloat, size);
         parent = Arrays.copyOf(parent, size);
         placed = Arrays.copyOf(placed, size);

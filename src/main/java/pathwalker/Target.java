@@ -10,6 +10,8 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -206,12 +208,75 @@ interface Target {
             if (!found.isEmpty()) {
                 return touching(player);
             }
-            found = nearest(findLoaded((ClientLevel) player.level(), from, true), from);
+            found = dry(player, MAX_CANDIDATES, true);
+            if (found.isEmpty()) {
+                found = nearest(findLoaded((ClientLevel) player.level(), from, false), from);
+            }
             if (found.isEmpty()) {
                 far.removeIf(p -> unreachable.contains(p) || !usable.test(p) || isGone(player, p));
                 found = nearest(far, from);
             }
             return found.isEmpty() ? null : touching(player);
+        }
+
+        /**
+         * Whether a block borders on water that is over the player's head. From there, breaking it takes many times as long
+         * and the player has to come up for air, and from a dry side it lets the water in.
+         */
+        static boolean isSunken(LocalPlayer player, Pos p) {
+            LevelChunk chunk = player.level().getChunkSource().getChunkNow(p.x() >> 4, p.z() >> 4);
+            if (chunk == null) {
+                return false;
+            }
+            for (Direction d : Direction.values()) {
+                BlockPos beside = new BlockPos(p.x() + d.getStepX(), p.y() + d.getStepY(), p.z() + d.getStepZ());
+                if (d != Direction.DOWN && isWater(player.level().getBlockState(beside)) && isWater(player.level().getBlockState(beside.above()))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static boolean isWater(BlockState state) {
+            return state.getFluidState().is(FluidTags.WATER);
+        }
+
+        /** How far from dry land something may be to dig for it from there, and for how long to remember where that is. */
+        private static final int TUNNEL = 8;
+        private static final int SHORE_TICKS = 100;
+        /** Digging down from the surface begins this far below it at most. Deeper than that, the player is in a cave. */
+        private static final int OUTSIDE = 12;
+        private Shores shores;
+        private long mapped;
+        private BlockPos mappedAt;
+
+        /** Where there is land, or null when that makes no difference because the player is below the ground. */
+        Shores shores(LocalPlayer player) {
+            ClientLevel level = (ClientLevel) player.level();
+            Pos feet = Walker.feet(player);
+            if (level.dimensionType().hasCeiling() || !Shores.isInOpenWater(level, feet)
+                    && feet.y() < new Terrain.Live(level).surface(feet.x(), feet.z()) - OUTSIDE) {
+                return null;
+            }
+            long now = level.getGameTime();
+            if (shores == null || now - mapped > SHORE_TICKS || now < mapped || !mappedAt.closerThan(player.blockPosition(), 32)) {
+                shores = new Shores(level, player.blockPosition());
+                mapped = now;
+                mappedAt = player.blockPosition();
+            }
+            return shores;
+        }
+
+        /** Whether the player can get at a block without going under water. */
+        private static boolean isDry(LocalPlayer player, Shores shores, Pos p) {
+            return (shores == null || shores.away(p.x(), p.z()) <= TUNNEL) && !isSunken(player, p);
+        }
+
+        /** The closest ones that the player can get at without going under water, the nearest first. */
+        List<Pos> dry(LocalPlayer player, int most, boolean fresh) {
+            BlockPos from = player.blockPosition();
+            Shores land = shores(player);
+            return nearest(findLoaded((ClientLevel) player.level(), from, fresh, Double.POSITIVE_INFINITY, p -> isDry(player, land, p)), from, most);
         }
 
         private Goal touching(LocalPlayer player) {
@@ -349,9 +414,10 @@ interface Target {
             BlockPos from = player.blockPosition();
             double known = Math.sqrt(found.stream().mapToDouble(p -> distance(p, from)).min().orElseThrow());
             double near = Math.min(known - MUCH_NEARER, 0.7 * known);
+            Shores land = known > MUCH_NEARER ? shores(player) : null;
             // Only as far out as it matters, since this is asked again and again on the way.
             return known > MUCH_NEARER && findLoaded((ClientLevel) player.level(), from, true, near).stream()
-                    .anyMatch(p -> Math.sqrt(distance(p, from)) < near);
+                    .anyMatch(p -> Math.sqrt(distance(p, from)) < near && isDry(player, land, p));
         }
 
         public void close() {
@@ -403,11 +469,18 @@ interface Target {
          *              are not gone through again: what was found there is only checked to be still there.
          */
         private List<Pos> findLoaded(ClientLevel level, BlockPos from, boolean fresh) {
-            return findLoaded(level, from, fresh, Double.POSITIVE_INFINITY);
+            return findLoaded(level, from, fresh, Double.POSITIVE_INFINITY, p -> true);
         }
 
-        /** @param within how far away matches are of any use, in blocks */
         private List<Pos> findLoaded(ClientLevel level, BlockPos from, boolean fresh, double within) {
+            return findLoaded(level, from, fresh, within, p -> true);
+        }
+
+        /**
+         * @param within how far away matches are of any use, in blocks
+         * @param good   which ones to look for
+         */
+        private List<Pos> findLoaded(ClientLevel level, BlockPos from, boolean fresh, double within, Predicate<Pos> good) {
             List<Pos> matches = new ArrayList<>();
             int view = Minecraft.getInstance().options.getEffectiveRenderDistance() + 3;
             int rings = Math.min(range == 0 ? view : Math.min(view, (range + 15) / 16), (int) Math.min(view, within / 16 + 1));
@@ -434,7 +507,7 @@ interface Target {
                     }
                     for (Pos p : known.matches) {
                         if ((again || matcher.test(chunk.getBlockState(new BlockPos(p.x(), p.y(), p.z())))) && !unreachable.contains(p) && usable.test(p)
-                                && (range == 0 || distance(p, from) <= (double) range * range)) {
+                                && good.test(p) && (range == 0 || distance(p, from) <= (double) range * range)) {
                             matches.add(p);
                         }
                     }

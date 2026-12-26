@@ -114,6 +114,9 @@ final class Walker {
     /** How far out from the middle of a block to stand to see the side of it, which is still safe when sneaking. */
     /** Further away than this, the player is not going to get back against the stream. */
     private static final double WASHED_AWAY = 4;
+    /** How far above the top block of water to keep the eyes when working from there, and how much further up they get. */
+    private static final double EYES_OUT = 0.05;
+    private static final double BOBBING = 0.25;
     private static final double BRINK = 0.72;
     private static final int PLACE_PAUSE = 4;
     private static final int MAX_RETURNS = 5;
@@ -137,6 +140,10 @@ final class Walker {
     /** The same while working below something solid, from where the way to the air is longer. */
     private static final int LOW_AIR_COVERED = 130;
     private static final int SPARE_AIR = 160;
+    /** About how many ticks it takes to swim up or down by one block, and how much air to have left at the top. */
+    private static final int RISE_TICKS = 7;
+    private static final int SINK_TICKS = 7;
+    private static final int RISE_SPARE = 40;
     private static final int THINKING_AIR = 200;
     /** This close to air, being hurt a little is better than turning back. */
     private static final int LAST_STROKES = 6;
@@ -170,11 +177,16 @@ final class Walker {
     private BlockPos anchoredFor;
     /** Whether that block can be reached from the surface there. */
     private boolean afloat;
+    /** How high to keep the player's eyes then, just above the water. */
+    private double surface;
+    /** The height at which the path expects the player's feet while digging on the way. */
+    private int standing;
     private int failures;
     private int edgeTicks;
     private float lastHealth;
     private boolean hurt;
     private boolean surfacing;
+    private int gasps;
     /** Whether the current path only leads to the nearest air. */
     private boolean gasping;
     /** Whether the air was not straight up this time, so that there is no going back before it is full. */
@@ -458,6 +470,10 @@ final class Walker {
         return job != null ? job.title() : "the trip to " + target.name();
     }
 
+    private boolean canEat(LocalPlayer player) {
+        return config.eating && !player.getAbilities().invulnerable;
+    }
+
     /** Puts off the current journey or job, so that the player can do something else, even start another one. */
     private void putOff(Minecraft client, LocalPlayer player) {
         boolean flying = gliding.isAirborne();
@@ -689,6 +705,7 @@ final class Walker {
             finish(client);
             return;
         }
+        eating.watch(player);
         float health = player.getHealth();
         if (health < lastHealth) {
             var damage = player.getLastDamageSource();
@@ -760,7 +777,7 @@ final class Walker {
         }
         if ((client.gui.screen() == null || job == null || !job.isUsing(client.gui.screen()))
                 && !landing.falling() && !runner.flying()
-                && eating.work(client, player, config.eating && !player.getAbilities().invulnerable)) {
+                && eating.work(client, player, canEat(player))) {
             halt(client);
             press(client.options.keyAttack, false);
             press(client.options.keyJump, player.isInWater());
@@ -886,9 +903,10 @@ final class Walker {
             surfacing = false;
             return false;
         }
-        if (!surfacing && player.isUnderWater() && (player.getAirSupply() < LOW_AIR
+        if (!surfacing && player.isUnderWater() && (player.getAirSupply() < Math.max(LOW_AIR, ticksToAir(player))
                 || target == null && player.getAirSupply() < LOW_AIR_COVERED && isCovered(look(player), feet(player)))) {
             surfacing = true;
+            gasps++;
             gasping = findAir(player);
             wentRound = gasping;
             PathwalkerClient.LOGGER.info("Low on air at {}, {}", player.position(),
@@ -919,6 +937,16 @@ final class Walker {
             }
         }
         return true;
+    }
+
+    /** How often the player has had to go up for air so far. */
+    int gasps() {
+        return gasps;
+    }
+
+    /** How much air it takes to swim straight up from here, with some to spare. */
+    private int ticksToAir(LocalPlayer player) {
+        return RISE_SPARE + RISE_TICKS * (surfaceAt(look(player), player.getX(), feet(player).y(), player.getZ()) - feet(player).y());
     }
 
     /** Whether swimming straight up doesn't lead to the air. */
@@ -1027,8 +1055,12 @@ final class Walker {
             Pos start = startOf(player, view, skills);
             boolean close = goal.estimate(start.x(), start.y(), start.z()) < CLOSE;
             int most = target.limit() > 0 ? target.limit() : close ? CLOSE_NODES : MAX_NODES;
-            climbing = !climbed && skills.mount() == null && target.limit() == 0 && isBuried(player, start, goal.place(start));
-            search = climbing ? new SearchTask(view, start, goal, true, skills, MAX_NODES, GREED)
+            boolean first = !climbed && skills.mount() == null && target.limit() == 0;
+            climbing = first && isBuried(player, start, goal.place(start));
+            Goal.Ashore ashore = first && !climbing ? ashore(start, goal.place(start)) : null;
+            climbing |= ashore != null;
+            search = ashore != null ? new SearchTask(view, start, ashore, false, skills, MAX_NODES, GREED)
+                    : climbing ? new SearchTask(view, start, goal, true, skills, MAX_NODES, GREED)
                     : new SearchTask(view, start, goal, false, skills, most, close ? 1 : GREED);
         }
         if (!search.work(SEARCH_NANOS)) {
@@ -1178,6 +1210,21 @@ final class Walker {
         boolean outside = canGlide(player) || goal instanceof Goal.Column || goal instanceof Goal.Within w && w.open() || (view.now(to).loaded()
                 ? to.y() >= heights.around(to.x(), to.z()) - SHALLOW : to.y() >= level.getSeaLevel() - SHALLOW);
         return outside && start.y() <= heights.around(start.x(), start.z()) - DEEP;
+    }
+
+    /** Where to go first to dig for something below a lake or the sea, or null when the player isn't out on the water or it isn't. */
+    private Goal.Ashore ashore(Pos start, Pos to) {
+        if (!config.breaking || level.dimensionType().hasCeiling() || !Shores.isInOpenWater(level, start)
+                || to.y() >= view.surface(to.x(), to.z()) - SHALLOW && !Shores.isInOpenWater(level, new Pos(to.x(), view.surface(to.x(), to.z()) - 1, to.z()))
+                || Shores.isInOpenWater(level, to) || Shores.isInOpenWater(level, new Pos(to.x(), to.y() + 1, to.z()))
+                || Target.Block.isSunken(Minecraft.getInstance().player, to)) {
+            return null;
+        }
+        Pos landing = new Shores(level, new BlockPos(start.x(), start.y(), start.z())).landing(start, to);
+        if (landing != null) {
+            PathwalkerClient.LOGGER.info("Going ashore at {} to dig to {}", landing, to);
+        }
+        return landing == null ? null : new Goal.Ashore(landing);
     }
 
     /**
@@ -1380,7 +1427,7 @@ final class Walker {
         if (runner.fly(client, player)) {
             return;
         }
-        if (flew && pausing) {
+        if (flew && (pausing || eating.isDue(player, canEat(player)))) {
             // Another jump would put it off once more.
             brake(client);
             return;
@@ -1809,10 +1856,11 @@ final class Walker {
 
     private void mine(Minecraft client, LocalPlayer player, Pos p, Cell cell, Pos from) {
         BlockPos pos = new BlockPos(p.x(), p.y(), p.z());
+        standing = from.y();
         if (!dig(client, player, pos, job == null ? Tools.Want.NOTHING : job.want(level.getBlockState(pos)), false)) {
             aimFailures++;
-            press(client.options.keyJump, player.isInWater());
-            press(client.options.keyShift, false);
+            press(client.options.keyJump, player.isInWater() && player.getY() < from.y() + 0.1);
+            press(client.options.keyShift, player.isInWater() && player.getY() > from.y() + 0.4);
             steer(client.options, player, from.x() + 0.5, from.z() + 0.5);
             if (aimFailures > 40) {
                 release(client);
@@ -1851,6 +1899,7 @@ final class Walker {
         if (water && (anchor == null || !pos.equals(anchoredFor) || flatDistance(player, anchor) > WASHED_AWAY)) {
             anchor = anchor(player, pos, roam);
             anchoredFor = pos;
+            surface = surfaceAt(player, anchor.x, anchor.z) + EYES_OUT;
             afloat = canAimAfloat(player, anchor.x, anchor.z, pos);
         }
         BlockHitResult hit = aim(player, pos, true);
@@ -1861,7 +1910,9 @@ final class Walker {
             boolean deep = isDeep(player);
             // Digging takes five times as long without ground to stand on, and five times as long again with the head
             // under water. So float at the surface when the block is in reach from there, or else go down to the ground.
-            press(client.options.keyJump, deep && (!roam || afloat || pos.getY() > player.getEyeY() + 1));
+            // Holding on to the key all the time would lift the player out of the water, and the block out of reach.
+            press(client.options.keyJump, deep && (!roam ? player.getY() < standing - 0.2
+                    : afloat ? player.getEyeY() < surface : pos.getY() > player.getEyeY() + 1));
         }
         if (hit == null) {
             if (water) {
@@ -1873,6 +1924,9 @@ final class Walker {
         face(player, hit.getLocation());
         if (water) {
             steer(client.options, player, anchor.x, anchor.z);
+            // Sinking by itself takes too long, and all the while the block breaks five times as slowly.
+            press(client.options.keyShift, !player.onGround() && isDeep(player)
+                    && (roam ? !afloat && pos.getY() <= player.getEyeY() + 1 : player.getY() > standing + 0.4));
         }
         if (player.raycastHitResult(1, player) instanceof BlockHitResult now
                 && now.getType() == HitResult.Type.BLOCK && now.getBlockPos().equals(hit.getBlockPos())) {
@@ -2053,14 +2107,27 @@ final class Walker {
 
     /** Whether the player could break a block while floating with the head out of the water. */
     private boolean canAimAfloat(LocalPlayer player, double x, double z, BlockPos pos) {
-        Pos feet = feet(player);
-        Pos p = new Pos((int) Math.floor(x), feet.y(), (int) Math.floor(z));
-        int y = p.y();
-        while (view.now(p.x(), y, p.z()).water()) {
+        int y = surfaceAt(player, x, z);
+        Cell above = view.now((int) Math.floor(x), y, (int) Math.floor(z));
+        // The player bobs up and down a little.
+        return above.passable() && !above.danger() && canAim(player, new Vec3(x, y + EYES_OUT, z), pos)
+                && canAim(player, new Vec3(x, y + EYES_OUT + BOBBING, z), pos);
+    }
+
+    /** The lowest block above the water at a place next to the player. */
+    private int surfaceAt(LocalPlayer player, double x, double z) {
+        return surfaceAt(view, x, feet(player).y(), z);
+    }
+
+    private static int surfaceAt(WorldView view, double x, int y, double z) {
+        while (view.now((int) Math.floor(x), y, (int) Math.floor(z)).water()) {
             y++;
         }
-        Cell above = view.now(p.x(), y, p.z());
-        return above.passable() && !above.danger() && canAim(player, new Vec3(x, y + 0.1, z), pos);
+        return y;
+    }
+
+    static boolean isUnderWater(LocalPlayer player) {
+        return !breathesWater(player) && player.isUnderWater();
     }
 
     /**
@@ -2073,8 +2140,11 @@ final class Walker {
         }
         boolean dives = isDeep(player) && !canAimAfloat(player, player.getX(), player.getZ(), pos);
         BlockState state = level.getBlockState(pos);
+        // Down, and up again in time.
+        int depth = Math.max(0, surfaceAt(player, player.getX(), player.getZ()) - pos.getY() - 2);
         return !dives || Tools.breakTicks(player, state, state.getDestroySpeed(level, pos))
-                / player.getAttributeValue(Attributes.SUBMERGED_MINING_SPEED) < player.getMaxAirSupply() - LOW_AIR - 20;
+                / player.getAttributeValue(Attributes.SUBMERGED_MINING_SPEED)
+                < player.getMaxAirSupply() - Math.max(LOW_AIR, RISE_SPARE + RISE_TICKS * depth) - SINK_TICKS * depth - 20;
     }
 
     /** Lets go of every key, staying afloat in water. */

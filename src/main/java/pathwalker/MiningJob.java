@@ -12,8 +12,10 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -32,6 +34,7 @@ import net.minecraft.world.phys.AABB;
 import pathwalker.core.Batches;
 import pathwalker.core.Cell;
 import pathwalker.core.Pos;
+import pathwalker.core.Search;
 
 /**
  * Breaks blocks of one kind, picks up what they drop and may walk to a waypoint afterwards. Goes on until a number of
@@ -43,6 +46,8 @@ final class MiningJob implements Job {
     private static final int MAX_MISSES = 20;
     /** Getting back into place against a stream takes longer. */
     private static final int MAX_WET_MISSES = 100;
+    /** A block that isn't broken by the time the player runs out of air this often is left. */
+    private static final int MAX_GASPS = 2;
     /** How soon after a block is broken its drops are there to be seen. */
     private static final int APPEAR_TICKS = 8;
     /** Ends mining when this many blocks in a row gave nothing that counts. */
@@ -80,6 +85,9 @@ final class MiningJob implements Job {
     private static final int OPTIONS = 3;
     private static final int SCOUT_NODES = 20_000;
     private static final long SCOUT_NANOS = 8_000_000;
+    /** How much longer the way to something on dry land may take, in ticks for each block, than to something under water. */
+    private static final double SUNKEN = 400;
+    private static final String NO_LAND = "The ones I found are below the sea or a lake, and I see no dry land to dig from. Go ashore first.";
 
     private enum Trip { NONE, BLOCKS, DROP, HOME }
 
@@ -107,6 +115,12 @@ final class MiningJob implements Job {
     /** The best one so far, and the time that it takes for each block. */
     private Batches.Batch best;
     private double least;
+    /** The best one on dry land that the search didn't get to, and about how long it takes for each block. */
+    private Batches.Batch guessed;
+    private double guess = Double.POSITIVE_INFINITY;
+    /** Where there is land, or null when the player is below the ground, and whether the player is out on the water. */
+    private Shores shores;
+    private boolean swimming;
     /** Whether nothing of the queue has been broken yet, so that it may be far away. */
     private boolean fresh;
     /** Whether there was nothing to line up the last time. */
@@ -149,6 +163,8 @@ final class MiningJob implements Job {
     private BlockPos digging;
     private int digTicks;
     private int digLimit;
+    /** How often the player had gone up for air when this block was begun. */
+    private int gasps;
     /** Whether the player has been in water while breaking this block, where that takes five times as long. */
     private boolean wet;
     private int misses;
@@ -464,6 +480,11 @@ final class MiningJob implements Job {
                 return;
             }
             if (last == Trip.BLOCKS) {
+                BlockPos before = trees || plenty ? null : inFront(player);
+                if (before != null) {
+                    begin(client, player, before);
+                    return;
+                }
                 giveUpOnTouched(player);
             }
             if (!trees && (!plenty && isDropDue(player) || isAwaiting())) {
@@ -601,9 +622,22 @@ final class MiningJob implements Job {
         looked = true;
         stopScouting();
         long began = System.nanoTime();
-        List<Pos> candidates = candidates(player);
+        List<Pos> candidates = open(player, target.dry(player, CANDIDATES, false));
         long scanned = System.nanoTime();
-        options.addAll(Batches.best(candidates, Walker.feet(player), size(), p -> burden(player, p), OPTIONS));
+        shores = target.shores(player);
+        swimming = shores != null && Shores.isInOpenWater((ClientLevel) player.level(), Walker.feet(player));
+        lineUpOptions(player, candidates, OPTIONS);
+        Set<Pos> dry = new HashSet<>(candidates);
+        Map<Boolean, List<Pos>> others = candidates(player).stream().filter(p -> !dry.contains(p))
+                .collect(Collectors.partitioningBy(p -> Target.Block.isSunken(player, p)));
+        // One batch of each kind is enough to compare those on dry land with. Below the sea there is nowhere to dig from.
+        if (!swimming || shores.any()) {
+            lineUpOptions(player, others.get(false), options.isEmpty() ? OPTIONS : 1);
+        }
+        lineUpOptions(player, others.get(true), options.isEmpty() ? OPTIONS : 1);
+        if (options.isEmpty() && !others.get(false).isEmpty()) {
+            ended = NO_LAND;
+        }
         if (Lag.DEBUG) {
             System.out.println("BENCH TIME batches " + candidates.size() + " blocks, size " + size() + ", scan " + (scanned - began) / 100_000 / 10.0
                     + " ms, choose " + (System.nanoTime() - scanned) / 100_000 / 10.0 + " ms");
@@ -612,6 +646,18 @@ final class MiningJob implements Job {
             queue.addAll(blocks(options.get(0)));
         }
         fresh = true;
+    }
+
+    private void lineUpOptions(LocalPlayer player, List<Pos> from, int most) {
+        if (!from.isEmpty()) {
+            options.addAll(Batches.best(from, Walker.feet(player), size(), p -> burden(player, p), most));
+        }
+    }
+
+    /** About how long it takes to get to a batch when the search has not found out. */
+    private double guess(LocalPlayer player, Batches.Batch batch) {
+        return batch.share(shores != null && shores.any() ? shores.ticks(Walker.feet(player), batch.blocks().get(0))
+                : batch.away() * Shores.THROUGH_ROCK);
     }
 
     private static List<BlockPos> blocks(Batches.Batch batch) {
@@ -625,6 +671,8 @@ final class MiningJob implements Job {
         scout = null;
         best = null;
         least = Double.POSITIVE_INFINITY;
+        guessed = null;
+        guess = Double.POSITIVE_INFINITY;
         options.clear();
     }
 
@@ -633,20 +681,32 @@ final class MiningJob implements Job {
      * line may be behind a lake or thick rock. True while that is going on.
      */
     private boolean isScouting(LocalPlayer player) {
-        if (options.size() < 2 && scout == null && best == null) {
+        if (options.size() < 2 && scout == null && best == null && guessed == null && !swimming) {
             return false;
         }
         while (!options.isEmpty()) {
             Batches.Batch next = options.get(0);
+            boolean under = Target.Block.isSunken(player, next.blocks().get(0));
+            double extra = under ? SUNKEN : 0;
+            if (swimming && !under) {
+                // A search from out on the water would end at the ground of it. The player goes ashore first.
+                propose(next, guess(player, next));
+                options.remove(0);
+                continue;
+            }
             // Not even a straight way would make this one better.
-            if (next.share() < least) {
+            if (next.share() + extra < least) {
                 if (scout == null) {
                     scout = walker.scout(player, target, target.touching(player, next.blocks(), Set.of()), SCOUT_NODES);
                 }
                 if (!scout.work(SCOUT_NANOS)) {
                     return true;
                 }
-                double share = scout.failed() ? Double.POSITIVE_INFINITY : next.share(scout.cost());
+                boolean failed = scout.failed();
+                double share = failed ? Double.POSITIVE_INFINITY : next.share(scout.cost()) + extra;
+                if (!failed && !under && scout.status() == Search.Status.LIMIT) {
+                    propose(next, guess(player, next));
+                }
                 PathwalkerClient.LOGGER.info("{} {} from {} on would take {} ticks each, {} in a straight line", next.blocks().size(), name,
                         next.blocks().get(0), Math.round(share), Math.round(next.share()));
                 scout = null;
@@ -657,6 +717,13 @@ final class MiningJob implements Job {
             }
             options.remove(0);
         }
+        if (best == null && guessed == null && swimming) {
+            ended = shores.any() ? null : NO_LAND;
+        }
+        if (guessed != null && guess < least && (best == null || Target.Block.isSunken(player, best.blocks().get(0)))) {
+            // Too far away to be sure of the way, but better than going under water.
+            best = guessed;
+        }
         if (best != null) {
             queue.clear();
             queue.addAll(blocks(best));
@@ -665,12 +732,24 @@ final class MiningJob implements Job {
         return false;
     }
 
+    private void propose(Batches.Batch batch, double share) {
+        PathwalkerClient.LOGGER.info("{} {} from {} on may take {} ticks each", batch.blocks().size(), name, batch.blocks().get(0), Math.round(share));
+        if (share < guess) {
+            guess = share;
+            guessed = batch;
+        }
+    }
+
     private int size() {
         return Math.min(Math.max(1, config.batch), Math.max(1, needed));
     }
 
     private List<Pos> candidates(LocalPlayer player) {
-        return target.around(player, CANDIDATES).stream().filter(p -> isOpen(player, new BlockPos(p.x(), p.y(), p.z()))).toList();
+        return open(player, target.around(player, CANDIDATES));
+    }
+
+    private List<Pos> open(LocalPlayer player, List<Pos> blocks) {
+        return blocks.stream().filter(p -> isOpen(player, new BlockPos(p.x(), p.y(), p.z()))).toList();
     }
 
     /** Lines up this block and what belongs to it. */
@@ -720,6 +799,11 @@ final class MiningJob implements Job {
         return !abandoned.contains(p) && isUsable(player, p);
     }
 
+    /** What belongs to a vein but is under water has to wait until there is nothing better. */
+    private boolean isLeftForLater(LocalPlayer player, BlockPos p) {
+        return !trees && Target.Block.isSunken(player, new Pos(p.getX(), p.getY(), p.getZ()));
+    }
+
     /** Goes to what is next in the queue, or the rest of the tree. False when there is nothing left of it, or it has to wait. */
     private boolean goOn(Minecraft client, LocalPlayer player) {
         if (plenty) {
@@ -742,6 +826,9 @@ final class MiningJob implements Job {
             if (fresh && isScouting(player)) {
                 walker.stay(client, player);
                 return true;
+            }
+            if (ended != null) {
+                return false;
             }
             target.prefer(queue.stream().map(p -> new Pos(p.getX(), p.getY(), p.getZ())).toList(), fresh ? 0 : BATCH_NODES);
             if (collect(client, player, true)) {
@@ -815,6 +902,7 @@ final class MiningJob implements Job {
         digging = pos;
         walker.wasDisplaced();
         digTicks = 0;
+        gasps = walker.gasps();
         misses = 0;
         wet = false;
         double ticks = Tools.breakTicks(player, state, state.getDestroySpeed(player.level(), pos));
@@ -834,7 +922,8 @@ final class MiningJob implements Job {
             base = Math.min(base, digging.getY());
             stuck = false;
             if (!plenty) {
-                group.addAll(connected(player, digging));
+                boolean diving = Walker.isUnderWater(player);
+                connected(player, digging).stream().filter(p -> diving || !isLeftForLater(player, p)).forEach(group::add);
             }
             queue.remove(digging);
             fresh = false;
@@ -859,7 +948,15 @@ final class MiningJob implements Job {
         wet |= player.isInWater();
         misses = walker.dig(client, player, digging, items == null ? Tools.Want.DROPS : Tools.Want.COMMON_DROPS) ? 0 : misses + 1;
         // After going away to breathe, set out again at once, or that air is used up by waiting.
-        boolean outOfReach = walker.wasDisplaced() && misses > 0 || misses > (player.isInWater() ? MAX_WET_MISSES : MAX_MISSES);
+        boolean outOfReach = walker.wasDisplaced() && misses > 0 || misses > (wet ? MAX_WET_MISSES : MAX_MISSES);
+        if (walker.gasps() - gasps >= MAX_GASPS) {
+            PathwalkerClient.LOGGER.info("Leaving {} at {} because it takes too long under water, from {}", name, digging, player.position());
+            tooDeep = true;
+            reject(digging);
+            digging = null;
+            walker.stay(client, player);
+            return;
+        }
         if (outOfReach || ++digTicks > (wet ? 5 * digLimit : digLimit) || !allowed(player, digging)) {
             PathwalkerClient.LOGGER.info("Leaving {} at {} after {} ticks from {}", name, digging, digTicks, player.position());
             // It may work from another place.
@@ -911,6 +1008,12 @@ final class MiningJob implements Job {
             }
         }
         return null;
+    }
+
+    /** What the queue leaves out of a big vein can be in the way of the rest, and is just as good. */
+    private BlockPos inFront(LocalPlayer player) {
+        return inReach(player).stream().filter(p -> isOpen(player, p) && !isLeftForLater(player, p) && walker.canAim(player, p)
+                && allowed(player, p) && walker.hasBreathFor(player, p)).findFirst().orElse(null);
     }
 
     /** Those that may be close enough to break, in the order in which to try them. */
@@ -983,7 +1086,9 @@ final class MiningJob implements Job {
         }
         for (BlockPos p : BlockPos.betweenClosed(feet.offset(-1, -1, -1), feet.offset(1, 2, 1))) {
             if (wanted(player.level().getBlockState(p))) {
-                PathwalkerClient.LOGGER.info("Can't break {} at {} from {}", name, p, player.position());
+                PathwalkerClient.LOGGER.info("Can't break {} at {} from {}{}{}{}{}", name, p.immutable(), player.position(),
+                        walker.canAim(player, p) ? "" : ", out of sight", allowed(player, p) ? "" : ", not safe",
+                        walker.hasBreathFor(player, p) ? "" : ", too long under water", queue.contains(p) || queue.isEmpty() ? "" : ", not its turn");
                 reject(p.immutable());
             }
         }
