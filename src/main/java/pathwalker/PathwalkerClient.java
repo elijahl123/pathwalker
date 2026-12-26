@@ -60,8 +60,15 @@ public final class PathwalkerClient implements ClientModInitializer {
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> stock.leave());
         ClientTickEvents.START_CLIENT_TICK.register(stock::tick);
         ClientTickEvents.START_CLIENT_TICK.register(new Deaths(walker, waypoints)::tick);
-        ClientTickEvents.START_CLIENT_TICK.register(walker::tick);
+        ClientTickEvents.START_CLIENT_TICK.register(client -> {
+            long begin = System.nanoTime();
+            Lag.begin();
+            walker.tick(client);
+            Lag.add(System.nanoTime() - begin);
+        });
         ClientTickEvents.START_CLIENT_TICK.register(pause::tick);
+        ClientTickEvents.START_CLIENT_TICK.register(client -> Status.tick(walker));
+        Status.register(walker);
         ClientTickEvents.START_CLIENT_TICK.register(procedure::tick);
         ClientTickEvents.START_CLIENT_TICK.register(exposer::tick);
     }

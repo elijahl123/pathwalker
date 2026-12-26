@@ -1,5 +1,6 @@
 package pathwalker;
 
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -30,6 +31,7 @@ final class Doors {
     private final Walker walker;
     /** Doors, by their lower half, and gates to close once they are behind the player. */
     private final Set<BlockPos> open = new HashSet<>();
+    private final Set<BlockPos> leave = new HashSet<>();
     private ClientLevel level;
     private int cooldown;
     private int idle;
@@ -41,7 +43,15 @@ final class Doors {
     /** Notes a door or gate on the way. */
     void add(BlockPos pos, BlockState state) {
         boolean upper = state.getBlock() instanceof DoorBlock && state.getValue(DoorBlock.HALF) == DoubleBlockHalf.UPPER;
-        open.add(upper ? pos.below() : pos.immutable());
+        BlockPos door = upper ? pos.below() : pos.immutable();
+        if (!leave.contains(door)) {
+            open.add(door);
+        }
+    }
+
+    /** Doors and gates that a building plan shows open. They stay open until the player leaves the world. */
+    void leaveOpen(Collection<BlockPos> doors) {
+        leave.addAll(doors);
     }
 
     /** Notes the doors the player is standing in. */
@@ -70,6 +80,9 @@ final class Doors {
         idle = active ? 0 : idle + 1;
         if (level != client.level || idle > AFTERWARDS) {
             open.clear();
+            if (level != client.level) {
+                leave.clear();
+            }
             level = client.level;
         }
         cooldown = Math.max(0, cooldown - 1);

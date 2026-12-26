@@ -10,7 +10,7 @@ and up. It also rides horses, rows boats and flies far trips with an elytra.
 1. Use Fabric Loader 0.20.1 or newer for Minecraft 26.4.1.
 2. Put Fabric API for 26.4.1 (built against 0.170.1+26.4.1) in your `mods` folder:
    https://modrinth.com/mod/fabric-api/versions
-3. Put `pathwalker-mc26.4.1-1.36.0.jar` in the same folder and start the Fabric profile.
+3. Put `pathwalker-mc26.4.1-1.41.0.jar` in the same folder and start the Fabric profile.
 
 The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Application Support/minecraft` on macOS.
 
@@ -18,6 +18,9 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 
 | Command | What it does |
 | --- | --- |
+| `/goto home` | Go to the waypoint `home`. A name straight after `/goto` can be a waypoint, a block, a mob or a player, in that order |
+| `/goto diamond_ore`, `/goto cow` | Go to the nearest block or mob of that kind |
+| `/goto 100 64 -20`, `/goto 100 -20` | Go to coordinates, with or without a height |
 | `/goto block diamond_ore` | Go to the easiest one to reach nearby, or search further out if there is none. Tags work too: `/goto block #minecraft:logs` |
 | `/goto mob cow` | Go to the nearest one, following it if it moves |
 | `/goto player Name` | Go to a player |
@@ -52,6 +55,8 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/craft stone_pickaxe` | Craft an item. Gets the materials that are missing, or tells you which it can't get |
 | `/craft ladder 9` | Craft at least 9 |
 | `/craft ladder 9 home` | The same, using the materials in the chests and barrels around the waypoint `home` first |
+| `/craft iron_armor` | A whole set at once: helmet, chestplate, leggings and boots. `iron_tools` and the like work the same way, for every material |
+| `/craft torch 16 ladder 9 furnace` | Several things in one go, each with its own amount, planned as one task |
 | `/craft stop` | Take back control |
 | `/build starter_home home` | Build a small house at the waypoint `home`, getting whatever is missing |
 | `/build schematic house.schem home` | Build a schematic at the waypoint `home`, getting whatever is missing |
@@ -101,12 +106,40 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/goto set pauseonscreen true` | Wait while any screen is open, also your inventory or the chat |
 | `/goto set closedoors false` | Leave doors and gates open after going through |
 | `/goto set path false` | Hide the route and the blocks lined up for mining |
+| `/goto set panel false` | Hide the panel in the corner. Steps are then said in the chat and counts shown above the hotbar |
 | `/goto set maxfall 3` | Longest drop onto land, 1 to 20 blocks. Above 3 will hurt. When stuck somewhere high up with 7 hearts or more, it drops up to 3 further |
 | `/goto set range 500` | Only look for blocks and mobs within this many blocks, 16 or more |
 | `/goto set range unlimited` | No limit, which is the default |
 
-While you travel, the route is drawn in the world and shows through blocks: a blue line to follow, orange boxes around
-blocks it is going to dig out, and a green box around the destination.
+## Help while typing
+
+- A command on its own shows examples: `/goto`, `/mine`, `/craft`, `/build`, `/farm`, `/hunt` and `/wp`. `/goto set` lists
+  every setting with its value.
+- After `/goto `, Tab offers your waypoints first, then blocks, mobs and players once you have typed two letters.
+- A name that doesn't exist gets the nearest ones back: `/goto zombei` answers `Did you mean zombie?`, and the same goes for
+  blocks, mobs, structures, biomes and waypoints.
+- `/mine iron_ore` or `/hunt cow` without a number tells you where the number goes.
+- When a task ends early, the message says what to do about it where there is something to do: which setting is in the
+  way, to make room with `/putaway`, or to try from another place.
+
+## What you see
+
+A panel in the top left corner shows what the mod is doing, for every command:
+
+- the task, such as `Getting Iron Armor`
+- `Now`: the step it is on, such as `Getting 7 Spruce Log`
+- `Going to`: where it is walking and how many blocks are left
+- `Next`: what comes after this step, when it knows
+- a count with a bar, such as `Built 367 of 523 blocks`
+
+The edge of the panel is blue while it walks, orange while it works on the spot and yellow while the task is paused. The
+panel is hidden with the rest of the display (F1) and under the debug screen (F3).
+
+The same colours are used in the world, where everything shows through blocks: a blue line is the route, orange is what
+it breaks (boxes on the route and the block it is on now), yellow is what is lined up, and green is the destination.
+
+The chat is kept for what you need to read later: what a task needs before it starts, how it ended, and anything that
+went wrong. Steps such as `Getting 12 Oak Log` no longer go there.
 
 Settings are kept in `config/pathwalker.json`.
 
@@ -372,6 +405,10 @@ Most routes are found at once. When one takes longer, the search goes on in the 
 off with the best route so far. The better one takes over on the way, so the line on the screen may change. While it
 builds from a schematic, it searches without the background, because the building changes all the time.
 
+Working out what to gather and craft also happens in the background while a task runs, so the game doesn't stutter
+when it decides what to do next. If a step fails twice from the same spot, for example at the edge of a pool under a
+low ceiling, it looks for another way round instead of trying the same step again.
+
 ## Mining
 
 The amount is the number of items you end up with: with 10 diamonds in your inventory, `/mine diamond_ore 16` gets 6 more.
@@ -488,6 +525,11 @@ you use it on one.
 
 ## Crafting
 
+You can ask for several things at once, such as `/craft iron_armor` or `/craft stone_pickaxe stone_axe torch 16`. It then
+plans all of it as one task: one trip for all the wood, one for all the ore, and everything smelted together. A set is a
+material followed by `_armor` (helmet, chestplate, leggings, boots) or `_tools` (pickaxe, axe, shovel, hoe, sword). A
+waypoint goes last, as before.
+
 Parts you don't carry, such as planks and sticks, are made from what you do carry. The amount is rounded up to what the
 recipe gives. If something is missing, it lists what it will get and then goes out for it:
 
@@ -498,6 +540,10 @@ recipe gives. If something is missing, it lists what it will get and then goes o
 - It smelts ores, sand, stone and so on at the nearest empty furnace within 64 blocks, goes back to one in a protected area, or
   makes one. It burns coal, or
   planks for small amounts, and waits there. Closing the furnace stops it, and what is inside stays there.
+- When there is a lot to smelt and stone is close by or in your inventory, it makes up to four furnaces and uses them at
+  the same time, as long as each one saves more time than it takes to make. It doesn't do that next to furnaces of your own in a protected area.
+- It gets all the wood before it digs down, and makes the better pickaxe before it mines the bulk of the stone.
+- It fills the crafting grid with whole stacks, so a chest full of planks or sticks takes one go.
 - It kills cows, pigs, sheep, chickens and rabbits for leather, wool, meat and feathers, sparing the same ones as `/hunt`.
 
 Protected areas and never-break blocks are left alone here too. What it can't get, it names before it starts: anything
@@ -557,7 +603,12 @@ work: open such a file in WorldEdit and save it again. A name with a folder or a
    What has to be smelted goes into a furnace first, as soon as the material for it is there. While that burns, it gathers
    the other materials, crafts and builds. When the furnace is done, it comes back for the items. See below.
 4. clears the ground, builds layer by layer from the bottom and climbs on dirt or similar blocks, which it takes away in
-   the end. The chests stay.
+   the end. The chests stay. Doors, gates and trapdoors that are open in the schematic are opened once everything
+   stands, and stay open when it walks through them later. If a block it stood on ends up in a room without a way in,
+   it takes out a block of the building, gets it, and puts the block back from outside.
+
+In a world of your own it waits half as long between two blocks as the game does when you hold the button. With
+`/goto set breakpause true`, and always on servers and in worlds opened to others, it keeps the game's wait.
 
 From your own chests it only takes what the building needs. It doesn't look into trapped chests, shulker boxes or
 chests more than 20 blocks above or below the waypoint, and it leaves named, enchanted and worn items alone.
@@ -633,7 +684,7 @@ It only holds back this mod. You and other players can still break blocks there.
 The loaded chunks are searched first. If the block is not there and you are in single player, the search goes on
 outwards, ring by ring, until it finds one or you type `/goto stop`. Areas you have visited are read from the save, with
 any changes you made. The rest is generated from the world's seed by the game itself, so ores, trees and structures are
-where they will really be. You stand still meanwhile, and the distance reached is shown above the hotbar.
+where they will really be. You stand still meanwhile, and the distance reached is shown in the panel.
 
 Generating land keeps the processor busy and adds it to the world save, as if you had explored it. A block that does not
 exist in this dimension is searched for until you stop it.

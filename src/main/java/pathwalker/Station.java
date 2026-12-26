@@ -127,6 +127,12 @@ final class Station {
         open = false;
     }
 
+    /** Never uses this one. */
+    void avoid(BlockPos pos) {
+        bad.add(pos);
+        target.reject(new Pos(pos.getX(), pos.getY(), pos.getZ()));
+    }
+
     /** Closes this one and never uses it again. */
     void reject(LocalPlayer player, BlockPos pos) {
         bad.add(pos);

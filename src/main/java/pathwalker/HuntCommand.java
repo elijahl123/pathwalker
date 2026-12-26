@@ -37,10 +37,16 @@ final class HuntCommand {
                          Waypoints waypoints) {
         HuntCommand command = new HuntCommand(config, walker, waypoints);
         dispatcher.register(literal("hunt")
+                .executes(c -> GotoCommand.usage(c.getSource(), "What to hunt, and how many? For example:",
+                        "/hunt cow 5  kills 5 cows with your sword or axe",
+                        "/hunt chicken 8 return home  then walks to the waypoint home",
+                        "/hunt stop  take back control"))
                 .then(literal("stop").executes(c -> GotoCommand.stop(c, walker)))
                 .then(argument("mob", IdentifierArgument.id())
                         .suggests((c, b) -> SuggestionContext.suggestResource(BuiltInRegistries.ENTITY_TYPE.stream()
                                 .filter(HuntCommand::isMob).map(BuiltInRegistries.ENTITY_TYPE::getKey), b))
+                        .executes(c -> GotoCommand.fail(c.getSource(), "How many? Put the number after it, such as /hunt "
+                                + IdentifierArgument.getId(c, "mob").getPath() + " 5."))
                         .then(argument("amount", IntegerArgument.integer(1))
                                 .executes(c -> command.hunt(c, null, null))
                                 .then(literal("return").then(WaypointCommand.name(waypoints)
@@ -64,11 +70,11 @@ final class HuntCommand {
         Identifier id = IdentifierArgument.getId(context, "mob");
         Optional<EntityType<?>> type = BuiltInRegistries.ENTITY_TYPE.getOptional(id);
         if (type.isEmpty() || !isMob(type.get())) {
-            return fail(source, "There is no mob called " + id + ".");
+            return fail(source, "There is no mob called " + id + "." + GotoCommand.mobsLike(id.getPath()));
         }
         String name = type.get().getDescription().getString();
         if (player.isSpectator() || Boating.isStuckIn(player)) {
-            return fail(source, "I can't hunt while you are spectating or riding something.");
+            return fail(source, "I can't hunt while you are spectating or riding something. Get off or change the game mode first.");
         }
         if (player.level().getDifficulty() == Difficulty.PEACEFUL && !type.get().isAllowedInPeaceful()) {
             return fail(source, "The difficulty is Peaceful, so there is no " + name + ".");

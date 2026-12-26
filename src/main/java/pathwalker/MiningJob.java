@@ -348,6 +348,11 @@ final class MiningJob implements Job {
     }
 
     @Override
+    public String after() {
+        return home != null && !announced ? "return to " + home.name() : null;
+    }
+
+    @Override
     public String title() {
         return "mining " + name;
     }
@@ -514,8 +519,10 @@ final class MiningJob implements Job {
         }
         if (!announced) {
             announced = true;
-            Walker.say(client, result + " Returning to " + home.name() + ".",
-                    isEnough() ? ChatFormatting.GREEN : ChatFormatting.YELLOW);
+            Status.step(client, "Returning to " + home.name());
+            if (!isEnough()) {
+                Walker.say(client, result + " Returning to " + home.name() + ".", ChatFormatting.YELLOW);
+            }
         }
         trip = Trip.HOME;
         walker.travel(client, home);
@@ -593,7 +600,14 @@ final class MiningJob implements Job {
         }
         looked = true;
         stopScouting();
-        options.addAll(Batches.best(candidates(player), Walker.feet(player), size(), p -> burden(player, p), OPTIONS));
+        long began = System.nanoTime();
+        List<Pos> candidates = candidates(player);
+        long scanned = System.nanoTime();
+        options.addAll(Batches.best(candidates, Walker.feet(player), size(), p -> burden(player, p), OPTIONS));
+        if (Lag.DEBUG) {
+            System.out.println("BENCH TIME batches " + candidates.size() + " blocks, size " + size() + ", scan " + (scanned - began) / 100_000 / 10.0
+                    + " ms, choose " + (System.nanoTime() - scanned) / 100_000 / 10.0 + " ms");
+        }
         if (!options.isEmpty()) {
             queue.addAll(blocks(options.get(0)));
         }
@@ -835,8 +849,8 @@ final class MiningJob implements Job {
             }
             wastedTrips = 0;
             target.progressed();
-            client.gui.hud.setOverlayMessage(Component.literal((items == null ? "Mined " : "") + now + " of " + amount + " " + name
-                    + (now < amount && !queue.isEmpty() ? ", " + queue.size() + " lined up" : "")), false);
+            Status.progress(client, (items == null ? "Mined " : "") + now + " of " + amount + " " + name
+                    + (now < amount && !queue.isEmpty() ? ", " + queue.size() + " lined up" : ""));
             // Every tick counts, so on to the next one at once.
             work(client, player);
             return;

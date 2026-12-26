@@ -84,7 +84,7 @@ final class PutAwayJob extends ChestJob {
             }
             moved += put;
             used.add(current);
-            client.gui.hud.setOverlayMessage(Component.literal("Put away " + count()), false);
+            Status.progress(client, "Put away " + count());
             return;
         }
         known.put(current, contents);

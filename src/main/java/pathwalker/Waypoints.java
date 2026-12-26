@@ -83,6 +83,9 @@ final class Waypoints {
         return new Waypoints(worlds);
     }
 
+    private static Object namedLevel;
+    private static String named;
+
     /** The waypoints of the world the player is in. */
     Map<String, Waypoint> here(Minecraft client) {
         return worlds.getOrDefault(world(client), Map.of());
@@ -112,8 +115,16 @@ final class Waypoints {
 
     /** The waypoints in this dimension that have a protected area. */
     List<Waypoint> protecting(Minecraft client) {
-        return here(client).values().stream().filter(w -> w.isProtecting() && w.isHere(client)).toList();
+        // Asked for every block of a scan.
+        if (protecting == null || protectingLevel != client.level) {
+            protectingLevel = client.level;
+            protecting = here(client).values().stream().filter(w -> w.isProtecting() && w.isHere(client)).toList();
+        }
+        return protecting;
     }
+
+    private List<Waypoint> protecting;
+    private Object protectingLevel;
 
     boolean remove(Minecraft client, String name) {
         Map<String, Waypoint> all = worlds.get(world(client));
@@ -129,6 +140,16 @@ final class Waypoints {
     }
 
     static String world(Minecraft client) {
+        // Asked for every block of a scan, and working out the folder's name takes long. It can't change within a level.
+        Object level = client.level;
+        if (level == null || level != namedLevel) {
+            namedLevel = level;
+            named = name(client);
+        }
+        return named;
+    }
+
+    private static String name(Minecraft client) {
         if (client.getSingleplayerServer() != null) {
             Path folder = client.getSingleplayerServer().getWorldPath(LevelResource.ROOT).normalize();
             return "world " + folder.getFileName();
@@ -138,6 +159,7 @@ final class Waypoints {
     }
 
     private void save() {
+        protecting = null;
         try {
             Files.createDirectories(FILE.getParent());
             Files.writeString(FILE, GSON.toJson(worlds));

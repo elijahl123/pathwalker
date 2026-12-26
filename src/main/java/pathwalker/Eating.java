@@ -93,7 +93,7 @@ final class Eating {
             pause = RETRY;
             return recovering;
         }
-        client.gui.hud.setOverlayMessage(Component.literal("Eating " + name), false);
+        Status.progress(client, "Eating " + name);
         eating = true;
         ticks = 0;
         return true;

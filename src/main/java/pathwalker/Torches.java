@@ -27,7 +27,8 @@ final class Torches {
 
     /** The game time from which to look again. */
     private long next;
-    private boolean told;
+    /** Said once per stay in a world, not once per task: a job that gathers many things has many of these. */
+    private static Object toldIn;
 
     /** Whether monsters could soon appear around here. */
     static boolean isDark(Level level, BlockPos pos) {
@@ -48,8 +49,8 @@ final class Torches {
         }
         int slot = player.getInventory().findSlotMatchingItem(Items.TORCH.getDefaultInstance());
         if (slot < 0 || slot >= Inventory.INVENTORY_SIZE) {
-            if (!told) {
-                told = true;
+            if (toldIn != player.level()) {
+                toldIn = player.level();
                 Walker.say(client, "It is dark here and you have no torches, so monsters may appear.");
             }
             return false;

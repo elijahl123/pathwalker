@@ -9,12 +9,14 @@ import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.suggestion.Suggestions;
 import com.mojang.brigadier.suggestion.SuggestionsBuilder;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
+import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.client.server.IntegratedServer;
@@ -39,6 +41,7 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.levelgen.structure.Structure;
 import pathwalker.core.Goal;
+import pathwalker.core.Guess;
 import pathwalker.core.Pos;
 
 /** The /goto command. */
@@ -60,6 +63,14 @@ final class GotoCommand {
 
     private LiteralArgumentBuilder<FabricClientCommandSource> build() {
         return literal("goto")
+                .executes(c -> usage(c.getSource(), "Where to? For example:",
+                        "/goto home  a waypoint, added with /wp add home",
+                        "/goto diamond_ore  the nearest block or mob of that kind",
+                        "/goto 100 64 -20  a place, or /goto 100 -20 at any height",
+                        "/goto structure village  also /goto biome desert",
+                        "/goto stop  take back control. /goto set lists the settings",
+                        "Other commands: /mine /craft /build /farm /hunt /fish /putaway /sortchests /wp /pause"))
+                .then(argument("where", StringArgument.greedyString()).suggests(this::suggestAnywhere).executes(this::anywhere))
                 .then(literal("block").then(argument("block", StringArgument.greedyString())
                         .suggests(GotoCommand::suggestBlocks).executes(this::block)))
                 .then(literal("mob").then(argument("type", IdentifierArgument.id())
@@ -93,9 +104,10 @@ final class GotoCommand {
                         .then(literal("list").executes(this::listPlaceable))
                         .then(literal("reset").executes(this::resetPlaceable)))
                 .then(literal("set")
+                        .executes(this::settings)
                         .then(toggle("breaking", c -> c.breaking, (c, v) -> c.breaking = v))
                         .then(number("batch", 1, 64, c -> c.batch, (c, v) -> c.batch = v))
-                        .then(literal("breakcost")
+                        .then(breakcost()
                                 .executes(c -> tell(c.getSource(), "breakcost is " + config.breakCost + "."))
                                 .then(argument("value", DoubleArgument.doubleArg(0.1, 1000)).executes(c -> {
                                     config.breakCost = DoubleArgument.getDouble(c, "value");
@@ -105,6 +117,7 @@ final class GotoCommand {
                         .then(toggle("breakpause", c -> c.breakPause, (c, v) -> c.breakPause = v))
                         .then(toggle("wearcost", c -> c.wearCost, (c, v) -> c.wearCost = v))
                         .then(toggle("pauseonscreen", c -> c.pauseOnScreen, (c, v) -> c.pauseOnScreen = v))
+                        .then(toggle("panel", c -> c.hud, (c, v) -> c.hud = v))
                         .then(toggle("avoid", c -> c.avoid, (c, v) -> c.avoid = v))
                         .then(toggle("closedoors", c -> c.closeDoors, (c, v) -> c.closeDoors = v))
                         .then(toggle("placing", c -> c.placing, (c, v) -> c.placing = v))
@@ -143,7 +156,8 @@ final class GotoCommand {
     private int go(CommandContext<FabricClientCommandSource> context, String name, Consumer<Minecraft> start, boolean rides) {
         FabricClientCommandSource source = context.getSource();
         if (source.getPlayer().isSpectator() || Boating.isStuckIn(source.getPlayer()) && !(rides && Riding.horse(source.getPlayer()) != null)) {
-            return fail(source, "I can't walk while you are spectating or riding something.");
+            return fail(source, source.getPlayer().isSpectator() ? "I can't walk while you are spectating. Change the game mode first."
+                    : "I can't walk while you are riding this. Get off first.");
         }
         start.accept(source.getClient());
         if (!walker.active()) {
@@ -152,11 +166,81 @@ final class GotoCommand {
         return tell(source, "Going to " + name + ". Use /goto stop to take back control.");
     }
 
+    /** What was typed straight after /goto: a waypoint, coordinates, a block, a mob or a player, whichever it names. */
+    private int anywhere(CommandContext<FabricClientCommandSource> context) {
+        FabricClientCommandSource source = context.getSource();
+        String text = StringArgument.getString(context, "where").trim();
+        String[] words = text.split("\\s+");
+        try {
+            if (words.length == 3) {
+                Pos p = new Pos(Integer.parseInt(words[0]), Integer.parseInt(words[1]), Integer.parseInt(words[2]));
+                return go(context, new Target.Place(p.x() + " " + p.y() + " " + p.z(), new Goal.At(p)));
+            }
+            if (words.length == 2) {
+                int x = Integer.parseInt(words[0]), z = Integer.parseInt(words[1]);
+                return go(context, new Target.Place("x " + x + ", z " + z, new Goal.Column(x, z)));
+            }
+        } catch (NumberFormatException e) {
+            // Not coordinates, so a name.
+        }
+        Waypoints.Waypoint waypoint = waypoints.here(source.getClient()).get(text);
+        if (waypoint != null) {
+            if (!waypoint.isHere(source.getClient())) {
+                return fail(source, text + " is in another dimension (" + waypoint.dimension() + "). Go there first.");
+            }
+            return text.equals(Deaths.NAME) ? go(context, "where you died", client -> walker.start(client, new RecoverJob(walker, waypoint)), false)
+                    : go(context, waypoint.target(text));
+        }
+        String name = text.toLowerCase(java.util.Locale.ROOT).replace(' ', '_');
+        Optional<String> block = BlockMatcher.normalize(name);
+        if (block.isPresent()) {
+            return go(context, new Target.Block(block.get(), BlockMatcher.matcher(block.get()), p -> true, config.maxRange));
+        }
+        Identifier id = Identifier.tryParse(name);
+        Optional<EntityType<?>> type = id == null ? Optional.empty() : BuiltInRegistries.ENTITY_TYPE.getOptional(id);
+        if (type.isPresent()) {
+            return go(context, new Target.Creature(id.toString(), e -> e.getType() == type.get(), config.maxRange));
+        }
+        if (source.onlinePlayerNames().stream().anyMatch(text::equalsIgnoreCase)) {
+            return go(context, new Target.Creature(text, e -> e instanceof Player p && p.getGameProfile().name().equalsIgnoreCase(text), config.maxRange));
+        }
+        List<String> known = new ArrayList<>(waypoints.here(source.getClient()).keySet());
+        BuiltInRegistries.BLOCK.keySet().forEach(k -> known.add(k.getPath()));
+        BuiltInRegistries.ENTITY_TYPE.keySet().forEach(k -> known.add(k.getPath()));
+        String hint = Guess.hint(text, known);
+        return fail(source, "There is no waypoint, block, mob or player called " + text + "."
+                + (hint.isEmpty() ? " For a structure or biome use /goto structure or /goto biome. /goto alone shows examples." : hint));
+    }
+
+    private CompletableFuture<Suggestions> suggestAnywhere(CommandContext<FabricClientCommandSource> context, SuggestionsBuilder builder) {
+        String typed = builder.getRemaining().toLowerCase(java.util.Locale.ROOT);
+        // Waypoints first and always. Blocks and mobs only once something is typed, or the list would bury the rest.
+        waypoints.here(context.getSource().getClient()).keySet().stream().filter(n -> n.toLowerCase(java.util.Locale.ROOT).startsWith(typed)).forEach(builder::suggest);
+        if (typed.length() >= 2 && !typed.contains(" ")) {
+            BuiltInRegistries.BLOCK.keySet().stream().map(Identifier::getPath).filter(n -> n.startsWith(typed) || n.contains("_" + typed)).forEach(builder::suggest);
+            BuiltInRegistries.ENTITY_TYPE.keySet().stream().map(Identifier::getPath).filter(n -> n.startsWith(typed)).forEach(builder::suggest);
+            context.getSource().onlinePlayerNames().stream().filter(n -> n.toLowerCase(java.util.Locale.ROOT).startsWith(typed)).forEach(builder::suggest);
+        }
+        return builder.buildFuture();
+    }
+
+    /** Every setting with what it is now. */
+    private int settings(CommandContext<FabricClientCommandSource> context) {
+        FabricClientCommandSource source = context.getSource();
+        source.sendFeedback(Component.literal("Settings. Change one with /goto set <name> <value>:").withStyle(ChatFormatting.AQUA));
+        source.sendFeedback(Component.literal(" " + String.join(", ", settings.stream().map(s -> s.name() + " " + s.value().get()).toList())));
+        return 1;
+    }
+
+    private record Setting(String name, java.util.function.Supplier<Object> value) { }
+
+    private final List<Setting> settings = new ArrayList<>();
+
     private int block(CommandContext<FabricClientCommandSource> context) {
         String text = StringArgument.getString(context, "block").trim();
         Optional<String> name = BlockMatcher.normalize(text);
         if (name.isEmpty()) {
-            return fail(context.getSource(), "There is no block or tag called " + text + ".");
+            return fail(context.getSource(), "There is no block or tag called " + text + "." + blocksLike(text));
         }
         return go(context, new Target.Block(name.get(), BlockMatcher.matcher(name.get()), p -> true,
                 config.maxRange));
@@ -166,7 +250,7 @@ final class GotoCommand {
         Identifier id = IdentifierArgument.getId(context, "type");
         Optional<EntityType<?>> type = BuiltInRegistries.ENTITY_TYPE.getOptional(id);
         if (type.isEmpty()) {
-            return fail(context.getSource(), "There is no mob called " + id + ".");
+            return fail(context.getSource(), "There is no mob called " + id + "." + mobsLike(id.getPath()));
         }
         return go(context, new Target.Creature(id.toString(), e -> e.getType() == type.get(), config.maxRange));
     }
@@ -224,7 +308,7 @@ final class GotoCommand {
         String text = StringArgument.getString(context, "structure").trim();
         Optional<Kinds<Structure>> wanted = Kinds.find(all, Registries.STRUCTURE, text);
         if (wanted.isEmpty()) {
-            return fail(source, "There is no structure or tag called " + text + ".");
+            return fail(source, "There is no structure or tag called " + text + "." + Guess.hint(text, all.listElementIds().map(k -> k.identifier().getPath()).toList()));
         }
         return go(context, new Destination(wanted.get().name(),
                 StructureSearch.create(source.getClient(), wanted.get()), config.maxRange));
@@ -235,7 +319,8 @@ final class GotoCommand {
         String text = StringArgument.getString(context, "biome").trim();
         Optional<Kinds<Biome>> wanted = Kinds.find(biomes(context), Registries.BIOME, text);
         if (wanted.isEmpty()) {
-            return fail(source, "There is no biome or tag called " + text + ".");
+            return fail(source, "There is no biome or tag called " + text + "."
+                    + Guess.hint(text, biomes(context).listElementIds().map(k -> k.identifier().getPath()).toList()));
         }
         return go(context, new Destination(wanted.get().name(),
                 new BiomeSearch(source.getClient(), wanted.get(), config.maxRange), config.maxRange));
@@ -275,7 +360,7 @@ final class GotoCommand {
         String text = StringArgument.getString(context, "block").trim();
         Optional<String> name = BlockMatcher.normalize(text);
         if (name.isEmpty()) {
-            return fail(context.getSource(), "There is no block or tag called " + text + ".");
+            return fail(context.getSource(), "There is no block or tag called " + text + "." + blocksLike(text));
         }
         if (!config.protectedBlocks.contains(name.get())) {
             config.protectedBlocks.add(name.get());
@@ -310,7 +395,7 @@ final class GotoCommand {
         String text = StringArgument.getString(context, "block").trim();
         Optional<String> name = BlockMatcher.normalize(text);
         if (name.isEmpty()) {
-            return fail(context.getSource(), "There is no block or tag called " + text + ".");
+            return fail(context.getSource(), "There is no block or tag called " + text + "." + blocksLike(text));
         }
         var rule = BlockMatcher.matcher(name.get());
         if (BuiltInRegistries.BLOCK.stream().noneMatch(b -> rule.test(b.defaultBlockState()) && Scaffold.isSolid(b))) {
@@ -346,6 +431,7 @@ final class GotoCommand {
 
     private LiteralArgumentBuilder<FabricClientCommandSource> toggle(String name, Function<Config, Boolean> get,
                                                                      BiConsumer<Config, Boolean> set) {
+        settings.add(new Setting(name, () -> get.apply(config)));
         return literal(name)
                 .executes(c -> tell(c.getSource(), name + " is " + get.apply(config) + "."))
                 .then(argument("value", BooleanArgument.bool()).executes(c -> {
@@ -358,6 +444,7 @@ final class GotoCommand {
     private LiteralArgumentBuilder<FabricClientCommandSource> number(String name, int min, int max,
                                                                      Function<Config, Integer> get,
                                                                      BiConsumer<Config, Integer> set) {
+        settings.add(new Setting(name, () -> name.equals("range") && get.apply(config) == 0 ? "unlimited" : get.apply(config)));
         return literal(name)
                 .executes(c -> tell(c.getSource(), name + " is " + get.apply(config) + "."))
                 .then(argument("value", IntegerArgument.integer(min, max)).executes(c -> {
@@ -365,6 +452,11 @@ final class GotoCommand {
                     changed(c);
                     return tell(c.getSource(), name + " is now " + get.apply(config) + ".");
                 }));
+    }
+
+    private LiteralArgumentBuilder<FabricClientCommandSource> breakcost() {
+        settings.add(new Setting("breakcost", () -> config.breakCost));
+        return literal("breakcost");
     }
 
     private void changed(CommandContext<FabricClientCommandSource> context) {
@@ -384,6 +476,26 @@ final class GotoCommand {
     static int tell(FabricClientCommandSource source, String message) {
         source.sendFeedback(Component.literal(message));
         return 1;
+    }
+
+    /** What to type, for a command that was given without the rest. */
+    static int usage(FabricClientCommandSource source, String what, String... examples) {
+        source.sendFeedback(Component.literal(what).withStyle(ChatFormatting.AQUA));
+        for (String example : examples) {
+            int cut = example.indexOf("  ");
+            source.sendFeedback(Component.literal(" " + (cut < 0 ? example : example.substring(0, cut))).withStyle(ChatFormatting.WHITE)
+                    .append(Component.literal(cut < 0 ? "" : example.substring(cut)).withStyle(ChatFormatting.GRAY)));
+        }
+        return 1;
+    }
+
+    /** " Did you mean ...?" for a block that doesn't exist, or nothing. */
+    static String blocksLike(String text) {
+        return Guess.hint(text.startsWith("#") ? text.substring(1) : text, BuiltInRegistries.BLOCK.keySet().stream().map(Identifier::getPath).toList());
+    }
+
+    static String mobsLike(String text) {
+        return Guess.hint(text, BuiltInRegistries.ENTITY_TYPE.keySet().stream().map(Identifier::getPath).toList());
     }
 
     /** Why a command was turned down last. */

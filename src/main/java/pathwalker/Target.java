@@ -206,7 +206,7 @@ interface Target {
             if (!found.isEmpty()) {
                 return touching(player);
             }
-            found = nearest(findLoaded((ClientLevel) player.level(), from), from);
+            found = nearest(findLoaded((ClientLevel) player.level(), from, true), from);
             if (found.isEmpty()) {
                 far.removeIf(p -> unreachable.contains(p) || !usable.test(p) || isGone(player, p));
                 found = nearest(far, from);
@@ -258,7 +258,7 @@ interface Target {
         /** The closest ones in the loaded area, the nearest first. */
         List<Pos> around(LocalPlayer player, int most) {
             BlockPos from = player.blockPosition();
-            return nearest(findLoaded((ClientLevel) player.level(), from), from, most);
+            return nearest(findLoaded((ClientLevel) player.level(), from, false), from, most);
         }
 
         public int limit() {
@@ -348,8 +348,10 @@ interface Target {
         private boolean isNearerNow(LocalPlayer player) {
             BlockPos from = player.blockPosition();
             double known = Math.sqrt(found.stream().mapToDouble(p -> distance(p, from)).min().orElseThrow());
-            return known > MUCH_NEARER && findLoaded((ClientLevel) player.level(), from).stream()
-                    .anyMatch(p -> Math.sqrt(distance(p, from)) < Math.min(known - MUCH_NEARER, 0.7 * known));
+            double near = Math.min(known - MUCH_NEARER, 0.7 * known);
+            // Only as far out as it matters, since this is asked again and again on the way.
+            return known > MUCH_NEARER && findLoaded((ClientLevel) player.level(), from, true, near).stream()
+                    .anyMatch(p -> Math.sqrt(distance(p, from)) < near);
         }
 
         public void close() {
@@ -387,11 +389,28 @@ interface Target {
                     .limit(most).toList();
         }
 
-        /** Matches in loaded chunks, ring by ring outwards so that common blocks are found quickly. */
-        private List<Pos> findLoaded(ClientLevel level, BlockPos from) {
+        /** What a look through a chunk found, for a while, since going through all its blocks again and again takes long. */
+        private record Scanned(LevelChunk chunk, long time, List<Pos> matches) { }
+
+        private final java.util.Map<Long, Scanned> scanned = new java.util.HashMap<>();
+        /** How long a chunk isn't looked through again when the search is only repeated to keep up to date. */
+        private static final int SCAN_TICKS = 200;
+
+        /**
+         * Matches in loaded chunks, ring by ring outwards so that common blocks are found quickly.
+         *
+         * @param fresh whether to look at every block now. Otherwise chunks that were looked through a short while ago
+         *              are not gone through again: what was found there is only checked to be still there.
+         */
+        private List<Pos> findLoaded(ClientLevel level, BlockPos from, boolean fresh) {
+            return findLoaded(level, from, fresh, Double.POSITIVE_INFINITY);
+        }
+
+        /** @param within how far away matches are of any use, in blocks */
+        private List<Pos> findLoaded(ClientLevel level, BlockPos from, boolean fresh, double within) {
             List<Pos> matches = new ArrayList<>();
             int view = Minecraft.getInstance().options.getEffectiveRenderDistance() + 3;
-            int rings = range == 0 ? view : Math.min(view, (range + 15) / 16);
+            int rings = Math.min(range == 0 ? view : Math.min(view, (range + 15) / 16), (int) Math.min(view, within / 16 + 1));
             Spiral spiral = new Spiral();
             for (int ring = 0; ring <= rings; spiral.advance()) {
                 if (spiral.ring() > ring) {
@@ -403,12 +422,22 @@ interface Target {
                 LevelChunk chunk = ring > rings ? null : level.getChunkSource().getChunkNow(
                         (from.getX() >> 4) + spiral.x(), (from.getZ() >> 4) + spiral.z());
                 if (chunk != null) {
-                    BlockScan.scan(chunk, matcher, p -> {
-                        if (!unreachable.contains(p) && usable.test(p)
+                    long key = chunk.getPos().pack();
+                    Scanned known = scanned.get(key);
+                    long now = level.getGameTime();
+                    boolean again = fresh || known == null || known.chunk != chunk || now - known.time > SCAN_TICKS || now < known.time;
+                    if (again) {
+                        List<Pos> all = new ArrayList<>();
+                        BlockScan.scan(chunk, matcher, all::add);
+                        known = new Scanned(chunk, now, all);
+                        scanned.put(key, known);
+                    }
+                    for (Pos p : known.matches) {
+                        if ((again || matcher.test(chunk.getBlockState(new BlockPos(p.x(), p.y(), p.z())))) && !unreachable.contains(p) && usable.test(p)
                                 && (range == 0 || distance(p, from) <= (double) range * range)) {
                             matches.add(p);
                         }
-                    });
+                    }
                 }
             }
             return matches;

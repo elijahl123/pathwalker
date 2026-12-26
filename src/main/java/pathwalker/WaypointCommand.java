@@ -34,6 +34,12 @@ final class WaypointCommand {
     static void register(CommandDispatcher<FabricClientCommandSource> dispatcher, Walker walker, Waypoints waypoints) {
         WaypointCommand command = new WaypointCommand(walker, waypoints);
         dispatcher.register(literal("wp")
+                .executes(c -> GotoCommand.usage(c.getSource(), "Waypoints are places with a name. For example:",
+                        "/wp add home  names the place where you stand",
+                        "/wp add mine 120 12 -340  names a place by its coordinates",
+                        "/wp list  shows them all. /wp remove home takes one away",
+                        "/wp protect home 10  nothing is broken within 10 blocks of it",
+                        "/goto home  walks there"))
                 .then(literal("add").then(argument("name", StringArgument.word())
                         .executes(command::addHere)
                         .then(argument("position", BlockPosArgument.blockPos()).executes(command::addAt))))
@@ -61,6 +67,12 @@ final class WaypointCommand {
                 SuggestionContext.suggest(waypoints.here(c.getSource().getClient()).keySet(), b));
     }
 
+    /** What to say about a waypoint that isn't there: the one that was probably meant, or how to add it. */
+    static String missing(CommandContext<FabricClientCommandSource> context, Waypoints waypoints, String name) {
+        String hint = pathwalker.core.Guess.hint(name, waypoints.here(context.getSource().getClient()).keySet());
+        return "There is no waypoint called " + name + "." + (hint.isEmpty() ? " Add it where you stand with /wp add " + name + "." : hint);
+    }
+
     /** The waypoint named in the command. Tells the player and returns null when it can't be travelled to. */
     static Waypoints.Waypoint find(CommandContext<FabricClientCommandSource> context, Waypoints waypoints) {
         return find(context, waypoints, "name");
@@ -70,11 +82,11 @@ final class WaypointCommand {
         String name = StringArgument.getString(context, argument);
         Waypoints.Waypoint waypoint = waypoints.here(context.getSource().getClient()).get(name);
         if (waypoint == null) {
-            fail(context.getSource(), "There is no waypoint called " + name + ". Add it with /wp add " + name + ".");
+            fail(context.getSource(), missing(context, waypoints, name));
             return null;
         }
         if (!waypoint.isHere(context.getSource().getClient())) {
-            fail(context.getSource(), name + " is in another dimension (" + waypoint.dimension() + ").");
+            fail(context.getSource(), name + " is in another dimension (" + waypoint.dimension() + "). Go there first.");
             return null;
         }
         return waypoint;
@@ -106,7 +118,7 @@ final class WaypointCommand {
     private int protect(CommandContext<FabricClientCommandSource> context, int x, int z) {
         String name = StringArgument.getString(context, "name");
         if (!waypoints.here(context.getSource().getClient()).containsKey(name)) {
-            return fail(context.getSource(), "There is no waypoint called " + name + ". Add it with /wp add " + name + ".");
+            return fail(context.getSource(), missing(context, waypoints, name));
         }
         Waypoints.Waypoint changed = waypoints.protect(context.getSource().getClient(), name, x, z);
         walker.replan(context.getSource().getClient());
@@ -159,7 +171,7 @@ final class WaypointCommand {
     private int remove(CommandContext<FabricClientCommandSource> context) {
         String name = StringArgument.getString(context, "name");
         if (!waypoints.remove(context.getSource().getClient(), name)) {
-            return fail(context.getSource(), "There is no waypoint called " + name + ".");
+            return fail(context.getSource(), missing(context, waypoints, name));
         }
         walker.replan(context.getSource().getClient());
         return tell(context.getSource(), "Waypoint " + name + " removed.");

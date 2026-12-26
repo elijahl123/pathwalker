@@ -188,7 +188,7 @@ final class SortJob extends ChestJob {
         }
         if (plan != null && (deliver(client, player, menu, contents) || take(client, player, menu, contents))) {
             changed = true;
-            client.gui.hud.setOverlayMessage(Component.literal("Sorting the chests and barrels around " + name), false);
+            Status.progress(client, "Sorting the chests and barrels around " + name);
             return;
         }
         if (plan != null && isFinal(contents)) {

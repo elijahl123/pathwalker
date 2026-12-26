@@ -61,5 +61,9 @@ loom.runs.named('clientGameTest') {
     property 'pathwalker.scenario', providers.gradleProperty('scenario').getOrElse('')
     // Every so many ticks the player takes over for a moment and goes somewhere else, whatever is being tested.
     property 'pathwalker.pauses', providers.gradleProperty('pauses').getOrElse('0')
+    property 'pathwalker.every', providers.gradleProperty('every').getOrElse('0')
+    property 'pathwalker.debug', providers.gradleProperty('debug').getOrElse('false')
+    property 'pathwalker.all', providers.gradleProperty('all').getOrElse('false')
+    property 'pathwalker.seed', providers.gradleProperty('seed').getOrElse('')
     property 'pathwalker.photos', providers.gradleProperty('photos').isPresent().toString()
 }

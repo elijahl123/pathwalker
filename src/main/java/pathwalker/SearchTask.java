@@ -70,10 +70,26 @@ final class SearchTask {
             return false;
         }
         copy.work(COPY_NANOS);
-        for (long end = System.nanoTime() + patience; !done && System.nanoTime() < end; ) {
+        long begin = System.nanoTime();
+        Lag.waiting = patience > 0;
+        for (long end = begin + patience; !done && System.nanoTime() < end; ) {
             Thread.onSpinWait();
         }
+        Lag.waited += System.nanoTime() - begin;
+        Lag.waiting = false;
         return done;
+    }
+
+    /** Whether something that goes on in the background is done. Tests wait a little for it, since their ticks are short. */
+    static boolean await(java.util.concurrent.Future<?> work) {
+        long begin = System.nanoTime();
+        Lag.waiting = patience > 0;
+        for (long end = begin + patience; !work.isDone() && System.nanoTime() < end; ) {
+            Thread.onSpinWait();
+        }
+        Lag.waited += System.nanoTime() - begin;
+        Lag.waiting = false;
+        return work.isDone();
     }
 
     private void run() {

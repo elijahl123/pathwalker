@@ -85,6 +85,56 @@ final class SchematicFiles {
         return d;
     }
 
+    /** A storage room with 18 large chests. The door is on the south side. */
+    static Design storage() {
+        Design d = new Design();
+        // Floor, walls and posts. Everything is one further than the eaves.
+        d.box(1, 0, 1, 7, 0, 12, "cobblestone").box(2, 0, 2, 6, 0, 11, "oak_planks");
+        d.box(1, 1, 1, 7, 5, 12, "oak_planks").box(1, 1, 1, 7, 1, 12, "cobblestone").box(2, 1, 2, 6, 5, 11, "air");
+        for (int[] c : new int[][] {{1, 1}, {7, 1}, {1, 12}, {7, 12}}) {
+            d.box(c[0], 1, c[1], c[0], 5, c[1], "oak_log");
+        }
+        // Large chests, three high. Posts and shelves keep them apart, so that each half can only join the right one.
+        for (int x : new int[] {2, 6}) {
+            boolean west = x == 2;
+            String facing = west ? "east" : "west";
+            for (int z = 2; z <= 11; z += 3) {
+                d.box(x, 1, z, x, 5, z, "oak_log");
+                if (z < 11) {
+                    for (int y = 1; y <= 5; y += 2) {
+                        d.at(x, y, z + 1, "chest[facing=" + facing + ",type=" + (west ? "right" : "left") + "]");
+                        d.at(x, y, z + 2, "chest[facing=" + facing + ",type=" + (west ? "left" : "right") + "]");
+                        if (y < 5) {
+                            d.box(x, y + 1, z + 1, x, y + 1, z + 2, "oak_slab[type=top]");
+                        }
+                    }
+                }
+                d.at(west ? 3 : 5, 3, z, "wall_torch[facing=" + facing + "]");
+            }
+        }
+        d.box(2, 6, 5, 6, 6, 5, "oak_log[axis=x]").box(2, 6, 8, 6, 6, 8, "oak_log[axis=x]");
+        // Workplace at the back, under a barred window.
+        d.at(3, 1, 2, "furnace[facing=south]").at(4, 1, 2, "crafting_table").at(5, 1, 2, "furnace[facing=south]");
+        d.box(3, 2, 1, 5, 4, 1, "oak_fence");
+        // Front.
+        d.at(4, 1, 12, "oak_door[facing=north,half=lower,hinge=right]").at(4, 2, 12, "oak_door[facing=north,half=upper,hinge=right]");
+        d.box(3, 0, 13, 5, 0, 13, "cobblestone_stairs[facing=north]");
+        d.at(3, 3, 13, "wall_torch[facing=south]").at(5, 3, 13, "wall_torch[facing=south]");
+        // Roof with gables.
+        for (int i = 0; i <= 3; i++) {
+            d.box(i, 5 + i, 0, i, 5 + i, 13, "oak_stairs[facing=east]").box(8 - i, 5 + i, 0, 8 - i, 5 + i, 13, "oak_stairs[facing=west]");
+            if (i > 0) {
+                for (int z : new int[] {1, 12}) {
+                    d.box(i + 1, 5 + i, z, 7 - i, 5 + i, z, "oak_planks");
+                }
+            }
+        }
+        d.box(4, 9, 0, 4, 9, 13, "oak_slab[type=bottom]");
+        d.at(4, 7, 1, "oak_fence").at(4, 7, 12, "oak_fence").box(3, 4, 12, 5, 4, 12, "oak_fence");
+        d.blocks.values().removeIf(BlockState::isAir);
+        return d;
+    }
+
     /** A timber frame with logs, stairs and trapdoors that face every way, many of them with nothing to click on. */
     static Design frame() {
         Design d = new Design();
@@ -107,6 +157,9 @@ final class SchematicFiles {
         d.at(9, 1, 5, "oak_trapdoor[facing=north,half=top]").at(9, 4, 5, "oak_trapdoor[facing=west,half=top]");
         d.at(5, 4, 9, "oak_trapdoor[facing=north,half=top]").at(3, 4, 9, "oak_trapdoor[facing=south,half=bottom,open=true]");
         d.at(5, 4, 1, "oak_trapdoor[facing=south,half=bottom]").at(3, 4, 1, "oak_trapdoor[facing=east,half=top]");
+        // A door and a gate that stand open.
+        d.at(5, 0, 8, "oak_door[facing=north,half=lower,hinge=right,open=true]").at(5, 1, 8, "oak_door[facing=north,half=upper,hinge=right,open=true]");
+        d.at(11, 0, 5, "oak_fence_gate[facing=east,open=true]");
         // Logs that touch the wall with their sides only.
         d.at(1, 4, 3, "stripped_oak_log[axis=y]").at(1, 4, 7, "stripped_oak_log[axis=z]").at(9, 3, 7, "stripped_oak_log[axis=z]");
         d.blocks.values().removeIf(BlockState::isAir);

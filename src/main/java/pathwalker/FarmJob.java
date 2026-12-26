@@ -151,6 +151,11 @@ final class FarmJob implements Job {
     }
 
     @Override
+    public String after() {
+        return home != null && !announced ? "return to " + home.name() : null;
+    }
+
+    @Override
     public String title() {
         return "farming at " + name;
     }
@@ -369,7 +374,8 @@ final class FarmJob implements Job {
         if (bed.crop.isReplanted()) {
             bare.put(bed.pos, bed);
         }
-        client.gui.hud.setOverlayMessage(Component.literal("Harvested " + harvested.values().stream().mapToInt(i -> i).sum() + ", " + ripe.size() + " to go"), false);
+        int done = harvested.values().stream().mapToInt(i -> i).sum();
+        Status.progress(client, "Harvested " + done + " of " + (done + ripe.size()));
     }
 
     private void giveUp(BlockPos pos) {
@@ -574,7 +580,10 @@ final class FarmJob implements Job {
         }
         if (!announced) {
             announced = true;
-            Walker.say(client, result + " Returning to " + home.name() + ".", good ? ChatFormatting.GREEN : ChatFormatting.YELLOW);
+            Status.step(client, "Returning to " + home.name());
+            if (!good) {
+                Walker.say(client, result + " Returning to " + home.name() + ".", ChatFormatting.YELLOW);
+            }
         }
         travel(client, Trip.HOME, home);
     }

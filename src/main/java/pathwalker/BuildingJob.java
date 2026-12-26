@@ -396,8 +396,8 @@ final class BuildingJob implements Job {
             surveyed = true;
         }
         if (!crafting) {
-            client.gui.hud.setOverlayMessage(Component.literal(
-                    "Built " + (total - missing.size()) + " of " + total + " pieces"), false);
+            Status.step(client, "Placing blocks");
+            Status.progress(client, "Built " + (total - missing.size()) + " of " + total + " pieces");
         }
         if (missing.isEmpty() && house.inTheWay(level).isEmpty()) {
             walker.done(client, "The starter home at " + name + " is finished.");
@@ -433,8 +433,11 @@ final class BuildingJob implements Job {
                 case FOUND -> {
                     depot.addStorage(storage.chests());
                     bench = storage.workshop().tables().stream().min(Comparator.comparingDouble(p -> p.distSqr(player.blockPosition()))).orElse(null);
-                    Walker.say(client, storage.chests().isEmpty() ? "There are no chests or barrels around " + storage.name() + "."
-                            : "Looking for materials in the chests around " + storage.name() + ".");
+                    if (storage.chests().isEmpty()) {
+                        Walker.say(client, "There are no chests or barrels around " + storage.name() + ".", ChatFormatting.YELLOW);
+                    } else {
+                        Status.step(client, "Looking for materials in the chests around " + storage.name());
+                    }
                     depot.look(() -> hasEverything(player));
                 }
             }
@@ -536,7 +539,7 @@ final class BuildingJob implements Job {
     }
 
     private void getWool(Minecraft client) {
-        if (begin(client, "wool", "Getting wool for the bed from sheep.")) {
+        if (begin(client, "wool", "Getting wool for the bed from sheep")) {
             part = new SheepJob(walker, config, waypoints, WOOL, end(client, "wool"));
         }
     }
@@ -545,7 +548,7 @@ final class BuildingJob implements Job {
         Predicate<BlockState> isProtected = WorldView.protection(config);
         if (blocks.stream().anyMatch(b -> isProtected.test(b.defaultBlockState()))) {
             stop(client, "I need " + amount + " " + what + ", but it is protected. See /goto protect list.");
-        } else if (begin(client, what + amount, "Getting " + amount + " " + what + ".")) {
+        } else if (begin(client, what + amount, "Getting " + amount + " " + what)) {
             part = new MiningJob(walker, config, waypoints, what, blocks, p -> isAway(p) && usable.test(p), amount,
                     end(client, what));
         }
@@ -559,7 +562,7 @@ final class BuildingJob implements Job {
             stop(client, "I keep coming back with too little.");
             return false;
         }
-        Walker.say(client, message);
+        Status.step(client, message);
         return true;
     }
 

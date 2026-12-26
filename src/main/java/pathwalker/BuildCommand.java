@@ -41,6 +41,13 @@ final class BuildCommand {
                          Waypoints waypoints) {
         BuildCommand command = new BuildCommand(config, walker, waypoints);
         dispatcher.register(literal("build")
+                .executes(c -> GotoCommand.usage(c.getSource(), "What to build, and at which waypoint? For example:",
+                        "/build schematics  lists the files in " + Schematic.FOLDER,
+                        "/build materials house.schem  what a schematic takes",
+                        "/build schematic house.schem home  builds it at the waypoint home",
+                        "/build schematic house.schem home storage depot  takes materials from the chests around depot",
+                        "/build starter_home home  a small house without a file",
+                        "/build stop  take back control"))
                 .then(literal("stop").executes(c -> GotoCommand.stop(c, walker)))
                 .then(literal("schematics").executes(command::list))
                 .then(literal("materials").then(file().executes(command::materials)))

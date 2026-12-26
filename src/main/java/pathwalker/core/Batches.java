@@ -48,12 +48,17 @@ public final class Batches {
         double nearest = distance(from, blocks.get(0));
         Batch best = null;
         double least = Double.POSITIVE_INFINITY;
-        for (Pos seed : blocks.subList(0, Math.min(MAX_SEEDS, blocks.size()))) {
-            double away = distance(from, seed);
+        int[][] links = null;
+        for (int seed = 0; seed < Math.min(MAX_SEEDS, blocks.size()); seed++) {
+            double away = distance(from, blocks.get(seed));
             if (away > nearest + DETOUR) {
                 break;
             }
-            Batch batch = grow(seed, blocks, size, burdens, away);
+            if (links == null && seed > 0) {
+                // Worth it from the second batch on.
+                links = links(blocks);
+            }
+            Batch batch = grow(seed, blocks, size, burdens, away, links);
             double effort = batch.share();
             if (effort < least - 1e-9) {
                 best = batch;
@@ -71,8 +76,11 @@ public final class Batches {
     public static List<Batch> best(List<Pos> blocks, Pos from, int size, ToDoubleFunction<Pos> burden, int most) {
         List<Batch> found = new ArrayList<>();
         List<Pos> rest = blocks;
+        // Looking at the world for each block takes long, so only once.
+        java.util.Map<Pos, Double> burdens = new java.util.HashMap<>();
+        ToDoubleFunction<Pos> known = p -> burdens.computeIfAbsent(p, burden::applyAsDouble);
         while (found.size() < most && !rest.isEmpty()) {
-            Batch batch = choose(rest, from, size, burden);
+            Batch batch = choose(rest, from, size, known);
             found.add(batch);
             rest = rest.stream().filter(p -> batch.blocks.stream().allMatch(b -> distance(b, p) > LINK)).toList();
         }
@@ -86,25 +94,63 @@ public final class Batches {
     }
 
     private static Batch grow(Pos seed, List<Pos> blocks, int size, double[] burdens, double away) {
-        List<Pos> batch = new ArrayList<>(List.of(seed));
-        List<Pos> rest = new ArrayList<>(blocks);
-        rest.remove(seed);
-        double[] gaps = new double[rest.size()];
+        return grow(blocks.indexOf(seed), blocks, size, burdens, away, null);
+    }
+
+    /** Which blocks are close enough to each block to come right after it. */
+    private static int[][] links(List<Pos> blocks) {
+        int n = blocks.size();
+        int[][] links = new int[n][];
+        int[] found = new int[n];
+        for (int i = 0; i < n; i++) {
+            Pos a = blocks.get(i);
+            int count = 0;
+            for (int j = 0; j < n; j++) {
+                if (j != i && distance(a, blocks.get(j)) <= LINK) {
+                    found[count++] = j;
+                }
+            }
+            links[i] = Arrays.copyOf(found, count);
+        }
+        return links;
+    }
+
+    /**
+     * @param links what {@link #links} gives for these blocks, or null to work it out as far as it is needed
+     */
+    private static Batch grow(int seed, List<Pos> blocks, int size, double[] burdens, double away, int[][] links) {
+        Pos first = blocks.get(seed);
+        List<Pos> batch = new ArrayList<>(List.of(first));
+        int n = blocks.size();
+        // How far each block is from the nearest one that was chosen. Only those within a link's length can come next.
+        double[] gaps = new double[n];
         Arrays.fill(gaps, Double.POSITIVE_INFINITY);
-        Pos last = seed;
+        boolean[] taken = new boolean[n];
+        taken[seed] = true;
+        int[] open = new int[n];
+        int opened = 0;
+        int last = seed;
         double effort = 0;
         while (batch.size() < size) {
+            Pos from = blocks.get(last);
+            if (links == null) {
+                for (int i = 0; i < n; i++) {
+                    opened = reach(blocks, from, i, taken, gaps, open, opened);
+                }
+            } else {
+                for (int i : links[last]) {
+                    opened = reach(blocks, from, i, taken, gaps, open, opened);
+                }
+            }
             int next = -1;
             double least = Double.POSITIVE_INFINITY;
-            for (int i = 0; i < gaps.length; i++) {
-                Pos p = rest.get(i);
-                if (p == null) {
+            for (int k = 0; k < opened; k++) {
+                int i = open[k];
+                if (taken[i]) {
                     continue;
                 }
-                double gap = distance(last, p);
-                gaps[i] = Math.min(gaps[i], gap <= TOUCHING ? 0 : gap);
-                double cost = gaps[i] + burdens[i] + COMPACT * distance(seed, p);
-                if (gaps[i] <= LINK && cost < least) {
+                double cost = gaps[i] + burdens[i] + COMPACT * distance(first, blocks.get(i));
+                if (cost < least || cost == least && i < next) {
                     next = i;
                     least = cost;
                 }
@@ -112,11 +158,27 @@ public final class Batches {
             if (next < 0) {
                 break;
             }
-            last = rest.set(next, null);
-            batch.add(last);
+            taken[next] = true;
+            last = next;
+            batch.add(blocks.get(next));
             effort += gaps[next];
         }
         return new Batch(batch, effort, away);
+    }
+
+    private static int reach(List<Pos> blocks, Pos from, int i, boolean[] taken, double[] gaps, int[] open, int opened) {
+        if (taken[i]) {
+            return opened;
+        }
+        double gap = distance(from, blocks.get(i));
+        if (gap > LINK) {
+            return opened;
+        }
+        if (gaps[i] == Double.POSITIVE_INFINITY) {
+            open[opened++] = i;
+        }
+        gaps[i] = Math.min(gaps[i], gap <= TOUCHING ? 0 : gap);
+        return opened;
     }
 
     private static double distance(Pos a, Pos b) {

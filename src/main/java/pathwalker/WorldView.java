@@ -56,6 +56,9 @@ final class WorldView implements CellSource {
     private final Reference2ObjectOpenHashMap<BlockState, Cell> byState = new Reference2ObjectOpenHashMap<>();
     private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
     private Risks risks = Risks.NONE;
+    /** Places the player could not get to although the way looked free. Another way is worth a long detour. */
+    private java.util.Set<Pos> shunned = java.util.Set.of();
+    private static final double SHUNNED = 40;
     private boolean flowing;
 
     /**
@@ -82,6 +85,11 @@ final class WorldView implements CellSource {
      *
      * @param flowing whether lava is spreading, so that places it will soon get to count for much more
      */
+    WorldView shunning(java.util.Set<Pos> places) {
+        shunned = places;
+        return this;
+    }
+
     WorldView avoiding(Risks risks, boolean flowing) {
         this.risks = risks;
         this.flowing = flowing;
@@ -94,7 +102,8 @@ final class WorldView implements CellSource {
     }
 
     double risk(Terrain terrain, boolean fastLava, int x, int y, int z) {
-        return risks.at(x, y, z) + (flowing && lavaIsComing(terrain, fastLava, x, y, z) ? LAVA_COMING : 0);
+        return risks.at(x, y, z) + (flowing && lavaIsComing(terrain, fastLava, x, y, z) ? LAVA_COMING : 0)
+                + (!shunned.isEmpty() && shunned.contains(new Pos(x, y, z)) ? SHUNNED : 0);
     }
 
     double risk(Pos p) {

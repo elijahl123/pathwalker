@@ -74,7 +74,7 @@ final class PauseCommand {
     private int pause(Minecraft client) {
         if (walker.active()) {
             walker.pause();
-            client.gui.hud.setOverlayMessage(Component.literal("Pausing"), false);
+            Status.progress(client, "Pausing");
             return 1;
         }
         if (isBusy()) {

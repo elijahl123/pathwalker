@@ -54,7 +54,7 @@ final class ProcedureCommand {
         FabricClientCommandSource source = context.getSource();
         LocalPlayer player = source.getPlayer();
         if (player.isSpectator() || Boating.isStuckIn(player)) {
-            return fail(source, "I can't do anything while you are spectating or riding something.");
+            return fail(source, "I can't do anything while you are spectating or riding something. Get off or change the game mode first.");
         }
         Account account = procedure.account();
         if (!account.isSignedIn()) {

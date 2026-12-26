@@ -46,10 +46,14 @@ final class CraftingJob implements Job {
     private static final int STORAGE_SLOTS = 36;
     private static final int RESULT_TICKS = 60;
     private static final int TAKE_TICKS = 20;
+    /** How much longer to wait for the server to show the whole of a batch. */
+    private static final int BATCH_TICKS = 100;
     /** Lets the server's answer arrive before the next click. */
     private static final int PAUSE_TICKS = 2;
     private static final int MAX_WOOD_TRIPS = 3;
     private static final int MAX_TROUBLE = 5;
+    /** About how many clicks to make at most to fill the grid once. */
+    private static final int MAX_CLICKS = 96;
 
     private enum Stage { FILL, RESULT, TAKEN }
 
@@ -71,6 +75,8 @@ final class CraftingJob implements Job {
     private int timer;
     private int pause;
     private int made;
+    /** How many times over the recipe in the grid is being crafted in one go. */
+    private int batch = 1;
     private int woodTrips;
     private int trouble;
 
@@ -213,6 +219,7 @@ final class CraftingJob implements Job {
             return;
         }
         if (table.wasClosed(player)) {
+            resync(player);
             stop(client, "The crafting table was closed.");
             return;
         }
@@ -241,7 +248,7 @@ final class CraftingJob implements Job {
         reserved.clear();
         carried.forEach((i, count) -> reserved.put(i, count - Math.min(count, plan.left().getOrDefault(i, 0))));
         if (table.isOpen() || plan.steps().stream().allMatch(s -> s.recipe().fits(2, 2))) {
-            steps.addAll(plan.steps());
+            steps.addAll(grouped(plan.steps()));
         } else {
             getTable(client, player, plan);
         }
@@ -276,7 +283,7 @@ final class CraftingJob implements Job {
         }
         CraftPlanner.Plan<Item> forTable = planner.plan(Items.CRAFTING_TABLE, 1, plan.left());
         if (forTable != null && forTable.isPossible()) {
-            steps.addAll(forTable.steps());
+            steps.addAll(grouped(forTable.steps()));
             return;
         }
         getWood(client);
@@ -305,7 +312,7 @@ final class CraftingJob implements Job {
         }
         Set<Block> logs = MineCommand.blocks("#minecraft:logs");
         logs.removeIf(b -> WorldView.protection(config).test(b.defaultBlockState()));
-        Walker.say(client, "There is no crafting table close by, so I'm getting wood for one.");
+        Status.step(client, "Getting wood for a crafting table");
         // One log is enough for the four planks of a table.
         wood = new MiningJob(walker, config, waypoints, "wood", logs, p -> isTree(Minecraft.getInstance().level, p), 1, problem -> {
             wood.close();
@@ -337,6 +344,54 @@ final class CraftingJob implements Job {
 
     // Crafting
 
+    /**
+     * Puts the same uses of a recipe next to each other, so that they can be crafted in one go as a player does with a
+     * whole stack. What something else is made of still comes first.
+     */
+    static <I> List<CraftPlanner.Step<I>> grouped(List<CraftPlanner.Step<I>> steps) {
+        Map<CraftPlanner.Step<I>, Integer> counts = new LinkedHashMap<>();
+        steps.forEach(step -> counts.merge(step, 1, Integer::sum));
+        List<CraftPlanner.Step<I>> order = new ArrayList<>();
+        List<CraftPlanner.Step<I>> open = new ArrayList<>(counts.keySet());
+        while (!open.isEmpty()) {
+            CraftPlanner.Step<I> next = null;
+            for (CraftPlanner.Step<I> step : open) {
+                if (open.stream().noneMatch(other -> other != step && step.items().contains(other.recipe().result()))) {
+                    next = step;
+                    break;
+                }
+            }
+            if (next == null) {
+                // They are made of each other, so the order has to stay as it was planned.
+                return steps;
+            }
+            open.remove(next);
+            for (int i = 0; i < counts.get(next); i++) {
+                order.add(next);
+            }
+        }
+        return order;
+    }
+
+    /** How many of the next steps are the same and can be crafted at once without too many clicks. */
+    private int batchSize(CraftPlanner.Step<Item> step) {
+        int same = 0, places = 0, limit = 64;
+        for (CraftPlanner.Step<Item> next : steps) {
+            if (!next.equals(step)) {
+                break;
+            }
+            same++;
+        }
+        for (Item part : step.items()) {
+            if (part != null) {
+                places++;
+                limit = Math.min(limit, new ItemStack(part).getMaxStackSize());
+            }
+        }
+        limit = Math.min(limit, new ItemStack(step.recipe().result()).getMaxStackSize() == 1 ? 1 : 64);
+        return Math.max(1, Math.min(same, Math.min(limit, places <= 1 ? 64 : MAX_CLICKS / places)));
+    }
+
     /** Does the next click of the current recipe. */
     private void craft(Minecraft client, LocalPlayer player) {
         AbstractCraftingMenu menu = (AbstractCraftingMenu) player.containerMenu;
@@ -344,12 +399,13 @@ final class CraftingJob implements Job {
         Slot result = menu.getResultSlot();
         switch (stage) {
             case FILL -> {
+                batch = batchSize(step);
                 if (emptyGrid(client, player, menu)) {
                     pause = PAUSE_TICKS;
                     if (++trouble > MAX_TROUBLE) {
                         stop(client, "Your inventory is full.");
                     }
-                } else if (fillGrid(client, player, menu, step)) {
+                } else if (fillGrid(client, player, menu, step, batch)) {
                     stage = Stage.RESULT;
                     timer = RESULT_TICKS;
                 } else {
@@ -373,14 +429,30 @@ final class CraftingJob implements Job {
                 }
             }
             case TAKEN -> {
-                if (!result.hasItem()) {
-                    steps.remove();
+                // The game here only expects the first of a batch. The rest shows once the server has answered, which
+                // takes a while when it is busy, and nothing may be planned on the inventory before that.
+                boolean settled = batch == 1 || menu.getInputGridSlots().stream()
+                        .noneMatch(slot -> slot.hasItem() && step.items().contains(slot.getItem().getItem()));
+                if (!result.hasItem() && !settled) {
+                    if (--timer <= -BATCH_TICKS) {
+                        // Not all of it was made. Look at what is there now.
+                        steps.clear();
+                        stage = Stage.FILL;
+                        pause = PAUSE_TICKS;
+                        if (++trouble > MAX_TROUBLE) {
+                            stop(client, "Your inventory keeps changing.");
+                        }
+                    }
+                } else if (!result.hasItem()) {
+                    for (int i = 0; i < batch; i++) {
+                        steps.remove();
+                    }
                     stage = Stage.FILL;
                     trouble = 0;
                     if (step.recipe().result() == item) {
-                        made += step.recipe().count();
-                        client.gui.hud.setOverlayMessage(Component.literal("Crafted " + made + " of " + amount + " "
-                                + Recipes.name(item)), false);
+                        made += step.recipe().count() * batch;
+                        Status.progress(client, "Crafted " + made + " of " + amount + " "
+                                + Recipes.name(item));
                     }
                 } else if (--timer <= 0) {
                     stop(client, "Your inventory is full.");
@@ -389,9 +461,9 @@ final class CraftingJob implements Job {
         }
     }
 
-    /** Puts one item in each place of the grid. False when something is not there. */
+    /** Puts this many items in each place of the grid. False when something is not there. */
     private static boolean fillGrid(Minecraft client, LocalPlayer player, AbstractCraftingMenu menu,
-                                    CraftPlanner.Step<Item> step) {
+                                    CraftPlanner.Step<Item> step, int each) {
         Map<Item, List<Integer>> places = new LinkedHashMap<>();
         for (int i = 0; i < step.items().size(); i++) {
             if (step.items().get(i) != null) {
@@ -402,18 +474,24 @@ final class CraftingJob implements Job {
             }
         }
         for (var entry : places.entrySet()) {
-            Deque<Integer> open = new ArrayDeque<>(entry.getValue());
-            while (!open.isEmpty()) {
-                Slot source = findSlot(player, menu, entry.getKey());
-                if (source == null) {
-                    return false;
-                }
-                int count = source.getItem().getCount();
-                click(client, player, menu, source.index, 0, ContainerInput.PICKUP);
-                for (; count > 0 && !open.isEmpty(); count--) {
-                    click(client, player, menu, open.remove(), 1, ContainerInput.PICKUP);
-                }
-                if (!menu.getCarried().isEmpty()) {
+            for (int place : entry.getValue()) {
+                int need = each;
+                while (need > 0) {
+                    Slot source = findSlot(player, menu, entry.getKey());
+                    if (source == null) {
+                        return false;
+                    }
+                    int count = source.getItem().getCount();
+                    click(client, player, menu, source.index, 0, ContainerInput.PICKUP);
+                    if (count <= need) {
+                        // The whole stack at once.
+                        click(client, player, menu, place, 0, ContainerInput.PICKUP);
+                        need -= count;
+                        continue;
+                    }
+                    for (; need > 0; need--) {
+                        click(client, player, menu, place, 1, ContainerInput.PICKUP);
+                    }
                     click(client, player, menu, source.index, 0, ContainerInput.PICKUP);
                 }
             }
@@ -436,6 +514,18 @@ final class CraftingJob implements Job {
     static void click(Minecraft client, LocalPlayer player, AbstractContainerMenu menu, int slot, int button,
                               ContainerInput input) {
         client.gameMode.handleContainerInput(menu.containerId, slot, button, input, player);
+    }
+
+    /**
+     * Asks the server what the player carries. A whole batch is crafted there at once while the game here only expects the
+     * first of it, and the answer is lost when the screen is closed in that moment.
+     */
+    static void resync(LocalPlayer player) {
+        AbstractContainerMenu menu = player.inventoryMenu;
+        // A click on nothing, numbered so that the server takes it for out of date and sends everything again.
+        player.connection.send(new net.minecraft.network.protocol.game.ServerboundContainerClickPacket(menu.containerId,
+                menu.getStateId() - 1, (short) -1, (byte) 0, ContainerInput.PICKUP,
+                new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>(), net.minecraft.network.HashedStack.EMPTY));
     }
 
     static Slot findSlot(LocalPlayer player, AbstractContainerMenu menu, Item wanted) {

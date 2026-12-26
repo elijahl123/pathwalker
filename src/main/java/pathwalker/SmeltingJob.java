@@ -22,6 +22,7 @@ final class SmeltingJob implements Job {
     private static final int PAUSE_TICKS = 3;
     /** One item takes 200 ticks. */
     private static final int MAX_WAIT = 400;
+    static final String TOO_LITTLE = "There is not enough ";
     static final String NO_FURNACE = "There is no furnace I can use.";
 
     /** Items that were left in a furnace. */
@@ -67,6 +68,12 @@ final class SmeltingJob implements Job {
         this.smelts = smelts;
         this.then = then;
         this.furnace = new Station(walker, Blocks.FURNACE, "a furnace", FurnaceMenu.class, p -> true, furnaces);
+    }
+
+    /** Leaves these furnaces alone, because they are in use for something else. */
+    SmeltingJob avoiding(Set<BlockPos> taken) {
+        taken.forEach(furnace::avoid);
+        return this;
     }
 
     @Override
@@ -227,7 +234,11 @@ final class SmeltingJob implements Job {
         timer = MAX_WAIT;
         if (!put(client, player, menu, input, batch, AbstractFurnaceMenu.INGREDIENT_SLOT)
                 || !put(client, player, menu, fuel, burning - there, AbstractFurnaceMenu.FUEL_SLOT)) {
-            then.accept("There is not enough " + Recipes.name(input) + " or fuel left.");
+            if (Lag.DEBUG) {
+                System.out.println("BENCH SMELT FAILED batch " + batch + " burning " + burning + " there " + there + " fuel " + fuel + " carried " + CraftingJob.carried(player)
+                        + " slots " + menu.getSlot(0).getItem() + " " + menu.getSlot(1).getItem() + " " + menu.getSlot(2).getItem() + " at " + furnace.last());
+            }
+            then.accept(TOO_LITTLE + Recipes.name(input) + " or fuel left.");
         }
     }
 

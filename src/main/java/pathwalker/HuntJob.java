@@ -136,7 +136,7 @@ class HuntJob implements Job {
     /** Called for each one that has died. */
     void killed(Minecraft client) {
         if (then == null) {
-            client.gui.hud.setOverlayMessage(Component.literal("Killed " + kills + " of " + amount + " " + name), false);
+            Status.progress(client, "Killed " + kills + " of " + amount + " " + name);
         }
     }
 
@@ -221,6 +221,11 @@ class HuntJob implements Job {
     }
 
     @Override
+    public String after() {
+        return home != null && !announced ? "return to " + home.name() : null;
+    }
+
+    @Override
     public String title() {
         return "hunting " + name;
     }
@@ -297,8 +302,10 @@ class HuntJob implements Job {
         }
         if (!announced) {
             announced = true;
-            Walker.say(client, result + " Returning to " + home.name() + ".",
-                    ended == null ? ChatFormatting.GREEN : ChatFormatting.YELLOW);
+            Status.step(client, "Returning to " + home.name());
+            if (ended != null) {
+                Walker.say(client, result + " Returning to " + home.name() + ".", ChatFormatting.YELLOW);
+            }
         }
         trip = Trip.HOME;
         walker.travel(client, home);

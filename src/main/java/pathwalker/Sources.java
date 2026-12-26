@@ -108,7 +108,11 @@ final class Sources {
                     .filter(b -> !isProtected.test(b.defaultBlockState())).ifPresent(b -> byBlock.put(b, cost)));
         }
         Drops.read(byBlock.keySet());
+        long began = System.nanoTime();
         Map<Block, Double> distances = distances(byBlock.keySet());
+        if (Lag.DEBUG) {
+            System.out.println("BENCH TIME sources " + (System.nanoTime() - began) / 100_000 / 10.0 + " ms");
+        }
         byBlock.forEach((block, cost) -> {
             Item item = Drops.of(block);
             if (item == null || unavailable.contains(item)) {
@@ -203,8 +207,26 @@ final class Sources {
         return costs.getOrDefault(item, Double.POSITIVE_INFINITY);
     }
 
+    /** The tool to make first for everything, once that has been looked up for use away from the game's thread. */
+    private Map<Item, Item> settled;
+
+    /** Looks at the player's tools now, so that nothing has to be asked of the game later. */
+    void settle() {
+        Map<Item, Item> tools = new HashMap<>();
+        for (Item item : blocks.keySet()) {
+            Item tool = toolFor(item);
+            if (tool != null) {
+                tools.put(item, tool);
+            }
+        }
+        settled = tools;
+    }
+
     /** The tool to make first, or null when the player can get this already. */
     Item toolFor(Item item) {
+        if (settled != null) {
+            return settled.get(item);
+        }
         Set<Block> from = blocks.getOrDefault(item, Set.of());
         if (from.isEmpty() || !harvestable(item).isEmpty()) {
             return null;

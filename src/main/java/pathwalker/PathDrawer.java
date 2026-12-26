@@ -16,15 +16,15 @@ import pathwalker.core.Step;
 
 /** Shows the rest of the path in the world. Everything is visible through blocks, so the route can always be seen. */
 final class PathDrawer {
-    private static final int LINE = 0xFF33CCFF;
-    private static final int DIG = 0xFFFF7733;
+    private static final int LINE = Status.ROUTE;
+    private static final int DIG = Status.WORK;
     private static final int DIG_FILL = 0x40FF7733;
-    private static final int GOAL = 0xFF44FF66;
+    private static final int GOAL = Status.GOAL;
     private static final int GOAL_FILL = 0x4044FF66;
-    private static final int QUEUE = 0xFFFFDD33;
+    private static final int QUEUE = Status.WAITING;
     private static final int QUEUE_FILL = 0x30FFDD33;
-    private static final int NOW = 0xFFFF55CC;
-    private static final int NOW_FILL = 0x50FF55CC;
+    private static final int NOW = Status.WORK;
+    private static final int NOW_FILL = 0x60FF7733;
     /** Keeps the line just clear of the ground. */
     private static final double LIFT = 0.15;
     private static final int MAX_STEPS = 256;

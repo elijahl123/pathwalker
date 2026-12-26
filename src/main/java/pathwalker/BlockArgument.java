@@ -9,7 +9,7 @@ import net.minecraft.network.chat.Component;
 /** A block name or #tag up to the next space, so that more arguments can follow it. Gives the full form. */
 final class BlockArgument implements ArgumentType<String> {
     private static final DynamicCommandExceptionType UNKNOWN = new DynamicCommandExceptionType(
-            name -> Component.literal("There is no block or tag called " + name + "."));
+            name -> Component.literal("There is no block or tag called " + name + "." + GotoCommand.blocksLike(String.valueOf(name))));
 
     @Override
     public String parse(StringReader reader) throws CommandSyntaxException {

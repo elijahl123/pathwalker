@@ -377,7 +377,7 @@ final class Runner {
         for (int[] way : FLIGHTS) {
             Motion m = up.copy();
             if (m.fly(way[0], way[1], dx, dz, to.y()) && !m.bumped() && Math.abs(m.y() - to.y()) < 0.1
-                    && miss(m, to) < least && m.settles(dx, dz)) {
+                    && miss(m, to) < least && m.stops(dx, dz)) {
                 least = miss(m, to);
             }
         }

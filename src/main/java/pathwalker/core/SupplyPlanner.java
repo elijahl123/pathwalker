@@ -42,15 +42,24 @@ public final class SupplyPlanner<I> {
 
         /** The tool that must be made before this can be gathered, or null when the player has what it takes. */
         I toolFor(I item);
+
+        /** How many furnaces to smelt this many items in at the same time, when more of them can be made. */
+        default int furnaces(int amount) {
+            return 1;
+        }
     }
+
+    /** Something that is asked for. */
+    public record Want<I>(I item, int amount) { }
 
     /**
      * Something to make, once everything in {@code gather} is there.
      *
-     * @param input what to smelt, or null for crafting
-     * @param fuel  what to burn for that
+     * @param input    what to smelt, or null for crafting
+     * @param fuel     what to burn for that
+     * @param furnaces in how many furnaces to smelt at the same time
      */
-    public record Task<I>(I item, int amount, I input, I fuel, int fuelAmount, Map<I, Integer> gather) { }
+    public record Task<I>(I item, int amount, I input, I fuel, int fuelAmount, int furnaces, Map<I, Integer> gather) { }
 
     /**
      * @param tasks   what to make in this order, empty when something can't be had
@@ -71,9 +80,19 @@ public final class SupplyPlanner<I> {
         }
     }
 
-    private record Making<I>(I item, int amount, boolean smelt) { }
+    /** @param wanted whether this is what was asked for, rather than something it takes to get there */
+    private record Making<I>(I item, int amount, boolean smelt, boolean wanted) {
+        Making(I item, int amount, boolean smelt) {
+            this(item, amount, smelt, false);
+        }
+    }
+
+    /** The most work a further furnace may be: its stone has to be near or carried. */
+    private static final double OVEN_WORK = 24;
 
     private final World<I> world;
+    /** Costs that were worked out, by what is to be made and what is carried. They hold as long as the world does. */
+    private final Map<List<Object>, Map<I, Double>> known = new HashMap<>();
     private final I table;
     private final I furnace;
     private final List<Fuel<I>> fuels;
@@ -93,24 +112,49 @@ public final class SupplyPlanner<I> {
      * @return null when the item can be neither crafted nor smelted
      */
     public Plan<I> plan(I item, int amount, Map<I, Integer> carried, boolean hasTable, boolean hasFurnace) {
-        if (world.recipes(item).isEmpty() && world.smelting(item).isEmpty()) {
-            return null;
-        }
+        return plan(List.of(new Want<>(item, amount)), carried, hasTable, hasFurnace);
+    }
+
+    /**
+     * Plans to make several things, with one round of gathering for all of them and what is smelted put together.
+     *
+     * @return null when one of them can be neither crafted nor smelted
+     */
+    public Plan<I> plan(List<Want<I>> wants, Map<I, Integer> carried, boolean hasTable, boolean hasFurnace) {
+        Set<I> wanted = new HashSet<>();
         List<Making<I>> list = new ArrayList<>();
-        list.add(new Making<>(item, amount, new Round(item, carried, hasTable, hasFurnace).isSmelted(item)));
-        for (int i = 0; i < MAX_ROUNDS; i++) {
-            Round round = new Round(item, carried, hasTable, hasFurnace);
+        for (Want<I> want : wants) {
+            if (world.recipes(want.item).isEmpty() && world.smelting(want.item).isEmpty()) {
+                return null;
+            }
+            wanted.add(want.item);
+        }
+        for (Want<I> want : wants) {
+            Round round = new Round(wanted, carried, hasTable, hasFurnace);
+            round.goal = want.item;
+            list.add(new Making<>(want.item, want.amount, round.isSmelted(want.item), true));
+        }
+        for (int i = 0; i < MAX_ROUNDS + 40 * wants.size(); i++) {
+            Round round = new Round(wanted, carried, hasTable, hasFurnace);
             Plan<I> plan = round.run(list);
             if (plan != null) {
                 return plan;
             }
+        }
+        if (Boolean.getBoolean("pathwalker.debug")) {
+            System.out.println("BENCH ROUNDS " + list);
         }
         return new Plan<>(List.of(), Map.of("a way to make it", 1), Map.of(), carried);
     }
 
     /** One attempt to go through a list of things to make. Adds what turns out to be needed first to the list. */
     private final class Round {
-        private final I goal;
+        /** Everything that was asked for. */
+        private final Set<I> wanted;
+        /** The one of them that is being worked towards. */
+        private I goal;
+        /** How many furnaces there are to use by now. */
+        private int ovens;
         private final Map<I, Integer> carried;
         private final Map<I, Integer> left;
         private final Map<String, Integer> missing = new LinkedHashMap<>();
@@ -124,15 +168,16 @@ public final class SupplyPlanner<I> {
         private Map<I, Integer> smelt;
         private boolean needsTable;
 
-        Round(I goal, Map<I, Integer> carried, boolean hasTable, boolean hasFurnace) {
-            this.goal = goal;
+        Round(Set<I> wanted, Map<I, Integer> carried, boolean hasTable, boolean hasFurnace) {
+            this.wanted = wanted;
             this.carried = carried;
             this.left = new HashMap<>(carried);
             this.hasTable = hasTable;
             this.hasFurnace = hasFurnace;
+            this.ovens = hasFurnace ? 1 : 0;
             // Never use up what is to be made: one that is carried already must not go into a new one.
-            left.remove(goal);
-            involve(goal);
+            wanted.forEach(left::remove);
+            wanted.forEach(this::involve);
             fuels.forEach(f -> involve(f.item));
             involve(table);
             involve(furnace);
@@ -155,6 +200,14 @@ public final class SupplyPlanner<I> {
             List<Task<I>> tasks = new ArrayList<>();
             for (int i = 0; i < list.size(); i++) {
                 Making<I> making = list.get(i);
+                I towards = null;
+                for (int j = i; j < list.size() && towards == null; j++) {
+                    towards = list.get(j).wanted ? list.get(j).item : null;
+                }
+                if (towards != null && !towards.equals(goal)) {
+                    goal = towards;
+                    costs = null;
+                }
                 if (making.amount > MAX_AMOUNT) {
                     missing.put("a way to make it", 1);
                     return failed();
@@ -166,11 +219,28 @@ public final class SupplyPlanner<I> {
                 I input = null;
                 Fuel<I> fuel = null;
                 int burning = 0;
+                int used = 1;
+                Making<I> oven = null;
                 if (making.smelt) {
-                    if (!hasFurnace && !take(furnace)) {
-                        list.add(i, new Making<>(furnace, 1, false));
-                        return null;
+                    // More furnaces are only made when that is possible. One is a must.
+                    cost(furnace);
+                    int want = Math.max(1, world.furnaces(making.amount));
+                    int lacking = Math.max(want, 1) - ovens - left.getOrDefault(furnace, 0);
+                    if (want > 1 && lacking > 0 && fromScratch(furnace, lacking) > OVEN_WORK) {
+                        // Not worth going far for: the ones that are there will do.
+                        want = Math.max(1, ovens + left.getOrDefault(furnace, 0));
+                        lacking = want - ovens - left.getOrDefault(furnace, 0);
                     }
+                    if (lacking > 0 && (ovens + left.getOrDefault(furnace, 0) == 0 || want > 1)) {
+                        // Only once the tools are there for what goes into it: a better pickaxe gets the stone sooner.
+                        oven = new Making<>(furnace, lacking, false);
+                    }
+                    int placed = Math.min(left.getOrDefault(furnace, 0), Math.max(0, want - ovens));
+                    if (placed > 0) {
+                        use(furnace, placed);
+                    }
+                    ovens += placed;
+                    used = oven != null ? want : Math.max(1, Math.min(ovens, want));
                     hasFurnace = true;
                     input = input(making.item);
                     if (input == null) {
@@ -178,8 +248,8 @@ public final class SupplyPlanner<I> {
                     }
                     first = supply(input, making.amount);
                     if (first == null) {
-                        fuel = fuel(making.amount);
-                        burning = fuel == null ? 0 : amount(fuel, making.amount);
+                        fuel = fuel(making.amount, used);
+                        burning = fuel == null ? 0 : amount(fuel, making.amount, used);
                         if (fuel == null) {
                             missing.merge("fuel", 1, Integer::sum);
                             return failed();
@@ -213,20 +283,68 @@ public final class SupplyPlanner<I> {
                         first = new Making<>(tool, 1, false);
                     }
                 }
+                if (first == null) {
+                    first = oven;
+                }
                 if (first != null) {
-                    list.add(i, first);
+                    insert(list, i, first);
                     return null;
                 }
-                tasks.add(new Task<>(making.item, making.amount, input, fuel == null ? null : fuel.item, burning, gather));
+                tasks.add(new Task<>(making.item, making.amount, input, fuel == null ? null : fuel.item, burning, used, gather));
+                if (making.wanted) {
+                    // It is not there for anything that comes later.
+                    int rest = left.getOrDefault(making.item, 0) - making.amount;
+                    if (rest > 0) {
+                        left.put(making.item, rest);
+                    } else {
+                        left.remove(making.item);
+                    }
+                    costs = null;
+                    kept.merge(making.item, making.amount, Integer::sum);
+                }
             }
-            Map<I, Integer> used = new HashMap<>();
+            Map<I, Integer> gone = new HashMap<>();
             carried.forEach((item, count) -> {
-                int gone = count - left.getOrDefault(item, 0);
-                if (gone > 0 && !item.equals(goal)) {
-                    used.put(item, gone);
+                int less = count - left.getOrDefault(item, 0);
+                if (less > 0 && !wanted.contains(item)) {
+                    gone.put(item, less);
                 }
             });
-            return new Plan<>(tasks, Map.of(), used, left);
+            kept.forEach((item, count) -> left.merge(item, count, Integer::sum));
+            return new Plan<>(tasks, Map.of(), gone, left);
+        }
+
+        /** What was made because it was asked for. */
+        private final Map<I, Integer> kept = new HashMap<>();
+
+        /** Puts something before a place in the list, or adds it to the same thing if that is made earlier anyway. */
+        private void insert(List<Making<I>> list, int at, Making<I> first) {
+            for (int j = 0; j < at; j++) {
+                Making<I> earlier = list.get(j);
+                if (!earlier.wanted && earlier.item.equals(first.item) && earlier.smelt == first.smelt) {
+                    list.set(j, new Making<>(earlier.item, earlier.amount + first.amount, earlier.smelt));
+                    return;
+                }
+            }
+            list.add(at, first);
+        }
+
+        /** How much work one more of these is, going by what is carried in full and else by where its parts are found. */
+        private double fromScratch(I item, int count) {
+            double least = Double.POSITIVE_INFINITY;
+            for (Recipe<I> recipe : world.recipes(item)) {
+                double sum = 0;
+                for (Part<I> part : recipe.parts()) {
+                    double cheapest = Double.POSITIVE_INFINITY;
+                    for (I option : part.options()) {
+                        boolean carriesAll = left.getOrDefault(option, 0) >= recipe.parts().size() * count;
+                        cheapest = Math.min(cheapest, carriesAll ? 0 : world.cost(option));
+                    }
+                    sum += part.options().isEmpty() ? 0 : cheapest;
+                }
+                least = Math.min(least, sum);
+            }
+            return least;
         }
 
         private Plan<I> failed() {
@@ -272,15 +390,20 @@ public final class SupplyPlanner<I> {
             return best;
         }
 
-        private int amount(Fuel<I> fuel, int smelts) {
-            return (int) Math.ceil(smelts / fuel.smelts);
+        /** How much of it this takes when every furnace gets its own share. */
+        private int amount(Fuel<I> fuel, int smelts, int furnaces) {
+            int each = (smelts + furnaces - 1) / furnaces, sum = 0;
+            for (int rest = smelts; rest > 0; rest -= each) {
+                sum += (int) Math.ceil(Math.min(each, rest) / fuel.smelts);
+            }
+            return sum;
         }
 
-        private Fuel<I> fuel(int smelts) {
+        private Fuel<I> fuel(int smelts, int furnaces) {
             Fuel<I> best = null;
             double least = Double.POSITIVE_INFINITY;
             for (Fuel<I> fuel : fuels) {
-                int count = amount(fuel, smelts), have = left.getOrDefault(fuel.item, 0);
+                int count = amount(fuel, smelts, furnaces), have = left.getOrDefault(fuel.item, 0);
                 // More has to be got when there is too little, and what is carried says nothing about how.
                 double each = have >= count ? CARRIED : wayCost(fuel.item);
                 boolean roundabout = have < count && isSmelted(fuel.item);
@@ -299,9 +422,13 @@ public final class SupplyPlanner<I> {
                 use(item, count);
                 return null;
             }
+            // All that is carried goes into this, so it says nothing about how to get more: without this, nine carried ones
+            // made into a block and back would look like a cheap way to one more.
+            if (left.remove(item) != null) {
+                costs = null;
+            }
             if (isGathered(item)) {
                 gather.merge(item, lacking, Integer::sum);
-                left.remove(item);
                 costs = null;
                 return null;
             }
@@ -351,7 +478,19 @@ public final class SupplyPlanner<I> {
 
         private double cost(I item) {
             if (costs == null) {
-                costs = new HashMap<>();
+                // Every round begins like the one before, so most of these were worked out already.
+                Set<I> carried = new HashSet<>();
+                for (I i : involved) {
+                    if (left.getOrDefault(i, 0) > 0) {
+                        carried.add(i);
+                    }
+                }
+                List<Object> key = java.util.Arrays.asList(goal, involved.size(), carried);
+                costs = known.get(key);
+                if (costs != null) {
+                    return costs.getOrDefault(item, Double.POSITIVE_INFINITY);
+                }
+                known.put(key, costs = new HashMap<>());
                 boolean changed = true;
                 while (changed) {
                     changed = false;

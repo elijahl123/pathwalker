@@ -31,6 +31,9 @@ class SupplyPlannerTest {
             recipe(1, 1, "iron", 9, one("iron block")),
             recipe(3, 3, "iron block", 1, one("iron"), one("iron"), one("iron"), one("iron"), one("iron"), one("iron"),
                     one("iron"), one("iron"), one("iron")),
+            recipe(1, 1, "raw iron", 9, one("raw iron block")),
+            recipe(3, 3, "raw iron block", 1, one("raw iron"), one("raw iron"), one("raw iron"), one("raw iron"), one("raw iron"),
+                    one("raw iron"), one("raw iron"), one("raw iron"), one("raw iron")),
             recipe(3, 1, "gear", 1, one("part"), one("part"), one("part")),
             recipe(3, 1, "other gear", 1, one("part"), one("part"), one("part")),
             recipe(3, 3, "part", 1, one("scrap"), one("scrap"), one("scrap"), one("scrap"), one("scrap"), one("scrap"),
@@ -60,7 +63,15 @@ class SupplyPlannerTest {
     }
 
     private static Plan<String> plan(String item, int amount, Map<String, Integer> carried, Set<String> unavailable) {
+        return planner(carried, unavailable, 1).plan(item, amount, carried, false, false);
+    }
+
+    private static SupplyPlanner<String> planner(Map<String, Integer> carried, Set<String> unavailable, int ovens) {
         return new SupplyPlanner<>(new SupplyPlanner.World<String>() {
+            public int furnaces(int amount) {
+                return amount >= 12 ? ovens : 1;
+            }
+
             public Collection<Recipe<String>> recipes(String i) {
                 return RECIPES.stream().filter(r -> r.result().equals(i)).toList();
             }
@@ -83,8 +94,7 @@ class SupplyPlannerTest {
                 Set<String> have = new HashSet<>(carried.keySet());
                 return have.contains(TOOLS.get(i)) ? null : TOOLS.get(i);
             }
-        }, "table", "furnace", List.of(new Fuel<>("oak planks", 1.5), new Fuel<>("birch planks", 1.5), new Fuel<>("coal", 8)))
-                .plan(item, amount, carried, false, false);
+        }, "table", "furnace", List.of(new Fuel<>("oak planks", 1.5), new Fuel<>("birch planks", 1.5), new Fuel<>("coal", 8)));
     }
 
     private static List<String> made(Plan<String> plan) {
@@ -95,7 +105,7 @@ class SupplyPlannerTest {
         Plan<String> plan = plan("iron pickaxe", 1, Map.of());
         assertTrue(plan.isPossible(), plan.missing().toString());
         assertEquals("iron pickaxe", made(plan).get(made(plan).size() - 1));
-        List<String> order = List.of("table", "wooden pickaxe", "furnace", "stone pickaxe", "iron", "iron pickaxe");
+        List<String> order = List.of("table", "wooden pickaxe", "stone pickaxe", "furnace", "iron", "iron pickaxe");
         assertEquals(order, made(plan).stream().filter(order::contains).toList());
         assertEquals(3, plan.gather().get("raw iron"));
         assertEquals(11, plan.gather().get("cobble"));
@@ -163,6 +173,67 @@ class SupplyPlannerTest {
         Plan<String> plan = plan("stone", 640, Map.of("coal", 90, "furnace", 1, "wooden pickaxe", 1));
         assertEquals(80, plan.tasks().get(0).fuelAmount());
         assertEquals(Map.of("cobble", 640), plan.gather());
+    }
+
+    private static final List<SupplyPlanner.Want<String>> TWO_PICKAXES = List.of(new SupplyPlanner.Want<>("iron pickaxe", 1),
+            new SupplyPlanner.Want<>("iron block", 1));
+
+    @Test void plansSeveralThingsAsOne() {
+        Plan<String> plan = planner(Map.of(), Set.of(), 1).plan(TWO_PICKAXES, Map.of(), false, false);
+        assertTrue(plan.isPossible(), plan.missing().toString());
+        // One trip for all the iron, one table, one furnace, and the iron smelted in one go.
+        assertEquals(12, plan.gather().get("raw iron"));
+        assertEquals(1, made(plan).stream().filter("iron"::equals).count(), made(plan).toString());
+        assertEquals(1, made(plan).stream().filter("table"::equals).count());
+        assertEquals(1, made(plan).stream().filter("furnace"::equals).count());
+        Task<String> smelt = plan.tasks().get(made(plan).indexOf("iron"));
+        assertEquals(12, smelt.amount());
+        assertTrue(made(plan).indexOf("iron") < made(plan).indexOf("iron pickaxe"));
+        assertTrue(made(plan).contains("iron block"));
+    }
+
+    @Test void keepsWhatIsWantedForItself() {
+        // The block must not be taken apart again for the pickaxe.
+        Plan<String> plan = planner(Map.of(), Set.of(), 1).plan(List.of(new SupplyPlanner.Want<>("iron block", 1),
+                new SupplyPlanner.Want<>("iron pickaxe", 1)), Map.of(), false, false);
+        assertTrue(plan.isPossible(), plan.missing().toString());
+        assertEquals(12, plan.gather().get("raw iron"));
+    }
+
+    @Test void usesSeveralFurnacesForALot() {
+        Plan<String> plan = planner(Map.of(), Set.of(), 3).plan(TWO_PICKAXES, Map.of(), false, false);
+        assertTrue(plan.isPossible(), plan.missing().toString());
+        Task<String> smelt = plan.tasks().get(made(plan).indexOf("iron"));
+        assertEquals(3, smelt.furnaces());
+        // Eight for each furnace, three for the wooden pickaxe's successor.
+        assertEquals(27, plan.gather().get("cobble"));
+        // Each furnace burns for its own share: 4 items take 3 planks.
+        assertTrue(smelt.fuelAmount() >= 9, smelt.fuelAmount() + " fuel");
+    }
+
+    @Test void goesOnWhenThePickaxeBroke() {
+        Plan<String> plan = planner(Map.of(), Set.of(), 3).plan(TWO_PICKAXES, Map.of("raw iron", 11, "furnace", 3, "cobble", 54,
+                "oak planks", 27, "table", 1), false, false);
+        assertTrue(plan.isPossible(), plan.missing().toString());
+        assertEquals(Map.of("raw iron", 1), plan.gather());
+    }
+
+    @Test void goesOnWithTwoKindsOfPlanks() {
+        for (int birch = 0; birch <= 12; birch++) {
+            for (int oak = 0; oak <= 12; oak += 3) {
+                Map<String, Integer> carried = new java.util.HashMap<>(Map.of("raw iron", 11, "furnace", 3, "cobble", 54, "table", 1));
+                if (birch > 0) carried.put("birch planks", birch);
+                if (oak > 0) carried.put("oak planks", oak);
+                Plan<String> plan = planner(Map.of(), Set.of(), 3).plan(TWO_PICKAXES, carried, false, false);
+                assertTrue(plan.isPossible(), birch + " birch, " + oak + " oak: " + plan.missing());
+            }
+        }
+    }
+
+    @Test void staysWithOneFurnaceForALittle() {
+        Plan<String> plan = planner(Map.of(), Set.of(), 3).plan("iron pickaxe", 1, Map.of(), false, false);
+        assertEquals(1, plan.tasks().get(made(plan).indexOf("iron")).furnaces());
+        assertEquals(11, plan.gather().get("cobble"));
     }
 
     @Test void hasNoWayToMakeSomethingWithoutARecipe() {

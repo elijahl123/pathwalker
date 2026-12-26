@@ -41,6 +41,8 @@ public final class Config {
     public boolean countItems = true;
     /** Stop for as long as any screen is open, instead of only for those that need the player to stay. */
     public boolean pauseOnScreen = false;
+    /** Show the panel with the task, the step, what is next and how far along it is. Without it, steps go to the chat. */
+    public boolean hud = true;
     /** Keep away from monsters and spawners when that is no great detour. */
     public boolean avoid = true;
     /** Close doors and gates after going through. */

@@ -74,6 +74,11 @@ interface Job {
         return List.of();
     }
 
+    /** What comes after the work that is going on, such as "return to base", or null when nothing does or it is not known. */
+    default String after() {
+        return null;
+    }
+
     /** What the player calls it, such as "mining iron ore". */
     default String title() {
         return "the task";

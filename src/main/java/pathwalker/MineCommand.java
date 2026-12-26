@@ -39,8 +39,14 @@ final class MineCommand {
                          Waypoints waypoints) {
         MineCommand command = new MineCommand(config, walker, waypoints);
         dispatcher.register(literal("mine")
+                .executes(c -> GotoCommand.usage(c.getSource(), "What to mine, and how many to end up with? For example:",
+                        "/mine iron_ore 12  until you carry 12 raw iron",
+                        "/mine #logs 32 return home  any kind of log, then walk to the waypoint home",
+                        "/mine stop  take back control"))
                 .then(literal("stop").executes(c -> GotoCommand.stop(c, walker)))
                 .then(argument("block", new BlockArgument()).suggests(GotoCommand::suggestBlocks)
+                        .executes(c -> GotoCommand.fail(c.getSource(), "How many? Put the number after it, such as /mine "
+                                + c.getArgument("block", String.class).replace("minecraft:", "") + " 16."))
                         .then(argument("amount", IntegerArgument.integer(1))
                                 .executes(c -> command.mine(c, null, null))
                                 .then(literal("return").then(WaypointCommand.name(waypoints)
@@ -57,7 +63,7 @@ final class MineCommand {
         LocalPlayer player = source.getPlayer();
         String name = context.getArgument("block", String.class);
         if (player.isSpectator() || Boating.isStuckIn(player)) {
-            return fail(source, "I can't mine while you are spectating or riding something.");
+            return fail(source, "I can't mine while you are spectating or riding something. Get off or change the game mode first.");
         }
         if (!config.breaking || !player.mayBuild()) {
             return fail(source, config.breaking ? "You can't break blocks in this game mode."
@@ -88,7 +94,7 @@ final class MineCommand {
         }
         blocks.removeIf(b -> !Tools.canHarvest(player, b.defaultBlockState()));
         if (blocks.isEmpty()) {
-            return fail(source, "You don't have a tool that gets drops from " + name + ".");
+            return fail(source, "You don't have a tool that gets drops from " + name + ". Get the tool it takes first. For ore that is a better pickaxe, such as /craft iron_pickaxe.");
         }
         Target back = waypoint == null ? null : waypoint.target(home);
         walker.start(source.getClient(), new MiningJob(walker, config, waypoints, what, Set.copyOf(blocks), items,

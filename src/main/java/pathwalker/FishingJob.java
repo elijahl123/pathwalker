@@ -280,8 +280,8 @@ final class FishingJob extends HuntJob {
                     e -> e.tickCount <= CATCH_TICKS && e.position().closerThan(pulled, CATCH_RANGE))) {
                 if (flying.add(item)) {
                     caught++;
-                    client.gui.hud.setOverlayMessage(Component.literal("Caught " + item.getItem().getHoverName().getString() + " ("
-                            + caught + (amount > 0 ? " of " + amount : "") + ")"), false);
+                    Status.progress(client, "Caught " + item.getItem().getHoverName().getString() + " ("
+                            + caught + (amount > 0 ? " of " + amount : "") + ")");
                 }
             }
         }

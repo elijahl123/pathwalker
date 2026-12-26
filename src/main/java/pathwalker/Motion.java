@@ -17,6 +17,10 @@ final class Motion {
     private static final int MAX_TICKS = 60;
     /** The game scales the movement keys by this. */
     private static final double INPUT = 0.98;
+    /** How much further than worked out a landing may be and still be safe. */
+    private static final double SPARE = 0.15;
+    /** A fall of up to this many blocks does no harm. */
+    private static final double SAFE_FALL = 3;
 
     private final LocalPlayer player;
     private final double walkSpeed;
@@ -149,8 +153,17 @@ final class Motion {
         return ground && box.minY > lowest;
     }
 
-    /** Whether the player can stop here without sliding off an edge. */
+    /**
+     * Whether the player can stop here without sliding off an edge. Braking is counted on for low edges only: after a
+     * landing the player turns to the next step first, so where it goes down far, the landing has to hold without it and
+     * with a little to spare.
+     */
     boolean settles(double dx, double dz) {
+        return stops(dx, dz) && !slidesOff(dx, dz);
+    }
+
+    /** Whether the player can stop here by braking, as at the end of a leap. */
+    boolean stops(double dx, double dz) {
         Motion m = copy();
         for (int i = 0; i < 6; i++) {
             m.tick(m.speed.x * dx + m.speed.z * dz > 0.05 ? -1 : 0, false, dx, dz);
@@ -159,5 +172,23 @@ final class Motion {
             }
         }
         return true;
+    }
+
+    /** Whether the player, left to slide, would go over an edge that it is harmful to fall from. */
+    private boolean slidesOff(double dx, double dz) {
+        Motion sliding = copy();
+        sliding.box = sliding.box.move(dx * SPARE, 0, dz * SPARE);
+        for (int i = 0; i < 8; i++) {
+            sliding.tick(0, false, dx, dz);
+            if (!sliding.ground) {
+                return sliding.isHighUp();
+            }
+        }
+        return false;
+    }
+
+    /** Whether a fall from here would hurt, or end in something that is not ground. */
+    private boolean isHighUp() {
+        return player.level().noCollision(player, box.expandTowards(0, -SAFE_FALL, 0));
     }
 }

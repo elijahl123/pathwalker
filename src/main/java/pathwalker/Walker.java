@@ -219,6 +219,9 @@ final class Walker {
     /** Whether the player is to get off the horse. */
     private boolean dismounting;
     private Vec3 troublePlace = Vec3.ZERO;
+    /** Steps that failed again and again from the same spot. Forgotten with the next journey. */
+    private java.util.Set<Pos> shunned = java.util.Set.of();
+    private static final int SHUN_AFTER = 2;
     private int runs;
     /** The number of the latest one that is still going on or was the last to end. */
     private int run;
@@ -317,6 +320,9 @@ final class Walker {
     private void head(Minecraft client, Target next) {
         target = next;
         anchor = null;
+        if (client.player == null || !client.player.position().closerThan(troublePlace, 16)) {
+            shunned = java.util.Set.of();
+        }
         waited = 0;
         spending = false;
         boating.reset();
@@ -366,7 +372,7 @@ final class Walker {
         }
         finish(client);
         outcome = new Outcome(run, false, false, message);
-        say(client, message, ChatFormatting.YELLOW);
+        say(client, pathwalker.core.Advice.with(message, config.breaking, config.placing, config.maxRange), ChatFormatting.YELLOW);
         remind(client);
     }
 
@@ -448,7 +454,7 @@ final class Walker {
         return screen != null && job != null && job.isUsing(screen);
     }
 
-    private String title() {
+    String title() {
         return job != null ? job.title() : "the trip to " + target.name();
     }
 
@@ -479,6 +485,9 @@ final class Walker {
 
     /** Says something with a link that goes on with what was put off last. */
     private static void offer(Minecraft client, String message) {
+        if (heard != null) {
+            heard.accept(message);
+        }
         client.player.sendSystemMessage(Component.literal(message + " ").withStyle(ChatFormatting.YELLOW)
                 .append(Component.literal("[Go on]").withStyle(style -> style.withColor(ChatFormatting.GREEN).withUnderlined(true)
                         .withClickEvent(new ClickEvent.RunCommand("/resume")).withHoverEvent(new HoverEvent.ShowText(Component.literal("/resume"))))));
@@ -594,7 +603,37 @@ final class Walker {
         say(client, message, ChatFormatting.WHITE);
     }
 
+    /** For tests: gets every line that is said in the chat. */
+    static java.util.function.Consumer<String> heard;
+
+    /** What is going on, for tests and logs. */
+    /** The next steps of the path, for the tests' records. */
+    String ahead() {
+        return path == null ? "no path" : index + " " + path.steps().subList(Math.max(0, index - 1), Math.min(index + 3, path.steps().size()));
+    }
+
+    /** Where it is going right now, with how far that still is, or null when it stands and works. */
+    String heading() {
+        if (target == null) {
+            return null;
+        }
+        int left = path == null ? 0 : path.steps().size() - index;
+        return target.name() + (path == null ? ", finding a way" : left > 3 ? ", " + left + " blocks" : "");
+    }
+
+    /** What the job does after this, or null. */
+    String next() {
+        return job != null ? job.after() : null;
+    }
+
+    String trace() {
+        return (job != null ? job.title() : "-") + " > " + (target != null ? target.name() + (path == null ? " (thinking)" : "") : "-");
+    }
+
     static void say(Minecraft client, String message, ChatFormatting color) {
+        if (heard != null) {
+            heard.accept(message);
+        }
         if (client.player != null) {
             client.player.sendSystemMessage(Component.literal(message).withStyle(color));
         }
@@ -963,7 +1002,7 @@ final class Walker {
             return;
         }
         if (target.lookFurther(client)) {
-            client.gui.hud.setOverlayMessage(Component.literal(target.progress()), false);
+            Status.progress(client, target.progress());
             return;
         }
         if (target.failure() != null) {
@@ -1264,6 +1303,12 @@ final class Walker {
                 index + 1, path.steps().size(), path.steps().subList(index, Math.min(index + 2, path.steps().size())));
         // Trouble in different places is not the same as being stuck in one.
         failures = player.position().closerThan(troublePlace, 16) ? failures + 1 : 1;
+        if (failures >= SHUN_AFTER && player.position().closerThan(troublePlace, 1) && index < path.steps().size()) {
+            // The same step from the same spot again: whatever is wrong there, a good player would try another way.
+            java.util.Set<Pos> more = new java.util.HashSet<>(shunned);
+            more.add(path.steps().get(index).pos());
+            shunned = java.util.Set.copyOf(more);
+        }
         troublePlace = player.position();
         drop();
     }
@@ -1272,7 +1317,7 @@ final class Walker {
     private WorldView survey(LocalPlayer player, Target target) {
         // On a hunt there is no keeping away, and a short trip with a limit must not use that up on detours.
         risks = config.avoid && !(job instanceof HuntJob) && target.isWary() ? Risks.around(player) : Risks.NONE;
-        return look(player, target.keep()).avoiding(risks, level.getGameTime() < flowingUntil);
+        return look(player, target.keep()).avoiding(risks, level.getGameTime() < flowingUntil).shunning(shunned);
     }
 
     WorldView view() {
@@ -1890,6 +1935,11 @@ final class Walker {
     /** Where to click on a block with the eyes at this place, or null when it is out of sight or reach. */
     BlockHitResult aimAt(LocalPlayer player, Vec3 eye, BlockPos pos) {
         return aim(player, eye, pos, false);
+    }
+
+    /** Doors and gates not to close behind the player, since a building plan shows them open. */
+    void leaveOpen(java.util.Collection<BlockPos> doors) {
+        this.doors.leaveOpen(doors);
     }
 
     /** Right-clicks a block without turning to it, so that the player can keep going. False when it is out of sight or reach. */

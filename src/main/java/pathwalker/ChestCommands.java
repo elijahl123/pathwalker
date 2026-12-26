@@ -61,18 +61,27 @@ final class ChestCommands {
     }
 
     static Waypoints.Waypoint area(CommandContext<FabricClientCommandSource> context, Waypoints waypoints, String argument) {
-        FabricClientCommandSource source = context.getSource();
         Waypoints.Waypoint waypoint = WaypointCommand.find(context, waypoints, argument);
+        return waypoint == null ? null : area(context.getSource(), waypoint, StringArgument.getString(context, argument));
+    }
+
+    /** The same for a waypoint that is known by its name. */
+    static Waypoints.Waypoint area(FabricClientCommandSource source, Waypoints waypoints, String name) {
+        Waypoints.Waypoint waypoint = waypoints.here(source.getClient()).get(name);
         if (waypoint == null) {
+            fail(source, "There is no waypoint called " + name + ". Add it with /wp add " + name + ".");
             return null;
         }
+        return area(source, waypoint, name);
+    }
+
+    private static Waypoints.Waypoint area(FabricClientCommandSource source, Waypoints.Waypoint waypoint, String name) {
         LocalPlayer player = source.getPlayer();
         if (player.isSpectator() || Boating.isStuckIn(player)) {
             fail(source, "I can't use chests while you are spectating or riding something.");
             return null;
         }
         if (!waypoint.isProtecting()) {
-            String name = StringArgument.getString(context, argument);
             fail(source, "There is no protected area around " + name + ", so I don't know which chests and barrels to use. Set it with /wp protect "
                     + name + " 10, for example.");
             return null;

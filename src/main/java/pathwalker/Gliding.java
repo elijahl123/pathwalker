@@ -267,7 +267,7 @@ final class Gliding {
         holding = 0;
         weak = false;
         enter(Stage.JUMP);
-        client.gui.hud.setOverlayMessage(Component.literal("Flying with your elytra"), false);
+        Status.progress(client, "Flying with your elytra");
         PathwalkerClient.LOGGER.info("Taking off at {} with {} rockets, yaw {}, pitch {}, to {}", player.position(), rockets(player),
                 Math.round(yaw), Math.round(pitch), goal.place(Walker.feet(player)));
     }

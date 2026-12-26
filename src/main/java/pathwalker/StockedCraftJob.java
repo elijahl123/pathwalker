@@ -65,6 +65,14 @@ final class StockedCraftJob implements Job {
         this.depot = new Depot(walker);
     }
 
+    /** What to go on with once this is crafted, for a command that asks for several things. */
+    StockedCraftJob then(java.util.function.Supplier<Job> next) {
+        this.next = next;
+        return this;
+    }
+
+    private java.util.function.Supplier<Job> next;
+
     @Override
     public boolean worksBehindScreen() {
         return part == null ? !depot.isBusy() : part.worksBehindScreen();
@@ -161,6 +169,11 @@ final class StockedCraftJob implements Job {
         }
         if (made >= amount) {
             if (putBack(player)) {
+                return;
+            }
+            if (next != null) {
+                Walker.say(client, "Crafted " + made + " " + Recipes.name(item) + ".");
+                walker.start(client, next.get());
                 return;
             }
             walker.done(client, "Crafted " + made + " " + Recipes.name(item) + ".");
@@ -287,7 +300,7 @@ final class StockedCraftJob implements Job {
         if (way.take().isEmpty()) {
             return;
         }
-        Walker.say(client, "Taking " + SupplyJob.list(way.take()) + " out of the chests.");
+        Status.step(client, "Taking " + SupplyJob.list(way.take()) + " out of the chests");
         Map<Item, Integer> carried = CraftingJob.carried(player);
         taking = new LinkedHashMap<>(way.take());
         taking.replaceAll((i, more) -> more + carried.getOrDefault(i, 0));

@@ -28,6 +28,11 @@ final class FarmCommand {
                          Waypoints waypoints) {
         FarmCommand command = new FarmCommand(config, walker, waypoints);
         dispatcher.register(literal("farm")
+                .executes(c -> GotoCommand.usage(c.getSource(), "Which field? Name a waypoint in it. For example:",
+                        "/farm field  harvests and replants the protected area around the waypoint field",
+                        "/farm field 12  12 blocks around it instead",
+                        "/farm field return home  then walks to the waypoint home",
+                        "/farm stop  take back control"))
                 .then(literal("stop").executes(c -> GotoCommand.stop(c, walker)))
                 .then(WaypointCommand.name(waypoints)
                         .executes(c -> command.farm(c, 0, false))
@@ -49,7 +54,7 @@ final class FarmCommand {
             return 0;
         }
         if (player.isSpectator() || Boating.isStuckIn(player)) {
-            return fail(source, "I can't farm while you are spectating or riding something.");
+            return fail(source, "I can't farm while you are spectating or riding something. Get off or change the game mode first.");
         }
         if (!config.breaking || !player.mayBuild()) {
             return fail(source, config.breaking ? "You can't break blocks in this game mode."

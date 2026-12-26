@@ -47,7 +47,7 @@ final class FishCommand {
         FabricClientCommandSource source = context.getSource();
         LocalPlayer player = source.getPlayer();
         if (player.isSpectator() || Boating.isStuckIn(player)) {
-            return fail(source, "I can't fish while you are spectating or riding something.");
+            return fail(source, "I can't fish while you are spectating or riding something. Get off or change the game mode first.");
         }
         if (FishingJob.rod(player) < 0) {
             return fail(source, "I need a fishing rod. Get one with /craft fishing_rod.");
