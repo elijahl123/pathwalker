@@ -38,7 +38,7 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import pathwalker.Chests.Chest;
 
 /**
- * Remembers what is around the waypoints with a protected area: which chests there are and what was in them when they
+ * Remembers what is around the waypoints with a protected area: which chests and barrels there are and what was in them when they
  * were last closed, by the player or the mod, and where the crafting tables and furnaces are. Kept for every world in
  * config/pathwalker-stock.json.
  *
@@ -142,7 +142,7 @@ final class Stock {
         if (menu == null && clicked != null && player.containerMenu instanceof ChestMenu now && now.getStateId() != 0) {
             BlockPos pos = clicked;
             clicked = null;
-            if (Chests.isChest(client.level.getBlockState(pos)) && waypoints.protecting(client).stream().anyMatch(w -> isIn(w, pos))) {
+            if (Chests.isStorage(client.level.getBlockState(pos)) && waypoints.protecting(client).stream().anyMatch(w -> isIn(w, pos))) {
                 Chest chest = Chests.at(client.level, pos);
                 if (ChestJob.size(now) == chest.size()) {
                     open = chest;
@@ -210,7 +210,7 @@ final class Stock {
         }
         Set<Chest> chests = new HashSet<>();
         Set<BlockPos> tables = new HashSet<>(), furnaces = new HashSet<>();
-        BlockScan.scan(chunk, state -> state.is(Blocks.CRAFTING_TABLE) || state.is(Blocks.FURNACE) || Chests.isChest(state), p -> {
+        BlockScan.scan(chunk, state -> state.is(Blocks.CRAFTING_TABLE) || state.is(Blocks.FURNACE) || Chests.isStorage(state), p -> {
             BlockPos pos = new BlockPos(p.x(), p.y(), p.z());
             if (areas.stream().anyMatch(area -> isIn(area, pos))) {
                 BlockState state = level.getBlockState(pos);

@@ -279,6 +279,26 @@ final class BuildingJob implements Job {
     }
 
     @Override
+    public String title() {
+        return "building the starter home at " + name;
+    }
+
+    @Override
+    public boolean pause(Minecraft client, LocalPlayer player) {
+        return part == null ? jumping == 0 && depot.pause() : part.pause(client, player);
+    }
+
+    @Override
+    public void resume(Minecraft client, LocalPlayer player) {
+        depot.resume();
+        if (part != null) {
+            part.resume(client, player);
+        }
+        // The player looks somewhere else now.
+        aimed = null;
+    }
+
+    @Override
     public void close() {
         if (part != null) {
             part.close();
@@ -303,7 +323,7 @@ final class BuildingJob implements Job {
         if (depot.isBusy()) {
             walker.stay(client, player);
             if (!depot.work(client, player)) {
-                stop(client, "The chest was closed.");
+                stop(client, "The chest or barrel was closed.");
             }
             return;
         }
@@ -413,7 +433,7 @@ final class BuildingJob implements Job {
                 case FOUND -> {
                     depot.addStorage(storage.chests());
                     bench = storage.workshop().tables().stream().min(Comparator.comparingDouble(p -> p.distSqr(player.blockPosition()))).orElse(null);
-                    Walker.say(client, storage.chests().isEmpty() ? "There are no chests around " + storage.name() + "."
+                    Walker.say(client, storage.chests().isEmpty() ? "There are no chests or barrels around " + storage.name() + "."
                             : "Looking for materials in the chests around " + storage.name() + ".");
                     depot.look(() -> hasEverything(player));
                 }

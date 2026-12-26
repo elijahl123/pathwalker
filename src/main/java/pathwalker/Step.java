@@ -47,7 +47,7 @@ record Step(Action action, String what, int amount, List<Item> counting, String 
 
     enum Action {
         CHECK_CHESTS, TAKE, MINE, CRAFT, HUNT, FISH, GOTO_WAYPOINT, GOTO_BLOCK, GOTO_MOB, GOTO_STRUCTURE, GOTO_BIOME, GOTO_POSITION,
-        PUT_AWAY, SORT_CHESTS, BUILD_STARTER_HOME, BUILD_SCHEMATIC,
+        PUT_AWAY, SORT_CHESTS, FARM, BUILD_STARTER_HOME, BUILD_SCHEMATIC,
         OPEN, PUT_IN, TAKE_OUT, REPLACE, PLACE, BREAK, USE_BLOCK, USE_ON_MOB, USE_ITEM, EQUIP, TAKE_OFF, DROP, WAIT,
         /** Tells ChatGPT how things stand by then and asks how to go on. */
         DECIDE_NEXT;
@@ -109,7 +109,7 @@ record Step(Action action, String what, int amount, List<Item> counting, String 
         }, action == Action.TAKE || action == Action.MINE || action == Action.CRAFT ? counting(object) : List.of(), switch (action) {
             case CHECK_CHESTS, TAKE, PUT_AWAY, SORT_CHESTS -> waypoint(text(object, "waypoint"), client, waypoints, true);
             case CRAFT -> text(object, "waypoint").isEmpty() ? "" : waypoint(text(object, "waypoint"), client, waypoints, true);
-            case GOTO_WAYPOINT, BUILD_STARTER_HOME, BUILD_SCHEMATIC -> waypoint(text(object, "waypoint"), client, waypoints, false);
+            case GOTO_WAYPOINT, FARM, BUILD_STARTER_HOME, BUILD_SCHEMATIC -> waypoint(text(object, "waypoint"), client, waypoints, false);
             case OPEN, PUT_IN, TAKE_OUT, REPLACE, PLACE, BREAK, USE_BLOCK -> text(object, "waypoint").isEmpty() ? ""
                     : waypoint(text(object, "waypoint"), client, waypoints, false);
             default -> "";
@@ -132,7 +132,7 @@ record Step(Action action, String what, int amount, List<Item> counting, String 
             text = text(object, "what");
         }
         if (text.isEmpty()) {
-            return text(object, "at").isEmpty() && action != Action.BREAK && action != Action.USE_BLOCK ? "minecraft:chest" : "";
+            return text(object, "at").isEmpty() && action != Action.BREAK && action != Action.USE_BLOCK ? Site.STORAGE : "";
         }
         String name = text;
         return BlockMatcher.normalize(name).orElseThrow(() -> new Invalid("There is no block called " + shown(name) + "."));
@@ -260,6 +260,7 @@ record Step(Action action, String what, int amount, List<Item> counting, String 
             case GOTO_POSITION -> "goto " + (what.split(" ").length == 3 ? "pos " : "xz ") + what;
             case PUT_AWAY -> "putaway" + from;
             case SORT_CHESTS -> "sortchests" + from;
+            case FARM -> "farm" + from;
             case BUILD_STARTER_HOME -> "build starter_home" + from + stored;
             case BUILD_SCHEMATIC -> "build schematic " + BuildCommand.quoted(what) + from + stored;
             default -> null;
@@ -330,6 +331,7 @@ record Step(Action action, String what, int amount, List<Item> counting, String 
             case GOTO_BLOCK, GOTO_MOB, GOTO_STRUCTURE, GOTO_BIOME, GOTO_POSITION -> "Go to " + kind;
             case PUT_AWAY -> "Put everything but your hotbar into " + chests;
             case SORT_CHESTS -> "Sort " + chests;
+            case FARM -> "Harvest and replant the crops around " + waypoint;
             case BUILD_STARTER_HOME -> "Build a starter home at " + waypoint + stored;
             case BUILD_SCHEMATIC -> "Build " + what + " at " + waypoint + stored;
             case DECIDE_NEXT -> "Ask ChatGPT how to go on";

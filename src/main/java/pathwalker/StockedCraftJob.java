@@ -41,6 +41,8 @@ final class StockedCraftJob implements Job {
     private Map<Item, Integer> taking = Map.of();
     private final Set<Item> taken = new HashSet<>();
     private Map<Item, Integer> atStart;
+    /** The same when the player last took over for a while. */
+    private Map<Item, Integer> atPause = Map.of();
     private boolean puttingBack;
     private int made;
     /** How many to make with what was taken last, or 0. */
@@ -105,6 +107,34 @@ final class StockedCraftJob implements Job {
     }
 
     @Override
+    public String title() {
+        return "crafting " + Recipes.name(item);
+    }
+
+    @Override
+    public boolean pause(Minecraft client, LocalPlayer player) {
+        if (part == null ? !depot.pause() : !part.pause(client, player)) {
+            return false;
+        }
+        atPause = CraftingJob.carried(player);
+        return true;
+    }
+
+    @Override
+    public void resume(Minecraft client, LocalPlayer player) {
+        depot.resume();
+        if (part != null) {
+            part.resume(client, player);
+        }
+        if (atStart != null) {
+            // What the player got or used in the meantime has nothing to do with this.
+            Map<Item, Integer> now = CraftingJob.carried(player);
+            now.forEach((what, count) -> atStart.merge(what, count - atPause.getOrDefault(what, 0), Integer::sum));
+            atPause.forEach((what, count) -> atStart.computeIfPresent(what, (w, there) -> now.containsKey(w) ? there : Math.max(0, there - count)));
+        }
+    }
+
+    @Override
     public void close() {
         if (part != null) {
             part.close();
@@ -121,7 +151,7 @@ final class StockedCraftJob implements Job {
         if (depot.isBusy()) {
             walker.stay(client, player);
             if (!depot.work(client, player)) {
-                walker.handOver(client, "Stopped because the chest was closed.");
+                walker.handOver(client, "Stopped because the chest or barrel was closed.");
             }
             return;
         }
@@ -233,7 +263,7 @@ final class StockedCraftJob implements Job {
         if (!checked) {
             checked = true;
             if (depot.closed() > 0) {
-                Walker.say(client, "I couldn't open " + depot.closed() + (depot.closed() == 1 ? " chest." : " chests."));
+                Walker.say(client, "I couldn't open " + depot.closed() + (depot.closed() == 1 ? " chest or barrel." : " chests or barrels."));
             }
             if (way.problem() == null && !way.gather().isEmpty()) {
                 Walker.say(client, "The chests around " + name + " don't have everything. I'll get the rest: "

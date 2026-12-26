@@ -134,6 +134,32 @@ final class FishingJob extends HuntJob {
     }
 
     @Override
+    public String title() {
+        return "fishing";
+    }
+
+    @Override
+    public boolean pause(Minecraft client, LocalPlayer player) {
+        if (pulled != null) {
+            // The catch is on its way.
+            return false;
+        }
+        if (player.fishing != null && player.getMainHandItem().is(Items.FISHING_ROD)) {
+            use(client, player);
+            reeling = REEL_TICKS;
+        }
+        throwing = 0;
+        aimed = false;
+        return true;
+    }
+
+    @Override
+    public boolean needsPlace() {
+        // The water may be out of sight from anywhere else.
+        return true;
+    }
+
+    @Override
     boolean isEnough(LocalPlayer player) {
         return amount > 0 && caught >= amount && pulled == null;
     }

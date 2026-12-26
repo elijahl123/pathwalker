@@ -29,6 +29,7 @@ public final class PathwalkerClient implements ClientModInitializer {
         stock = new Stock(waypoints);
         walker = new Walker(config, waypoints);
         procedure = new Procedure(config, walker, waypoints, new Account(Account.FILE, Endpoints.OPENAI));
+        PauseCommand pause = new PauseCommand(walker, procedure);
         ClientCommandRegistrationCallback.EVENT.register(
                 (dispatcher, context) -> {
                     GotoCommand.register(dispatcher, config, walker, waypoints);
@@ -37,11 +38,13 @@ public final class PathwalkerClient implements ClientModInitializer {
                     BuildCommand.register(dispatcher, config, walker, waypoints);
                     HuntCommand.register(dispatcher, config, walker, waypoints);
                     FishCommand.register(dispatcher, config, walker, waypoints);
+                    FarmCommand.register(dispatcher, config, walker, waypoints);
                     ChestCommands.register(dispatcher, walker, waypoints);
                     GuardCommand.register(dispatcher, config);
                     ExposeCommand.register(dispatcher, exposer);
                     ProcedureCommand.register(dispatcher, config, procedure);
                     WaypointCommand.register(dispatcher, walker, waypoints);
+                    pause.register(dispatcher);
                 });
         UseBlockCallback.EVENT.register((player, level, hand, hit) -> {
             if (level.isClientSide()) {
@@ -58,6 +61,7 @@ public final class PathwalkerClient implements ClientModInitializer {
         ClientTickEvents.START_CLIENT_TICK.register(stock::tick);
         ClientTickEvents.START_CLIENT_TICK.register(new Deaths(walker, waypoints)::tick);
         ClientTickEvents.START_CLIENT_TICK.register(walker::tick);
+        ClientTickEvents.START_CLIENT_TICK.register(pause::tick);
         ClientTickEvents.START_CLIENT_TICK.register(procedure::tick);
         ClientTickEvents.START_CLIENT_TICK.register(exposer::tick);
     }

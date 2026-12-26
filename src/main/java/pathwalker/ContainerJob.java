@@ -39,6 +39,7 @@ import net.minecraft.world.phys.Vec3;
 
 /** Opens a chest, furnace or anything else that holds items, and puts things in, takes them out or replaces them. */
 final class ContainerJob extends SiteJob {
+    private static final String CHEST = "minecraft:chest";
     private static final int STORAGE_SLOTS = 36;
     private static final int OPEN_TICKS = 40;
     /** Lets the server's answer arrive before the next click. */
@@ -55,6 +56,8 @@ final class ContainerJob extends SiteJob {
     private final String slot;
     private final Item old;
     private final boolean leaveOpen;
+    /** Whether barrels only come after the chests. */
+    private final boolean chestFirst;
 
     private boolean opening;
     private boolean open;
@@ -75,7 +78,9 @@ final class ContainerJob extends SiteJob {
      * @param leaveOpen whether to leave it open for the player in the end
      */
     ContainerJob(Walker walker, Site site, Act act, Item item, int amount, String slot, Item old, boolean leaveOpen) {
-        super(walker, site);
+        // What somebody calls a chest may well be a barrel.
+        super(walker, site.block().equals(CHEST) ? new Site(Site.STORAGE, site.at(), site.name(), site.area()) : site);
+        this.chestFirst = site.block().equals(CHEST);
         this.act = act;
         this.item = item;
         this.amount = amount;
@@ -92,6 +97,12 @@ final class ContainerJob extends SiteJob {
     @Override
     public boolean isUsing(Screen screen) {
         return (open || opening) && screen instanceof AbstractContainerScreen && !(screen instanceof InventoryScreen);
+    }
+
+    @Override
+    public boolean pause(Minecraft client, LocalPlayer player) {
+        // It doesn't take long, and must not be done twice.
+        return !open && !opening;
     }
 
     @Override
@@ -134,11 +145,14 @@ final class ContainerJob extends SiteJob {
         if (all.isEmpty()) {
             walker.stop(client, "A " + site.kind() + " can't be opened.");
         }
+        if (chestFirst) {
+            all.sort(Comparator.comparing(p -> Chests.isBarrel(level.getBlockState(p))));
+        }
         Item wanted = act == Act.REPLACE ? old : act == Act.PUT_IN ? null : item;
         if (wanted != null) {
             // First those that had it the last time, then those that nobody has looked into.
             all.sort(Comparator.comparingInt(p -> {
-                if (!Chests.isChest(level.getBlockState(p))) {
+                if (!Chests.isStorage(level.getBlockState(p))) {
                     return 1;
                 }
                 List<ItemStack> contents = PathwalkerClient.stock.contents(Chests.at(level, p));
@@ -149,12 +163,18 @@ final class ContainerJob extends SiteJob {
     }
 
     private static List<BlockPos> halves(Level level, BlockPos pos) {
-        return Chests.isChest(level.getBlockState(pos)) ? Chests.at(level, pos).halves() : List.of(pos);
+        return Chests.isStorage(level.getBlockState(pos)) ? Chests.at(level, pos).halves() : List.of(pos);
     }
 
     @Override
     boolean canDo(LocalPlayer player, Vec3 eye, AABB body, boolean now) {
         return halves(player.level(), current).stream().anyMatch(p -> walker.canUse(player, eye, p));
+    }
+
+    /** What the player calls the current one. */
+    private String kind() {
+        BlockState state = Minecraft.getInstance().level.getBlockState(current);
+        return !site.block().equals(Site.STORAGE) ? site.kind() : Chests.isBarrel(state) ? "barrel" : "chest";
     }
 
     // Working
@@ -165,7 +185,7 @@ final class ContainerJob extends SiteJob {
         if (open) {
             if (menu == player.inventoryMenu) {
                 open = false;
-                walker.handOver(client, "Stopped because the " + site.kind() + " was closed.");
+                walker.handOver(client, "Stopped because the " + kind() + " was closed.");
                 return;
             }
             pause = PAUSE_TICKS;
@@ -194,7 +214,7 @@ final class ContainerJob extends SiteJob {
             opening = false;
             if (act != Act.OPEN && !isStorage(menu)) {
                 player.closeContainer();
-                walker.stop(client, "Nothing can be kept in a " + site.kind() + ".");
+                walker.stop(client, "Nothing can be kept in a " + kind() + ".");
                 return;
             }
             open = true;
@@ -203,7 +223,7 @@ final class ContainerJob extends SiteJob {
             pause = PAUSE_TICKS;
         } else if (--timer <= 0) {
             opening = false;
-            leave(player, "The " + site.kind() + " at " + Site.place(current) + " doesn't open.");
+            leave(player, "The " + kind() + " at " + Site.place(current) + " doesn't open.");
         }
     }
 
@@ -223,7 +243,7 @@ final class ContainerJob extends SiteJob {
     }
 
     private String place() {
-        return "the " + site.kind() + " at " + Site.place(current);
+        return "the " + kind() + " at " + Site.place(current);
     }
 
     private void look(Minecraft client, LocalPlayer player, AbstractContainerMenu menu) {
@@ -360,7 +380,7 @@ final class ContainerJob extends SiteJob {
     }
 
     private String noSlot() {
-        return "The " + site.kind() + " has no slot " + slot + ".";
+        return "The " + kind() + " has no slot " + slot + ".";
     }
 
     private static String describe(Slot s) {
@@ -402,7 +422,7 @@ final class ContainerJob extends SiteJob {
     }
 
     private String taken(LocalPlayer player) {
-        return "Took " + moved + " " + (item == null ? "items" : Recipes.name(item)) + " out of the " + site.kind() + ".";
+        return "Took " + moved + " " + (item == null ? "items" : Recipes.name(item)) + " out of the " + kind() + ".";
     }
 
     private void replace(Minecraft client, LocalPlayer player, AbstractContainerMenu menu) {

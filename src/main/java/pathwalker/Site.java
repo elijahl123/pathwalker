@@ -23,6 +23,8 @@ import pathwalker.core.Pos;
  * @param area  that waypoint, or null
  */
 record Site(String block, BlockPos at, String name, Waypoints.Waypoint area) {
+    /** Stands for the kinds of blocks that things are kept in, where the player didn't say which. */
+    static final String STORAGE = "#pathwalker:storage";
     /** How far away the nearest one may be. */
     static final int RANGE = 64;
     private static final int FAR = 24;
@@ -32,7 +34,7 @@ record Site(String block, BlockPos at, String name, Waypoints.Waypoint area) {
 
     /** What the player calls it. */
     String kind() {
-        return block.isEmpty() ? "block" : block.replaceFirst("^#?[a-z0-9_.-]+:", "").replace('_', ' ');
+        return block.isEmpty() ? "block" : block.equals(STORAGE) ? "chest or barrel" : block.replaceFirst("^#?[a-z0-9_.-]+:", "").replace('_', ' ');
     }
 
     /** The same with where it is. */
@@ -72,6 +74,9 @@ record Site(String block, BlockPos at, String name, Waypoints.Waypoint area) {
     Predicate<BlockState> matcher() {
         if (block.isEmpty()) {
             return state -> !state.isAir();
+        }
+        if (block.equals(STORAGE)) {
+            return Chests::isStorage;
         }
         Predicate<BlockState> kind = BlockMatcher.matcher(block);
         // Those of copper are chests too.

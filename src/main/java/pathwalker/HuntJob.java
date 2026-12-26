@@ -221,6 +221,16 @@ class HuntJob implements Job {
     }
 
     @Override
+    public String title() {
+        return "hunting " + name;
+    }
+
+    @Override
+    public boolean needsPlace() {
+        return false;
+    }
+
+    @Override
     public void close() { }
 
     @Override

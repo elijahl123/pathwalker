@@ -62,6 +62,16 @@ final class MobJob implements Job {
     }
 
     @Override
+    public String title() {
+        return "what I do with " + name;
+    }
+
+    @Override
+    public boolean pause(Minecraft client, LocalPlayer player) {
+        return !clicked;
+    }
+
+    @Override
     public void close() { }
 
     private boolean isFitting(Entity e) {

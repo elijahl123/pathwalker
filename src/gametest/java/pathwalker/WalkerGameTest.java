@@ -2,6 +2,7 @@ package pathwalker;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.suggestion.Suggestion;
 import java.awt.image.BufferedImage;
@@ -13,14 +14,15 @@ import java.security.GeneralSecurityException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
 import javax.imageio.ImageIO;
 import net.fabricmc.fabric.api.client.gametest.v1.FabricClientGameTest;
 import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
@@ -47,10 +49,12 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -68,6 +72,8 @@ public class WalkerGameTest implements FabricClientGameTest {
     private static final String ONLY = System.getProperty("pathwalker.scenario", "");
     private static final List<String> PLACES = List.of("structure village", "structure mineshaft", "structure stronghold",
             "structure shipwreck", "biome beach", "biome lush_caves", "biome river");
+    /** After how many ticks to pause a task again and again, or 0. For trying it with tests that are about something else. */
+    private static final int PAUSES = Integer.getInteger("pathwalker.pauses", 0);
     private static final boolean PHOTOS = Boolean.getBoolean("pathwalker.photos");
 
     private ClientGameTestContext context;
@@ -84,6 +90,9 @@ public class WalkerGameTest implements FabricClientGameTest {
     private Runnable surprise;
     private int surpriseAt;
     private double nearestMob;
+    private int pauses = PAUSES;
+    /** Whether the player went away during the last pause. */
+    private boolean away;
     private int lastTicks;
     /** For how many ticks the player glided. */
     private int flown;
@@ -1300,6 +1309,7 @@ public class WalkerGameTest implements FabricClientGameTest {
         });
 
         procedures();
+        pausing();
         remembering();
 
         scenario("craft from chests at a waypoint", () -> {
@@ -1952,6 +1962,67 @@ public class WalkerGameTest implements FabricClientGameTest {
             command("wp remove depot");
         });
 
+        scenario("puts away into barrels", () -> {
+            depot("puts-away-barrels");
+            barrels();
+            store(6, 1, -5, 3, "cobblestone", 40);
+            store(0, 3, 6, 0, "oak_log", 1);
+            String[] things = {"cobblestone 64", "oak_log 30", "diamond 3", "cobblestone 20"};
+            for (int i = 0; i < things.length; i++) {
+                server("item replace entity @p inventory." + i * 3 + " with minecraft:" + things[i]);
+            }
+            go("puts away into barrels", "putaway depot", 900);
+            context.waitTicks(10);
+            check("cobblestone is in its barrel " + stored(6, 1, -5), stored(6, 1, -5).getOrDefault("cobblestone", 0) == 124);
+            check("logs are in their barrel " + stored(0, 3, 6), stored(0, 3, 6).getOrDefault("oak_log", 0) == 31);
+            check("it is all there " + storedInDepot(), storedInDepot().equals(Map.of("cobblestone", 124, "oak_log", 31, "diamond", 3)) && filled() == 0);
+            check("the shulker box is empty", stored(4, 1, 7).isEmpty());
+            inStep("puts away into barrels");
+            command("wp remove depot");
+        });
+
+        scenario("sorts chests and barrels", () -> {
+            depot("sorts-barrels");
+            barrels();
+            Map<String, Integer> all = mess(110);
+            go("sorts chests and barrels", "sortchests depot", 3000);
+            sorted("sorts chests and barrels", all);
+            inStep("sorts chests and barrels");
+            check("knows that they are sorted", opened("sort barrels again", "sortchests depot", 600) == 0);
+            command("wp remove depot");
+        });
+
+        scenario("a wall of barrels", () -> {
+            fill(-14, 1, 6, 14, 5, 6, "stone");
+            for (int y = 1; y <= 4; y++) {
+                for (int x = -4; x <= 3; x++) {
+                    server("setblock " + x + " " + (Y + y) + " 5 minecraft:barrel[facing=" + (x % 2 == 0 ? "north" : "up") + "]");
+                    store(x, y, 5, (3 * y + x + 40) % 27, "bread", y);
+                }
+            }
+            // One in the floor.
+            server("setblock 3 100 0 minecraft:barrel[facing=up]");
+            store(3, 0, 0, 5, "stick", 7);
+            command("wp add depot 0 101 0");
+            command("wp protect depot 8");
+            check("each on its own", context.computeOnClient(c ->
+                    Chests.find(c.level, c.player, PathwalkerClient.waypoints.here(c).get("depot")).size() == 33));
+            go("a wall of barrels", "sortchests depot", 6000);
+            context.waitTicks(10);
+            Map<String, Integer> first = new TreeMap<>(stored(3, 0, 0));
+            int holding = first.isEmpty() ? 0 : 1;
+            for (int y = 1; y <= 4; y++) {
+                for (int x = -4; x <= 3; x++) {
+                    Map<String, Integer> there = stored(x, y, 5);
+                    holding += there.isEmpty() ? 0 : 1;
+                    there.forEach((kind, count) -> first.merge(kind, count, Integer::sum));
+                }
+            }
+            check("all in one barrel, " + holding + " " + first, holding == 1 && first.equals(Map.of("bread", 80, "stick", 7)));
+            fill(3, 0, 0, 3, 0, 0, "bedrock");
+            command("wp remove depot");
+        });
+
         scenario("a wall of chests", () -> {
             fill(-14, 1, 6, 14, 5, 6, "stone");
             for (int y = 1; y <= 4; y++) {
@@ -2367,7 +2438,8 @@ public class WalkerGameTest implements FabricClientGameTest {
                     .box(0, 3, 0, 4, 3, 4, "oak_slab[type=bottom]").box(2, 0, 4, 2, 1, 4, "air").at(1, 0, 1, "glowstone");
             shed.blocks.values().removeIf(BlockState::isAir);
             SchematicFiles.write("test/shed.schem", shed);
-            server("setblock 10 101 10 minecraft:chest");
+            server("setblock 10 101 10 minecraft:barrel[facing=up]");
+            server("setblock 10 102 10 minecraft:stone");
             server("setblock -10 101 9 minecraft:chest[facing=north,type=left]");
             server("setblock -9 101 9 minecraft:chest[facing=north,type=right]");
             server("setblock 13 101 -13 minecraft:chest");
@@ -2385,7 +2457,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             built("shed", shed, "test/shed.schem", 0, 0, 1, -5);
             check("diamonds stay " + stored(10, 1, 10), stored(10, 1, 10).getOrDefault("diamond", 0) == 5);
             check("chests outside the area are left alone", stored(13, 1, -13).equals(Map.of("bricks", 64)));
-            check("no chest of its own", blocks("chest", -14, 1, -14, 14, 5, 14) == 4);
+            check("no chest of its own", blocks("chest", -14, 1, -14, 14, 5, 14) == 3);
             command("wp protect home off");
         });
         SchematicFiles.Design mixed = new SchematicFiles.Design().box(0, 0, 0, 6, 0, 6, "stone_bricks").box(0, 1, 0, 6, 1, 0, "oak_planks")
@@ -2595,6 +2667,8 @@ public class WalkerGameTest implements FabricClientGameTest {
         scenario("storage for a starter home", () -> {
             meadow();
             storageArea();
+            server("setblock 48 101 -3 minecraft:barrel[facing=down]");
+            server("setblock 48 102 -3 minecraft:stone");
             // One log is lacking.
             server("place feature minecraft:oak 9 " + (Y + 1) + " 9");
             store(48, 1, 3, 0, "oak_log", 30);
@@ -2751,6 +2825,195 @@ public class WalkerGameTest implements FabricClientGameTest {
             go("schematic with something in the way", "build schematic \"test/block.nbt\" home", 100);
             block("it stands", 2, 2, -4, "gold_block");
             check("nothing was built", blocks("stone_bricks", -14, 1, -14, 14, 14, 14) == 0);
+        });
+
+        scenario("farm a field", () -> {
+            field();
+            command("wp add field 6 101 0");
+            command("wp protect field 6");
+            command("wp add base -9 101 9");
+            long wheat = blocks("wheat", 2, 1, -4, 10, 1, 4);
+            go("farm a field", "farm field return base", 6000);
+            at("farm a field", -9, Y + 1, 9);
+            fieldIsBack("the field", wheat);
+            check("harvested wheat " + carried("wheat") + ", carrots " + carried("carrot") + ", potatoes " + carried("potato") + ", beetroots "
+                    + carried("beetroot"), carried("wheat") == wheat - 9 && carried("carrot") >= 18 && carried("potato") >= 18 && carried("beetroot") == 9);
+            check("nothing is left on the ground, " + dropped(), dropped() == 0);
+            go("nothing is ripe yet", "farm field", 1000);
+            check("stays where it is", blocks("wheat", 2, 1, -4, 10, 1, 4) == wheat);
+            command("wp remove field");
+            command("wp remove base");
+            server("gamerule minecraft:random_tick_speed 3");
+        });
+
+        scenario("farm a fenced field from within a radius", () -> {
+            field();
+            fill(1, 1, -5, 11, 1, -5, "oak_fence");
+            fill(1, 1, 5, 11, 1, 5, "oak_fence");
+            fill(1, 1, -5, 1, 1, 5, "oak_fence");
+            fill(11, 1, -5, 11, 1, 5, "oak_fence");
+            fill(1, 1, 0, 1, 1, 0, "oak_fence_gate[facing=east]");
+            command("wp add field 6 101 0");
+            server("give @p minecraft:diamond_hoe[enchantments={\"minecraft:fortune\":3}]");
+            // Outside of the radius.
+            fill(-9, 0, -9, -9, 0, -9, "farmland[moisture=7]");
+            fill(-9, 1, -9, -9, 1, -9, "wheat[age=7]");
+            long fences = blocks("oak_fence", 1, 1, -5, 11, 1, 5), wheat = blocks("wheat", 2, 1, -4, 10, 1, 4);
+            go("farm a fenced field", "farm field 5", 6000);
+            fieldIsBack("the fenced field", wheat);
+            check("the fence is still there", blocks("oak_fence", 1, 1, -5, 11, 1, 5) == fences);
+            check("the hoe is not worn", context.computeOnClient(c -> c.player.getInventory().getNonEquipmentItems().stream()
+                    .anyMatch(s -> s.is(Items.DIAMOND_HOE) && s.getDamageValue() == 0)));
+            check("fortune gave more carrots, " + carried("carrot"), carried("carrot") > 45);
+            block("the wheat outside is still there", -9, 1, -9, "wheat}[age=7");
+            command("wp remove field");
+            server("gamerule minecraft:random_tick_speed 3");
+        });
+
+        scenario("farm all other kinds", () -> {
+            server("gamerule minecraft:random_tick_speed 0");
+            fill(-10, 0, -10, -6, 0, -8, "soul_sand");
+            fill(-10, 1, -10, -6, 1, -8, "nether_wart[age=3]");
+            fill(-10, 1, 6, -10, 4, 6, "jungle_log");
+            fill(-9, 2, 6, -9, 4, 6, "cocoa[age=2,facing=west]");
+            fill(-10, 2, 5, -10, 3, 5, "cocoa[age=2,facing=south]");
+            fill(-10, 4, 5, -10, 4, 5, "cocoa[age=1,facing=south]");
+            fill(0, 0, 8, 4, 0, 8, "grass_block");
+            fill(0, 1, 8, 4, 1, 8, "sweet_berry_bush[age=3]");
+            fill(8, 4, 8, 10, 4, 10, "stone");
+            fill(8, 3, 8, 10, 3, 10, "cave_vines[berries=true]");
+            fill(8, 0, -10, 12, 0, -10, "water");
+            fill(8, 0, -9, 12, 0, -9, "sand");
+            fill(8, 1, -9, 12, 3, -9, "sugar_cane");
+            fill(-2, 0, -10, 2, 0, -9, "farmland[moisture=7]");
+            fill(-2, 1, -9, -2, 1, -9, "melon");
+            fill(-2, 1, -10, -2, 1, -10, "attached_melon_stem[facing=south]");
+            fill(1, 1, -9, 1, 1, -9, "pumpkin");
+            fill(1, 1, -10, 1, 1, -10, "attached_pumpkin_stem[facing=south]");
+            fill(12, 1, 2, 12, 1, 2, "pumpkin");
+            fill(2, 1, -10, 2, 1, -10, "torchflower");
+            command("wp add farm 0 101 0");
+            go("farm all other kinds", "farm farm", 9000);
+            context.waitTicks(10);
+            check("nether wart is planted again, " + carried("nether_wart"), blocks("nether_wart", -10, 1, -10, -6, 1, -8) == 15 && carried("nether_wart") >= 15);
+            block("nether wart is young", -8, 1, -9, "nether_wart}[age=0");
+            check("cocoa is planted again, " + carried("cocoa_beans"), blocks("cocoa", -10, 2, 5, -9, 4, 6) == 6 && carried("cocoa_beans") >= 10);
+            block("unripe cocoa stays", -10, 4, 5, "cocoa}[age=1");
+            block("berries are picked", 2, 1, 8, "sweet_berry_bush}[age=1");
+            check("berries, " + carried("sweet_berries") + " and " + carried("glow_berries"), carried("sweet_berries") >= 10 && carried("glow_berries") == 9);
+            check("sugar cane grows again, " + carried("sugar_cane"), blocks("sugar_cane", 8, 1, -9, 12, 3, -9) == 5 && carried("sugar_cane") == 10);
+            check("melon and pumpkin", carried("melon_slice") >= 3 && carried("pumpkin") == 1);
+            check("stems stay", blocks("melon_stem", -2, 1, -10, -2, 1, -10) == 1 && blocks("pumpkin_stem", 1, 1, -10, 1, 1, -10) == 1);
+            block("the pumpkin without a stem stays", 12, 1, 2, "pumpkin}");
+            block("the torchflower stays", 2, 1, -10, "torchflower}");
+            command("wp remove farm");
+            server("gamerule minecraft:random_tick_speed 3");
+        });
+
+        scenario("farm with a full inventory", () -> {
+            field();
+            for (int i = 0; i < 35; i++) {
+                server("give @p minecraft:bedrock 64");
+            }
+            command("wp add field 6 101 0");
+            long wheat = blocks("wheat", 2, 1, -4, 10, 1, 4);
+            go("farm with a full inventory", "farm field", 4000);
+            check("still has the bedrock", carried("bedrock") == 35 * 64);
+            check("nothing is left on the ground, " + dropped(), dropped() == 0);
+            check("left the wheat or planted it again", blocks("wheat", 2, 1, -4, 10, 1, 4) == wheat);
+            check("farmland is whole", blocks("farmland", 2, 0, -4, 10, 0, 4) == 80);
+            command("wp remove field");
+            server("gamerule minecraft:random_tick_speed 3");
+        });
+
+        scenario("farm where there is nothing", () -> {
+            command("wp add field 6 101 0");
+            go("farm where there is nothing", "farm field", 500);
+            command("farm nowhere");
+            check("needs a waypoint", context.computeOnClient(c -> !PathwalkerClient.walker.active()));
+            command("goto protect add wheat");
+            field();
+            long wheat = blocks("wheat", 2, 1, -4, 10, 1, 4);
+            go("farm without the wheat", "farm field", 4000);
+            check("wheat is on the list to keep, " + carried("wheat") + " " + carried("carrot") + " " + blocks("wheat", 2, 1, -4, 10, 1, 4) + " " + wheat, carried("wheat") == 0 && carried("carrot") > 0 && blocks("wheat", 2, 1, -4, 10, 1, 4) == wheat);
+            command("goto protect remove wheat");
+            command("wp remove field");
+            server("gamerule minecraft:random_tick_speed 3");
+        });
+
+        scenario("farm on both sides of a channel", () -> {
+            server("gamerule minecraft:random_tick_speed 0");
+            server("kill @e[type=item]");
+            fill(-4, 0, 3, 4, 0, 11, "farmland[moisture=7]");
+            fill(0, 0, 3, 0, 0, 11, "water");
+            fill(-4, 1, 3, 4, 1, 11, "potatoes[age=7]");
+            fill(0, 1, 3, 0, 1, 11, "air");
+            fill(-5, 1, 2, 5, 2, 2, "bedrock");
+            fill(-5, 1, 12, 5, 2, 12, "bedrock");
+            fill(5, 1, 2, 5, 2, 12, "bedrock");
+            for (int i = 0; i < 6; i++) {
+                go("cross the channel", "goto pos " + (i % 2 == 0 ? 3 : -3) + " 101 " + (4 + i), 300);
+            }
+            context.waitTicks(5);
+            check("farmland is whole after crossing the channel, " + blocks("farmland", -4, 0, 3, 4, 0, 11), blocks("farmland", -4, 0, 3, 4, 0, 11) == 72);
+            command("wp add field 0 101 -5");
+            go("farm on both sides of a channel", "farm field", 6000);
+            context.waitTicks(10);
+            check("farmland on both sides is whole, " + blocks("farmland", -4, 0, 3, 4, 0, 11), blocks("farmland", -4, 0, 3, 4, 0, 11) == 72);
+            check("potatoes are planted again, " + blocks("potatoes", -4, 1, 3, 4, 1, 11), blocks("potatoes", -4, 1, 3, 4, 1, 11) == 72);
+            server("summon item 0.93 101 8.7 {Item:{id:\"minecraft:stick\",count:1}}");
+            server("tp @p -2.5 101 -6.5");
+            context.waitTicks(10);
+            command("wp add edge 1 101 8");
+            fill(3, 1, 8, 3, 1, 8, "potatoes[age=7]");
+            fill(1, 1, 8, 1, 1, 8, "potatoes[age=7]");
+            go("pick up from the edge of the channel", "farm edge 3", 2000);
+            check("picked up what lay on the edge", carried("stick") == 1);
+            command("wp remove edge");
+            check("nothing is left in the channel, " + dropped(), dropped() == 0);
+            command("wp remove field");
+            server("gamerule minecraft:random_tick_speed 3");
+        });
+
+        scenario("farm from far away", () -> {
+            field();
+            command("wp add field 6 101 0");
+            int view = context.computeOnClient(c -> c.options.renderDistance().get());
+            context.runOnClient(c -> c.options.renderDistance().set(5));
+            for (int x = 15; x < 160; x += 50) {
+                fill(x, 0, -2, x + 49, 0, 2, "bedrock");
+                fill(x, 1, -2, x + 49, 3, 2, "air");
+                server("tp @p " + (x + 45) + " 101 0.5");
+                context.waitTicks(40);
+            }
+            check("the field is out of sight", context.computeOnClient(c -> c.level.getChunkSource().getChunkNow(0, 0) == null));
+            command("wp add here");
+            go("farm from far away", "farm field return here", 6000);
+            check("is back where it started", context.computeOnClient(c -> c.player.getX()) > 155 && carried("wheat") == 27);
+            context.runOnClient(c -> c.options.renderDistance().set(view));
+            server("tp @p 0.5 101 0.5");
+            context.waitTicks(60);
+            fieldIsBack("the far field", 36);
+            fill(15, 0, -2, 164, 3, 2, "air");
+            command("wp remove field");
+            command("wp remove here");
+            server("gamerule minecraft:random_tick_speed 3");
+        });
+
+        scenario("walk over a field", () -> {
+            field();
+            fill(2, 1, -5, 10, 3, -5, "bedrock");
+            fill(2, 1, 5, 10, 3, 5, "bedrock");
+            fill(11, 1, -14, 11, 3, -5, "bedrock");
+            fill(1, 1, -14, 1, 3, -5, "bedrock");
+            fill(1, 1, 5, 1, 3, 14, "bedrock");
+            fill(11, 1, 5, 11, 3, 14, "bedrock");
+            for (int i = 0; i < 3; i++) {
+                go("walk over a field", "goto pos 13 101 " + (i - 1), 400);
+                go("walk back over a field", "goto pos -3 101 " + (1 - i), 400);
+            }
+            check("farmland is whole, " + blocks("farmland", 2, 0, -4, 10, 0, 4), blocks("farmland", 2, 0, -4, 10, 0, 4) == 80);
+            server("gamerule minecraft:random_tick_speed 3");
         });
 
         scenario("fish in a pond", () -> {
@@ -3121,7 +3384,8 @@ public class WalkerGameTest implements FabricClientGameTest {
             Commands.registerVanillaCommands(game, Commands.CommandSelection.ALL, Commands.createValidationContext());
             List<String> builtIn = game.getRoot().getChildren().stream().map(node -> node.getName()).toList();
             check("none of the " + builtIn.size() + " built-in commands has the same name",
-                    builtIn.contains("waypoint") && List.of("goto", "mine", "wp", "craft", "build", "hunt", "guard", "putaway", "sortchests").stream().noneMatch(builtIn::contains));
+                    builtIn.contains("waypoint") && List.of("goto", "mine", "wp", "craft", "build", "hunt", "guard", "putaway", "sortchests", "fish", "farm", "expose", "procedure", "pause",
+                            "resume").stream().noneMatch(builtIn::contains));
             for (String[] c : new String[][] {{"goto", "block", "waypoint"}, {"goto protect", "add"}, {"goto place", "add", "list"}, {"guard", "on", "off", "radius"},
                     {"mine", "stop", "minecraft:stone"}, {"craft", "stop", "minecraft:ladder"},
                     {"build", "stop", "starter_home", "schematic", "schematics", "materials"}, {"hunt", "stop", "minecraft:zombie"}, {"wp", "add", "remove", "list", "protect"}}) {
@@ -3606,6 +3870,24 @@ public class WalkerGameTest implements FabricClientGameTest {
             context.waitTicks(20);
             check("elytra is off after stopping", wears("iron_chestplate") && carried("elytra") == 1);
         });
+        scenario("elytra and a pause in the air", () -> {
+            server("item replace entity @p armor.chest with minecraft:iron_chestplate");
+            server("give @p minecraft:elytra");
+            server("give @p " + plain + " 16");
+            command("goto xz 600 0");
+            context.waitTicks(80);
+            command("pause");
+            context.waitTicks(2);
+            check("pauses in the air", pausedTitle() != null && wears("elytra") && context.computeOnClient(c -> c.player.isFallFlying()));
+            for (int i = 0; i < 15; i++) {
+                context.runOnClient(c -> c.player.setXRot(0));
+                context.waitTick();
+            }
+            check("the player glides on", pausedTitle() != null && context.computeOnClient(c -> c.player.isFallFlying()));
+            go("elytra after a pause in the air", "resume", 3000);
+            check("elytra after a pause arrived", context.computeOnClient(c -> c.player.getBlockX() == 600 && c.player.getBlockZ() == 0));
+            check("elytra is off after the pause", wears("iron_chestplate") && carried("elytra") == 1);
+        });
         scenario("elytra and a new trip in the air", () -> {
             server("item replace entity @p armor.chest with minecraft:iron_chestplate");
             server("give @p minecraft:elytra");
@@ -3899,6 +4181,8 @@ public class WalkerGameTest implements FabricClientGameTest {
         context.waitTicks(25);
         // Scenarios fill the same chests from the server, which nobody could remember.
         context.runOnClient(c -> PathwalkerClient.stock.clear());
+        // A pause that was not over when a scenario failed.
+        while (context.computeOnClient(c -> PathwalkerClient.walker.dropPaused())) { }
     }
 
     /** Runs a command and returns how many chests were opened for it. */
@@ -3974,6 +4258,54 @@ public class WalkerGameTest implements FabricClientGameTest {
             command("wp chests depot");
             command("wp chests depot forget");
             check("forgets", context.computeOnClient(c -> PathwalkerClient.stock.items(c, PathwalkerClient.waypoints.here(c).get("depot")).isEmpty()));
+            command("wp remove depot");
+        });
+
+        scenario("remember what is in the barrels", () -> {
+            depot("remember-barrels");
+            barrels();
+            store(6, 1, -5, 4, "iron_ingot", 10);
+            store(0, 3, 6, 2, "stick", 9);
+            fill(8, 1, 3, 8, 1, 3, "crafting_table");
+            server("tp @p -11.5 101 -11.5");
+            go("craft out of barrels", "craft iron_pickaxe depot", 1500);
+            check("made it out of barrels " + storedInDepot(), carried("iron_pickaxe") == 1 && storedInDepot().equals(Map.of("iron_ingot", 7, "stick", 7)));
+            go("look into all", "sortchests depot", 3000);
+            context.waitTicks(10);
+            context.runOnClient(c -> PathwalkerClient.stock.leave());
+            context.waitTicks(5);
+            server("tp @p -11.5 101 -11.5");
+            int opened = opened("craft out of barrels again", "craft iron_axe depot", 1500);
+            check("remembers the barrels between games, " + opened, opened <= 2 && carried("iron_axe") == 1);
+            // By hand, into the one with a stone on it.
+            server("item replace entity @p hotbar.5 with minecraft:emerald 4");
+            server("tp @p 6.5 101 -2.5");
+            context.waitTicks(5);
+            context.runOnClient(c -> {
+                BlockPos barrel = new BlockPos(6, 101, -5);
+                c.gameMode.useItemOn(c.player, InteractionHand.MAIN_HAND, new BlockHitResult(Vec3.atCenterOf(barrel), Direction.SOUTH, barrel, false));
+            });
+            context.waitTicks(10);
+            context.runOnClient(c -> c.gameMode.handleContainerInput(c.player.containerMenu.containerId, 59, 0,
+                    net.minecraft.world.inventory.ContainerInput.QUICK_MOVE, c.player));
+            context.waitTicks(5);
+            context.runOnClient(c -> c.player.closeContainer());
+            context.waitTicks(5);
+            String byHand = context.computeOnClient(c -> PathwalkerClient.stock.items(c, PathwalkerClient.waypoints.here(c).get("depot")).toString());
+            check("saw what was put into the barrel by hand, " + byHand, byHand.contains("merald=4") && carried("emerald") == 0);
+            command("wp chests depot");
+            command("wp chests depot forget");
+            // A hopper fills a barrel at any time.
+            server("setblock 6 102 -5 minecraft:hopper[facing=down]");
+            for (int[] chest : DEPOT) {
+                server("data modify block " + chest[0] + " " + (Y + chest[1]) + " " + chest[2] + " Items set value []");
+            }
+            store(0, 3, 6, 2, "stick", 9);
+            go("look at the barrel with a hopper", "sortchests depot", 3000);
+            server("item replace block 6 102 -5 container.0 with minecraft:iron_ingot 1");
+            context.waitTicks(60);
+            go("craft with what the hopper put into the barrel", "craft iron_shovel depot", 2000);
+            check("saw what the hopper put into the barrel", carried("iron_shovel") == 1);
             command("wp remove depot");
         });
 
@@ -4407,7 +4739,7 @@ public class WalkerGameTest implements FabricClientGameTest {
 
     /**
      * Five chests worth of room around a waypoint called depot: two small ones, a large one and one that is up high.
-     * Also containers that must be left alone: a trapped chest, a barrel and a chest outside the area.
+     * Also containers that must be left alone: a trapped chest, a shulker box and a chest outside the area.
      */
     private void depot(String name) {
         PathwalkerClient.LOGGER.info("Setting up a depot for {}", name);
@@ -4419,10 +4751,18 @@ public class WalkerGameTest implements FabricClientGameTest {
         server("setblock 0 103 6 minecraft:chest");
         // In the way of getting to these.
         server("setblock 3 101 7 minecraft:trapped_chest");
-        server("setblock 4 101 7 minecraft:barrel");
+        server("setblock 4 101 7 minecraft:shulker_box");
         server("setblock -10 101 10 minecraft:chest");
         command("wp add depot 5 101 0");
         command("wp protect depot 7");
+    }
+
+    /** Turns two of the small chests of the depot into barrels, one of them with a block on top that would keep a chest shut. */
+    private void barrels() {
+        server("setblock 6 101 -5 minecraft:barrel[facing=up]");
+        server("setblock 6 102 -5 minecraft:stone");
+        server("setblock 0 103 6 minecraft:barrel[facing=north]");
+        context.waitTicks(5);
     }
 
     private void store(int x, int y, int z, int slot, String item, int count) {
@@ -4632,21 +4972,70 @@ public class WalkerGameTest implements FabricClientGameTest {
         check(name + " was survived", lowestHealth > 6);
     }
 
+    /** Pauses what is going on, goes to a corner of the arena, does something there and lets it go on. */
+    private void takeOver() {
+        if (!context.computeOnClient(c -> PathwalkerClient.walker.active() && Riding.horse(c.player) == null && !c.player.isFallFlying())) {
+            return;
+        }
+        String before = context.computeOnClient(c -> PathwalkerClient.walker.pausedTitle());
+        command("pause");
+        boolean paused = context.computeOnClient(c -> PathwalkerClient.walker.pausedTitle()) != before;
+        for (int i = 0; i < 1000 && !paused && context.computeOnClient(c -> PathwalkerClient.walker.active() || PathwalkerClient.procedure.active()); i++) {
+            context.waitTick();
+            paused = context.computeOnClient(c -> PathwalkerClient.walker.pausedTitle()) != before;
+        }
+        if (!paused) {
+            // It was just over.
+            return;
+        }
+        String held = context.computeOnClient(c -> (PathwalkerClient.walker.active() ? "active " : "") + (c.gui.screen() != null ? c.gui.screen().getClass().getSimpleName() + " " : "")
+                + (c.player.containerMenu != c.player.inventoryMenu ? "container " : "") + (c.options.keyUp.isDown() ? "up " : "") + (c.options.keyAttack.isDown() ? "attack " : "")
+                + (c.options.keyUse.isDown() ? "use " : "") + (c.options.keyShift.isDown() ? "shift" : ""));
+        check("lets go of everything when paused " + held, held.isEmpty());
+        context.waitTicks(3);
+        String corner = context.computeOnClient(c -> {
+            for (int[] p : new int[][] {{-13, -13}, {13, 13}, {-13, 13}, {13, -13}, {0, 0}}) {
+                BlockPos feet = new BlockPos(p[0], Y + 1, p[1]);
+                if (c.level.getBlockState(feet).isAir() && c.level.getBlockState(feet.above()).isAir() && !c.level.getBlockState(feet.below()).isAir()) {
+                    return p[0] + 0.5 + " " + (Y + 1) + " " + (p[1] + 0.5);
+                }
+            }
+            return "";
+        });
+        // Every other time it stays where it is.
+        away = !away;
+        if (away && !corner.isEmpty()) {
+            server("tp @p " + corner);
+        }
+        context.waitTicks(8);
+        command("resume");
+        check("goes on after a pause", context.computeOnClient(c -> PathwalkerClient.walker.pausedTitle()) == before);
+    }
+
     private void run(String name, String command, int limit) {
         context.waitTicks(5);
         command(command);
         int ticks = 0;
         // Generating chunks takes real time, of which there is little in a tick here.
         long end = System.nanoTime() + limit * 50_000_000L;
+        int nextPause = pauses;
+        if (pauses > 0) {
+            // The way back takes time as well.
+            limit *= 4;
+        }
         lowestHealth = 20;
         lowestAir = 300;
         nearestMob = 1000;
-        while (context.computeOnClient(c -> PathwalkerClient.walker.active() || PathwalkerClient.procedure.active())) {
+        while (isBusy()) {
             boolean looking = context.computeOnClient(c -> PathwalkerClient.walker.looksForTarget());
             if (looking ? System.nanoTime() > end : ticks++ >= limit) {
                 break;
             }
             context.waitTick();
+            if (pauses > 0 && ticks >= nextPause && !context.computeOnClient(c -> PathwalkerClient.walker.isGoingBack())) {
+                takeOver();
+                nextPause = ticks + pauses;
+            }
             if (watch != null) {
                 watch.run();
             }
@@ -4671,11 +5060,294 @@ public class WalkerGameTest implements FabricClientGameTest {
         lastTicks = ticks;
         PathwalkerClient.LOGGER.info("SCENARIO {} took {} ticks, lowest health {}, lowest air {}", name, ticks,
                 lowestHealth, lowestAir);
-        if (context.computeOnClient(c -> PathwalkerClient.walker.active() || PathwalkerClient.procedure.active())) {
+        if (isBusy()) {
             photo(name.replace(' ', '-'));
             check(name + " finished in time at " + context.computeOnClient(c -> c.player.position()), false);
             command("goto stop");
         }
+    }
+
+    // Pausing
+
+    /** Starts something and lets this many ticks pass. */
+    private void begin(String command, int ticks) {
+        context.waitTicks(5);
+        command(command);
+        for (int i = 0; i < 2000 && !context.computeOnClient(c -> PathwalkerClient.walker.active()); i++) {
+            context.waitTick();
+        }
+        context.waitTicks(ticks);
+    }
+
+    /** Pauses what is going on, and waits until the player has control. */
+    private void pause(String name) {
+        command("pause");
+        waitForControl(name);
+    }
+
+    private void waitForControl(String name) {
+        int waited = 0;
+        while (waited < 400 && context.computeOnClient(c -> PathwalkerClient.walker.active())) {
+            context.waitTick();
+            waited++;
+        }
+        check(name + ": paused after " + waited + " ticks", context.computeOnClient(c -> !PathwalkerClient.walker.active()
+                && PathwalkerClient.walker.pausedTitle() != null && c.gui.screen() == null && c.player.containerMenu == c.player.inventoryMenu));
+    }
+
+    private boolean isBusy() {
+        return context.computeOnClient(c -> PathwalkerClient.walker.active() || PathwalkerClient.procedure.active() && !PathwalkerClient.procedure.isPaused());
+    }
+
+    private static int total(Map<String, Integer> all) {
+        return all.values().stream().mapToInt(i -> i).sum();
+    }
+
+    private String pausedTitle() {
+        return context.computeOnClient(c -> PathwalkerClient.walker.pausedTitle());
+    }
+
+    private void pausing() {
+        scenario("pause a trip", () -> {
+            command("resume");
+            command("pause");
+            check("there is nothing to pause", pausedTitle() == null && !context.computeOnClient(c -> PathwalkerClient.walker.active()));
+            begin("goto pos 12 101 12", 3);
+            pause("a trip");
+            double before = context.computeOnClient(c -> c.player.position().distanceTo(Vec3.atBottomCenterOf(new BlockPos(12, Y + 1, 12))));
+            context.waitTicks(20);
+            double x = context.computeOnClient(c -> c.player.getX());
+            context.waitTicks(20);
+            check("stands still", before > 3 && x == context.computeOnClient(c -> c.player.getX()));
+            context.runOnClient(c -> c.player.setYRot(90));
+            context.getInput().holdKeyFor(options -> options.keyUp, 15);
+            check("the player walks", context.computeOnClient(c -> c.player.getX()) < x - 1);
+            command("pause");
+            check("still the same pause", "the trip to 12 101 12".equals(pausedTitle()));
+            go("the rest of the trip", "resume", 300);
+            at("a trip with a pause", 12, Y + 1, 12);
+            command("resume");
+            check("nothing is left to do", pausedTitle() == null && !context.computeOnClient(c -> PathwalkerClient.walker.active()));
+        });
+
+        scenario("pause with the key", () -> {
+            begin("goto pos 12 101 12", 3);
+            context.getInput().pressKey(InputConstants.KEY_K);
+            waitForControl("the key");
+            context.setScreen(() -> new ChatScreen("", false));
+            context.getInput().pressKey(InputConstants.KEY_K);
+            context.waitTicks(3);
+            check("a k in the chat does nothing", !context.computeOnClient(c -> PathwalkerClient.walker.active()));
+            context.setScreen(() -> null);
+            context.getInput().pressKey(InputConstants.KEY_K);
+            context.waitTicks(3);
+            check("the key goes on", context.computeOnClient(c -> PathwalkerClient.walker.active()) && pausedTitle() == null);
+            context.setScreen(() -> new ChatScreen("", false));
+            context.getInput().pressKey(InputConstants.KEY_K);
+            context.waitTicks(3);
+            check("a k in the chat doesn't pause", pausedTitle() == null);
+            context.setScreen(() -> null);
+            command("goto stop");
+
+            depot("pause-key");
+            Map<String, Integer> all = mess(70);
+            command("sortchests depot");
+            for (int i = 0; i < 1000 && !(context.computeOnClient(c -> c.gui.screen()) instanceof ContainerScreen); i++) {
+                context.waitTick();
+            }
+            context.getInput().holdKeyFor(InputConstants.KEY_K, 3);
+            waitForControl("the key while a chest is open");
+            context.waitTicks(5);
+            check("it doesn't go on by itself", pausedTitle() != null);
+            context.getInput().pressKey(InputConstants.KEY_K);
+            go("sort after the key", "wp list", 3000);
+            sorted("sort after the key", all);
+            command("wp remove depot");
+        });
+
+        scenario("pause in the saddle", () -> {
+            fill(-14, 0, -14, 80, 0, 14, "bedrock");
+            mount("horse", 0.225, 0.7);
+            begin("goto pos 70 101 5", 30);
+            pause("a ride");
+            context.waitTicks(10);
+            check("still in the saddle", context.computeOnClient(c -> Riding.horse(c.player) != null && c.player.getX() < 40));
+            ride("on after a pause in the saddle", "resume", 70, 101, 5, 600);
+        });
+
+        scenario("pause in a boat", () -> {
+            lake();
+            server("give @p minecraft:oak_boat");
+            context.waitTicks(20);
+            command("goto pos 100 101 0");
+            for (int i = 0; i < 400 && context.computeOnClient(c -> c.player.getX() < 40); i++) {
+                context.waitTick();
+            }
+            pause("rowing");
+            context.waitTicks(20);
+            check("still in the boat", context.computeOnClient(c -> c.player.isPassenger()));
+            go("rowing on after a pause", "resume", 1500);
+            at("rowing on after a pause", 100, Y + 1, 0);
+            check("the boat is back, " + boats() + " left", carried("oak_boat") == 1 && boats() == 0);
+            dry();
+        });
+
+        scenario("pause to do something else", () -> {
+            fill(6, 1, 0, 7, 2, 1, "diamond_ore");
+            fill(-6, 1, 6, -6, 1, 8, "iron_ore");
+            server("give @p minecraft:iron_pickaxe");
+            begin("mine diamond_ore 8", 60);
+            pause("mining diamonds");
+            begin("mine iron_ore 3", 60);
+            pause("mining iron as well");
+            check("the last one comes first", "mining Raw Iron".equals(pausedTitle()));
+            go("a trip in between", "goto pos -12 101 -12", 400);
+            at("a trip in between", -12, Y + 1, -12);
+            check("both are still paused", "mining Raw Iron".equals(pausedTitle()) && carried("raw_iron") < 3 && carried("diamond") < 8);
+            go("first the iron", "resume", 600);
+            check("all of the iron, " + carried("raw_iron"), carried("raw_iron") == 3 && carried("diamond") < 8);
+            go("then the diamonds", "resume", 900);
+            check("all of the diamonds, " + carried("diamond"), carried("diamond") == 8 && pausedTitle() == null);
+        });
+
+        scenario("pause and stop", () -> {
+            begin("goto pos 12 101 12", 10);
+            pause("a trip to stop");
+            begin("goto pos -12 101 12", 10);
+            command("goto stop");
+            check("only the other trip was stopped", "the trip to 12 101 12".equals(pausedTitle()));
+            command("goto stop");
+            check("now nothing is paused", pausedTitle() == null);
+            command("resume");
+            context.waitTicks(3);
+            check("so there is nothing to go on with", !context.computeOnClient(c -> PathwalkerClient.walker.active()));
+        });
+
+        scenario("pause and use the furnace", () -> {
+            fill(4, 1, 0, 4, 1, 0, "furnace");
+            server("give @p minecraft:raw_iron 3");
+            server("give @p minecraft:coal 2");
+            begin("craft iron_ingot 3", 60);
+            pause("smelting");
+            server("item replace block 4 101 0 container.0 with minecraft:air");
+            server("item replace block 4 101 0 container.2 with minecraft:air");
+            server("clear @p minecraft:raw_iron");
+            server("clear @p minecraft:iron_ingot");
+            server("give @p minecraft:raw_iron 3");
+            context.waitTicks(10);
+            go("smelt after it was emptied", "resume", 1500);
+            check("three ingots all the same, " + carried("iron_ingot"), carried("iron_ingot") == 3);
+
+            server("clear @p");
+            server("give @p minecraft:raw_iron 3");
+            server("give @p minecraft:coal 2");
+            begin("craft iron_ingot 3", 60);
+            pause("smelting again");
+            server("tp @p -12.5 101 -12.5");
+            context.waitTicks(700);
+            go("fetch what was smelted meanwhile", "resume", 1500);
+            check("the furnace went on, " + lastTicks + " ticks", carried("iron_ingot") == 3 && lastTicks < 300);
+        });
+
+        scenario("pause and change the chests", () -> {
+            depot("pause-chests");
+            Map<String, Integer> all = mess(70);
+            begin("sortchests depot", 90);
+            pause("sorting");
+            context.waitTicks(10);
+            Map<String, Integer> now = storedInDepot();
+            int hands = context.computeOnClient(c -> IntStream.range(0, 36).map(i -> c.player.getInventory().getItem(i).getCount()).sum());
+            check("nothing is lost, " + hands + " in hand", total(all) == total(now) + hands);
+            server("clear @p");
+            context.waitTicks(10);
+            go("sort what is left", "resume", 3000);
+            sorted("sort what is left", now);
+            command("wp remove depot");
+        });
+
+        scenario("pause again and again", () -> {
+            pauses = 140;
+            try {
+                meadow();
+                giveHouse();
+                command("wp add home 2 101 -3");
+                go("a house with pauses", "build starter_home home", 5000);
+                house("with pauses", 2, 1, -3);
+                arena();
+                fill(6, 1, 0, 7, 2, 1, "diamond_ore");
+                server("give @p minecraft:iron_pickaxe");
+                go("mine with pauses", "mine diamond_ore 8", 1200);
+                check("eight diamonds, " + carried("diamond"), carried("diamond") == 8);
+                arena();
+                depot("pause-often");
+                Map<String, Integer> all = mess(70);
+                go("sort with pauses", "sortchests depot", 3000);
+                sorted("sort with pauses", all);
+                command("wp remove depot");
+            } finally {
+                pauses = PAUSES;
+            }
+        });
+
+        scenario("pause and leave the dimension", () -> {
+            server("execute in minecraft:the_nether run forceload add 0 0");
+            context.waitTicks(20);
+            server("execute in minecraft:the_nether run fill -2 200 -2 2 200 2 minecraft:stone");
+            begin("goto pos 12 101 12", 10);
+            pause("before the Nether");
+            // The screen that waits for the world only goes away once something has been drawn.
+            Drawing.enabled = true;
+            server("execute in minecraft:the_nether run tp @p 0.5 201 0.5");
+            context.waitTicks(20);
+            context.waitFor(c -> c.gui.screen() == null);
+            check("in the Nether", context.computeOnClient(c -> c.level.dimension() == Level.NETHER));
+            command("resume");
+            context.waitTicks(3);
+            check("doesn't go on there", !context.computeOnClient(c -> PathwalkerClient.walker.active()) && pausedTitle() != null);
+            server("execute in minecraft:overworld run tp @p -8.5 101 -8.5");
+            context.waitTicks(20);
+            context.waitFor(c -> c.gui.screen() == null);
+            Drawing.enabled = false;
+            go("on after the Nether", "resume", 400);
+            at("on after the Nether", 12, Y + 1, 12);
+            server("execute in minecraft:the_nether run forceload remove 0 0");
+        });
+
+        scenario("pause and die", () -> {
+            begin("goto pos 12 101 12", 10);
+            pause("before dying");
+            server("kill @p");
+            context.waitTicks(20);
+            Drawing.enabled = true;
+            context.runOnClient(c -> c.player.respawn());
+            context.waitTicks(5);
+            context.waitFor(c -> c.gui.screen() == null);
+            Drawing.enabled = false;
+            check("dying ends the pause", pausedTitle() == null);
+        });
+
+        scenario("pause a procedure", () -> withChatGpt(openai -> {
+            openai.answers.add(plan(step("goto_position", "11 101 11", ""), step("goto_position", "-11 101 -11", "")));
+            BlockPos start = context.computeOnClient(c -> c.player.blockPosition());
+            command("procedure walk around");
+            pause("a question");
+            context.waitTicks(100);
+            check("waits with the answer", context.computeOnClient(c -> PathwalkerClient.procedure.isPaused() && c.player.blockPosition().equals(start)));
+            begin("resume", 10);
+            pause("a step");
+            go("something else during a procedure", "goto pos 0 101 -12", 400);
+            at("something else during a procedure", 0, Y + 1, -12);
+            check("the procedure is still there", context.computeOnClient(c -> PathwalkerClient.procedure.isPaused()));
+            go("the rest of the procedure", "resume", 900);
+            at("the rest of the procedure", -11, Y + 1, -11);
+            check("asked once", openai.requests.size() == 1 && pausedTitle() == null);
+
+            openai.answers.add(plan(step("goto_position", "11 101 11", "")));
+            begin("procedure walk there", 10);
+            pause("another step");
+            command("procedure stop");
+            check("a paused procedure can be stopped", pausedTitle() == null && !context.computeOnClient(c -> PathwalkerClient.procedure.active()));
+        }));
     }
 
     // Procedures, with a stand-in for ChatGPT
@@ -4849,6 +5521,32 @@ public class WalkerGameTest implements FabricClientGameTest {
             command("wp remove depot");
         }));
 
+        scenario("procedure with chests and barrels", () -> withChatGpt(openai -> {
+            // The barrel is closer than the chest.
+            fill(3, 1, 0, 3, 1, 0, "barrel[facing=up]");
+            fill(3, 2, 0, 3, 2, 0, "stone");
+            fill(7, 1, 0, 7, 1, 0, "chest");
+            store(3, 1, 0, 0, "diamond", 3);
+            server("give @p minecraft:apple 5");
+            server("give @p minecraft:bread 5");
+            String chest = "\"block\":\"chest\"";
+            openai.answers.add(plan(step("put_in", "apple", "\"amount\":2"), step("put_in", "bread", "\"amount\":2," + chest),
+                    step("take_out", "diamond", "\"amount\":1," + chest)));
+            go("chests and barrels", "procedure put things somewhere", 2000);
+            check("the nearest one of both " + stored(3, 1, 0), stored(3, 1, 0).equals(Map.of("diamond", 2, "apple", 2)) && carried("diamond") == 1);
+            check("a chest is a chest " + stored(7, 1, 0), stored(7, 1, 0).equals(Map.of("bread", 2)) && openai.requests.size() == 1);
+            fill(7, 1, 0, 7, 1, 0, "air");
+            openai.answers.add(plan(step("break", "chest", "\"amount\":1")));
+            openai.answers.add(plan(step("open", null, chest)));
+            command("goto set containers false");
+            go("no chest to break", "procedure break the chest", 1000);
+            command("goto set containers true");
+            check("the barrel is no chest to break " + told(openai, 2), told(openai, 2).get("reason").getAsString().contains("There is no chest within")
+                    && blocks("barrel", 3, 1, 0, 3, 1, 0) == 1);
+            check("opened the barrel", context.computeOnClient(c -> c.player.containerMenu instanceof ChestMenu));
+            context.runOnClient(c -> c.player.closeContainer());
+        }));
+
         scenario("procedure with blocks", () -> withChatGpt(openai -> {
             command("wp add safe -9 101 -9");
             command("wp protect safe 2");
@@ -4978,6 +5676,17 @@ public class WalkerGameTest implements FabricClientGameTest {
             command("wp remove corner");
         }));
 
+        scenario("procedure with a field", () -> withChatGpt(openai -> {
+            field();
+            command("wp add field 6 101 0");
+            fill(-6, 1, 6, -6, 1, 6, "crafting_table");
+            openai.answers.add(plan(step("farm", null, "\"waypoint\":\"field\""), step("craft", "bread", "\"amount\":2")));
+            go("procedure with a field", "procedure make bread from my field", 8000);
+            check("baked bread, " + carried("bread"), carried("bread") == 2 && openai.requests.size() == 1);
+            command("wp remove field");
+            server("gamerule minecraft:random_tick_speed 3");
+        }));
+
         scenario("procedure that the player ends", () -> withChatGpt(openai -> {
             for (String end : List.of("procedure stop", "mine stop", "goto pos -5 101 0")) {
                 server("tp @p 0.5 101 0.5");
@@ -5045,6 +5754,46 @@ public class WalkerGameTest implements FabricClientGameTest {
             for (int slot = 0; slot < 36; slot++) {
                 var stack = c.player.getInventory().getItem(slot);
                 count += stack.getItem().toString().equals("minecraft:" + item) ? stack.getCount() : 0;
+            }
+            return count;
+        });
+    }
+
+    /** A field of 9 by 9 with water in the middle: wheat, of which a row isn't ripe, carrots, potatoes and beetroots. */
+    private void field() {
+        server("gamerule minecraft:random_tick_speed 0");
+        // What stood on the ground of the scenario before has fallen off.
+        server("kill @e[type=item]");
+        fill(2, 0, -4, 10, 0, 4, "farmland[moisture=7]");
+        fill(6, 0, 0, 6, 0, 0, "water");
+        fill(2, 1, -4, 10, 1, -1, "wheat[age=7]");
+        fill(2, 1, -2, 10, 1, -2, "wheat[age=3]");
+        fill(2, 1, 0, 10, 1, 1, "carrots[age=7]");
+        fill(2, 1, 2, 10, 1, 3, "potatoes[age=7]");
+        fill(2, 1, 4, 10, 1, 4, "beetroots[age=3]");
+        fill(6, 1, 0, 6, 1, 0, "air");
+        context.waitTicks(5);
+    }
+
+    private void fieldIsBack(String name, long wheat) {
+        context.waitTicks(10);
+        check(name + ": farmland is whole, " + blocks("farmland", 2, 0, -4, 10, 0, 4), blocks("farmland", 2, 0, -4, 10, 0, 4) == 80);
+        check(name + ": wheat is planted again, " + blocks("wheat", 2, 1, -4, 10, 1, 4), blocks("wheat", 2, 1, -4, 10, 1, 4) == wheat);
+        check(name + ": carrots, potatoes and beetroots too", blocks("carrots", 2, 1, 0, 10, 1, 1) == 17 && blocks("potatoes", 2, 1, 2, 10, 1, 3) == 18
+                && blocks("beetroots", 2, 1, 4, 10, 1, 4) == 9);
+        block(name + ": what is ripe was harvested", 9, 1, -4, "wheat}[age=0");
+        block(name + ": what isn't ripe stays", 9, 1, -2, "wheat}[age=3");
+    }
+
+    /** How many items lie around. */
+    private int dropped() {
+        return context.computeOnClient(c -> {
+            int count = 0;
+            for (var e : c.level.entitiesForRendering()) {
+                if (e.getType() == EntityTypes.ITEM) {
+                    PathwalkerClient.LOGGER.info("SCENARIO left {} at {}, {} ticks old", ((ItemEntity) e).getItem(), e.position(), e.tickCount);
+                    count++;
+                }
             }
             return count;
         });

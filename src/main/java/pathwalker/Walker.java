@@ -1,12 +1,15 @@
 package pathwalker;
 
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -19,7 +22,9 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.HoverEvent;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
 import net.minecraft.network.protocol.game.ServerboundPunchPacket;
@@ -87,6 +92,11 @@ final class Walker {
     private static final int FLOW_TICKS = 200;
     /** For how long the player has to be held up before jumping. */
     private static final int BLOCKED_TICKS = 6;
+    /** Jumping on a field ruins it, so this is only for when nothing else has helped. */
+    private static final int FIELD_BLOCKED_TICKS = 30;
+    private static final double GENTLE_DEPTH = 0.55;
+    /** The game lifts a player out of water at a speed of 0.3. */
+    private static final double LIFTED = 0.2;
     /** Roughly how far ahead a jump leads. */
     private static final int AIR_TICKS = 5;
     private static final int SHORT_FALL = 3;
@@ -115,6 +125,11 @@ final class Walker {
     private static final int EDGE_RETRY = 10;
     /** How far the player slides after letting go of the keys, in ticks of the current speed. */
     private static final double SLIDE = 2.2;
+    /** Further away than this from where a job was paused, the player first has to get near. */
+    private static final int FAR_BACK = 24;
+    /** The player first comes to a stop when a pause begins: how slow that is, and how long it may take. */
+    private static final double SLOW = 0.05;
+    private static final int BRAKE_TICKS = 10;
     private static final float TURN = 35;
     private static final float LOW_HEALTH = 6;
     /** Air is counted in ticks, from 300 when full. */
@@ -205,7 +220,26 @@ final class Walker {
     private boolean dismounting;
     private Vec3 troublePlace = Vec3.ZERO;
     private int runs;
+    /** The number of the latest one that is still going on or was the last to end. */
+    private int run;
     private Outcome outcome;
+
+    /**
+     * Something that the player has put off for a while.
+     *
+     * @param job    the job, or null for a single journey
+     * @param target where the player was heading, or null when at work. A procedure between two steps has neither
+     * @param place  where the player was
+     */
+    private record Paused(Job job, Target target, Pos place, String dimension, int run, String title) { }
+
+    /** The last one first. */
+    private final Deque<Paused> paused = new ArrayDeque<>();
+    /** Whether the player wants to take over as soon as that is possible. */
+    private boolean pausing;
+    private int braking;
+    /** Where the player has to get back to before the job goes on, or null. */
+    private Pos back;
 
     Walker(Config config, Waypoints waypoints) {
         this.config = config;
@@ -216,14 +250,14 @@ final class Walker {
     /**
      * How something ended that the player or a procedure started.
      *
-     * @param run    which one, counted by {@link #runs}
+     * @param run    which one, see {@link #runs}
      * @param handed whether the player has to take over, so that nothing may go on by itself
      */
     record Outcome(int run, boolean done, boolean handed, String message) { }
 
-    /** How many journeys and jobs have been started so far. */
+    /** The number of the latest journey or job. It changes when another one is started, and is the same again when one goes on after a pause. */
     int runs() {
-        return runs;
+        return run;
     }
 
     /** How the last one ended that came to an end of its own, or null. */
@@ -261,7 +295,8 @@ final class Walker {
         if (active()) {
             finish(client);
         }
-        runs++;
+        run = ++runs;
+        pausing = false;
         level = client.level;
         surfacing = false;
         gasping = false;
@@ -275,6 +310,11 @@ final class Walker {
 
     /** Sets off to a target, as part of the current job if there is one. */
     void travel(Minecraft client, Target next) {
+        back = null;
+        head(client, next);
+    }
+
+    private void head(Minecraft client, Target next) {
         target = next;
         anchor = null;
         waited = 0;
@@ -293,14 +333,18 @@ final class Walker {
     /** Ends everything after success. */
     void done(Minecraft client, String message) {
         finish(client);
-        outcome = new Outcome(runs, true, false, message);
+        outcome = new Outcome(run, true, false, message);
         say(client, message, ChatFormatting.GREEN);
+        remind(client);
     }
 
     /** The journey can't go on. A job may carry on with something else. */
     private void fail(Minecraft client, String message) {
         if (job == null) {
             stop(client, message);
+        } else if (back != null) {
+            // The job can go on from here just as well, or finds out that it can't.
+            endTrip(client);
         } else {
             endTrip(client);
             job.failed(message);
@@ -308,6 +352,7 @@ final class Walker {
     }
 
     private void endTrip(Minecraft client) {
+        back = null;
         target = null;
         goal = null;
         drop();
@@ -320,14 +365,15 @@ final class Walker {
             message += " You are still gliding, so you have to land yourself." + (gliding.isChanged() ? " I'll put back what you wore after that." : "");
         }
         finish(client);
-        outcome = new Outcome(runs, false, false, message);
+        outcome = new Outcome(run, false, false, message);
         say(client, message, ChatFormatting.YELLOW);
+        remind(client);
     }
 
     /** Ends everything because the player is in danger or has taken over. */
     void handOver(Minecraft client, String message) {
         stop(client, message);
-        outcome = new Outcome(runs, false, true, message);
+        outcome = new Outcome(run, false, true, message);
     }
 
     /** Plans again with the current settings. */
@@ -348,6 +394,7 @@ final class Walker {
         }
         job = null;
         target = null;
+        back = null;
         goal = null;
         view = null;
         drop();
@@ -358,6 +405,156 @@ final class Walker {
         eating.reset(client);
         level = null;
         release(client);
+    }
+
+    // Taking over for a while
+
+    /** Lets the player take over as soon as nothing is left halfway, which mostly is at once. */
+    void pause() {
+        pausing = active();
+    }
+
+    boolean isPausing() {
+        return pausing;
+    }
+
+    /** Whether this journey or job is put off. */
+    boolean isPaused(int number) {
+        return paused.stream().anyMatch(p -> p.run == number);
+    }
+
+    boolean isLastPaused(int number) {
+        return !paused.isEmpty() && paused.peek().run == number;
+    }
+
+    /** What was put off last, or null. */
+    String pausedTitle() {
+        return paused.isEmpty() ? null : paused.peek().title;
+    }
+
+    /** Whether the player is still on the way back to where the job was put off. */
+    boolean isGoingBack() {
+        return back != null;
+    }
+
+    /** Comes to a stop without slipping over an edge. */
+    private static void brake(Minecraft client) {
+        halt(client);
+        press(client.options.keyShift, true);
+    }
+
+    /** Whether a screen is showing that the current job has opened. */
+    boolean isUsing(Screen screen) {
+        return screen != null && job != null && job.isUsing(screen);
+    }
+
+    private String title() {
+        return job != null ? job.title() : "the trip to " + target.name();
+    }
+
+    /** Puts off the current journey or job, so that the player can do something else, even start another one. */
+    private void putOff(Minecraft client, LocalPlayer player) {
+        boolean flying = gliding.isAirborne();
+        // On the way back to a job, that is still where it goes on.
+        Paused now = new Paused(job, back != null ? null : target, back != null ? back : feet(player), Waypoints.currentDimension(client), run, title());
+        job = null;
+        target = null;
+        finish(client);
+        putOff(client, now, flying ? " You are still gliding, so you have to land yourself." : "");
+    }
+
+    /** Puts off what is not a journey or job at the moment: a procedure that waits for an answer. */
+    void putOff(Minecraft client, String title) {
+        putOff(client, new Paused(null, null, feet(client.player), Waypoints.currentDimension(client), run, title), "");
+    }
+
+    private void putOff(Minecraft client, Paused now, String more) {
+        paused.push(now);
+        pausing = false;
+        braking = 0;
+        // Whatever comes in between has nothing to do with it.
+        run = ++runs;
+        offer(client, "Paused " + now.title + ". You have control." + more + " Go on with /resume" + PauseCommand.keyText() + ".");
+    }
+
+    /** Says something with a link that goes on with what was put off last. */
+    private static void offer(Minecraft client, String message) {
+        client.player.sendSystemMessage(Component.literal(message + " ").withStyle(ChatFormatting.YELLOW)
+                .append(Component.literal("[Go on]").withStyle(style -> style.withColor(ChatFormatting.GREEN).withUnderlined(true)
+                        .withClickEvent(new ClickEvent.RunCommand("/resume")).withHoverEvent(new HoverEvent.ShowText(Component.literal("/resume"))))));
+    }
+
+    /** Once something else is over, the player may want to go on with what was put off. */
+    void remind(Minecraft client) {
+        if (!paused.isEmpty() && client.player != null && !(PathwalkerClient.procedure.active() && !PathwalkerClient.procedure.isPaused())) {
+            offer(client, "Still paused: " + paused.peek().title + ".");
+        }
+    }
+
+    /** Goes on with what was put off last. Says why that isn't possible, or returns null. */
+    String resume(Minecraft client) {
+        LocalPlayer player = client.player;
+        Paused next = paused.peek();
+        if (next == null) {
+            return "Nothing is paused.";
+        }
+        if (active()) {
+            return "I'm still busy with " + title() + ". Pause or stop that first.";
+        }
+        if (!next.dimension.equals(Waypoints.currentDimension(client))) {
+            return "I paused " + next.title + " in another dimension (" + next.dimension.replace("minecraft:", "") + "). Go back there first, or use /goto stop to drop it.";
+        }
+        if (player.isSpectator() || Boating.isStuckIn(player) && (next.job != null || Riding.horse(player) == null)) {
+            return "I can't go on while you are spectating or riding something.";
+        }
+        paused.pop();
+        prepare(client);
+        run = next.run;
+        say(client, "Going on with " + next.title + ".");
+        job = next.job;
+        view = look(player);
+        if (job != null) {
+            job.resume(client, player);
+        }
+        if (next.target != null) {
+            travel(client, next.target);
+        } else if (job != null && job.needsPlace() && !feet(player).equals(next.place)) {
+            back = next.place;
+            head(client, goBack(player));
+        }
+        return null;
+    }
+
+    private Target goBack(LocalPlayer player) {
+        Pos at = feet(player);
+        String name = "where I was";
+        return Math.hypot(back.x() - at.x(), back.z() - at.z()) > FAR_BACK ? new Target.Place(name, new Goal.Near(back, FAR_BACK / 2))
+                : new Target.Spot(name, new Goal.At(back));
+    }
+
+    /** Drops what was put off last. False when there is nothing. */
+    boolean dropPaused() {
+        if (paused.isEmpty()) {
+            return false;
+        }
+        close(paused.pop());
+        return true;
+    }
+
+    void dropPaused(int number) {
+        paused.stream().filter(p -> p.run == number).toList().forEach(p -> {
+            paused.remove(p);
+            close(p);
+        });
+    }
+
+    private static void close(Paused p) {
+        if (p.target != null) {
+            p.target.close();
+        }
+        if (p.job != null) {
+            p.job.close();
+        }
     }
 
     /** Whether the player had to leave a place to breathe elsewhere since this was last asked. */
@@ -406,6 +603,13 @@ final class Walker {
     void tick(Minecraft client) {
         LocalPlayer player = client.player;
         striking = false;
+        if (!paused.isEmpty() && (player == null || client.level == null || !player.isAlive())) {
+            if (player != null) {
+                say(client, "Not paused any more, because you died: " + paused.stream().map(Paused::title).collect(Collectors.joining(", ")) + ".",
+                        ChatFormatting.YELLOW);
+            }
+            while (dropPaused()) { }
+        }
         if (active()) {
             act(client);
         } else if (player != null && client.level != null && player.isAlive() && !client.isPaused()) {
@@ -471,6 +675,16 @@ final class Walker {
             player.onUpdateAbilities();
         }
         boolean mounted = Riding.horse(player) != null;
+        if (pausing && !landing.falling() && !runner.flying() && !(mounted && riding.isJumping())) {
+            if (!mounted && player.onGround() && player.getDeltaMovement().horizontalDistance() > SLOW && ++braking < BRAKE_TICKS) {
+                brake(client);
+                return;
+            }
+            if (job == null || job.pause(client, player)) {
+                putOff(client, player);
+                return;
+            }
+        }
         if (gliding.work(client, player, goal, config.elytra)) {
             idleTicks = 0;
             hurt = false;
@@ -526,7 +740,7 @@ final class Walker {
         doorCooldown = Math.max(0, doorCooldown - 1);
         placeCooldown = Math.max(0, placeCooldown - 1);
         if (!landing.falling() && !runner.flying()) {
-            if (job != null && target != null && job.interrupts(player, hurt)) {
+            if (job != null && target != null && back == null && job.interrupts(player, hurt)) {
                 endTrip(client);
             }
             hurt = false;
@@ -718,7 +932,7 @@ final class Walker {
     }
 
     /** Whether the game's pause after every block is to be kept. Others may be playing in a world that is not the player's own. */
-    private boolean hasBreakPause() {
+    boolean hasBreakPause() {
         Minecraft client = Minecraft.getInstance();
         return config.breakPause || !client.hasSingleplayerServer() || client.getSingleplayerServer().isPublished();
     }
@@ -863,7 +1077,7 @@ final class Walker {
         index = 0;
         idleTicks = 0;
         aimFailures = 0;
-        if (job != null && found.complete()) {
+        if (job != null && back == null && found.complete()) {
             job.planned(end);
         }
     }
@@ -1013,7 +1227,7 @@ final class Walker {
         view = aheadView;
         index = 0;
         failures = 0;
-        if (job != null && path.complete()) {
+        if (job != null && back == null && path.complete()) {
             job.planned(path.end());
         }
     }
@@ -1119,6 +1333,11 @@ final class Walker {
             idleTicks = 0;
         }
         if (runner.fly(client, player)) {
+            return;
+        }
+        if (flew && pausing) {
+            // Another jump would put it off once more.
+            brake(client);
             return;
         }
         if (flew) {
@@ -1310,6 +1529,11 @@ final class Walker {
             press(client.options.keyShift, !player.onGround() && player.getY() > end.y() + 0.2);
             return;
         }
+        if (back != null && !feet(player).equals(back) && target instanceof Target.Place) {
+            // Close enough to look for the way to the very place.
+            head(client, goBack(player));
+            return;
+        }
         if (job != null) {
             endTrip(client);
             return;
@@ -1376,13 +1600,14 @@ final class Walker {
         double distance = flatDistance(player, to);
         boolean water = player.isInWater();
         boolean ground = player.onGround();
-        boolean jump = false, sneak = false, sprint = false, careful = false;
+        boolean jump = false, sneak = false, sprint = false, careful = false, floating = false;
 
         switch (next.move()) {
             case WALK, DIAGONAL -> {
                 sprint = config.sprint && !water && straightAhead(steps);
                 // Brushing against a wall at the side is no reason to jump: on a brink that would lead over the edge.
-                jump = water ? player.getY() < to.y() + 0.3 : ground && player.horizontalCollision && idleTicks > BLOCKED_TICKS;
+                jump = water ? player.getY() < to.y() + 0.3 : ground && player.horizontalCollision
+                        && idleTicks > (view.now(to.x(), to.y() - 1, to.z()).soft() ? FIELD_BLOCKED_TICKS : BLOCKED_TICKS);
                 careful = !water && !ground && isBrinkAhead(player);
                 if (water) {
                     if (isLow(from, to)) {
@@ -1400,7 +1625,11 @@ final class Walker {
             }
             case UP -> {
                 boolean below = player.getY() < to.y() - 0.6;
-                jump = water || ground && below && distance < 1.35 && facing(player, x, z) < 25;
+                // Coming down from high up would ruin a field. Out of water, the game lifts the player over the edge by itself.
+                boolean gently = water && view.now(to.x(), to.y() - 1, to.z()).soft();
+                // Pushing against the edge any longer would lift the player a second time.
+                floating = gently && player.getDeltaMovement().y > LIFTED && player.getY() < to.y();
+                jump = gently ? !floating && player.getY() < to.y() - GENTLE_DEPTH : water || ground && below && distance < 1.35 && facing(player, x, z) < 25;
                 careful = ground && !below;
             }
             case LEAP -> {
@@ -1436,7 +1665,7 @@ final class Walker {
         } else {
             float[] angles = angles(player.position(), new Vec3(x, player.getY(), z));
             turn(player, angles[0], 12);
-            boolean forward = facing(player, x, z) < 30;
+            boolean forward = facing(player, x, z) < 30 && !floating;
             press(keys.keyUp, forward);
             press(keys.keyDown, false);
             press(keys.keyLeft, false);

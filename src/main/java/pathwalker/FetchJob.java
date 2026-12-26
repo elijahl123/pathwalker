@@ -59,6 +59,21 @@ final class FetchJob implements Job {
     }
 
     @Override
+    public String title() {
+        return "looking into the chests at " + name;
+    }
+
+    @Override
+    public boolean pause(Minecraft client, LocalPlayer player) {
+        return depot.pause();
+    }
+
+    @Override
+    public void resume(Minecraft client, LocalPlayer player) {
+        depot.resume();
+    }
+
+    @Override
     public void close() {
         depot.close();
     }
@@ -68,7 +83,7 @@ final class FetchJob implements Job {
         if (depot.isBusy()) {
             walker.stay(client, player);
             if (!depot.work(client, player)) {
-                walker.handOver(client, "Stopped because the chest was closed.");
+                walker.handOver(client, "Stopped because the chest or barrel was closed.");
             } else if (!depot.isBusy()) {
                 known = !depot.isSurprised();
                 taking &= known;
@@ -107,7 +122,7 @@ final class FetchJob implements Job {
         }
         List<Chests.Chest> chests = Chests.find(client.level, player, waypoint);
         if (chests.isEmpty()) {
-            walker.stop(client, "There are no chests in the protected area around " + name + ".");
+            walker.stop(client, "There are no chests or barrels in the protected area around " + name + ".");
             return;
         }
         depot.addFound(chests);

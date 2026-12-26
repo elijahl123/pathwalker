@@ -75,6 +75,11 @@ abstract class SiteJob implements Job {
     }
 
     @Override
+    public String title() {
+        return "the work at a " + site.kind();
+    }
+
+    @Override
     public void close() { }
 
     @Override

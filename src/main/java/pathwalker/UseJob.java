@@ -70,6 +70,17 @@ final class UseJob extends SiteJob {
         return clicked && (screen instanceof InBedChatScreen || screen instanceof MenuAccess<?> && !(screen instanceof InventoryScreen));
     }
 
+    @Override
+    public boolean pause(Minecraft client, LocalPlayer player) {
+        return !clicked;
+    }
+
+    @Override
+    public void resume(Minecraft client, LocalPlayer player) {
+        // The player looks somewhere else now.
+        aimed = false;
+    }
+
     /** Whether the click has to be on top of the block. */
     private boolean isOnTop() {
         return holding instanceof BlockItem || holding instanceof BucketItem && holding != Items.BUCKET;

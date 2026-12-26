@@ -204,6 +204,19 @@ final class Depot {
         return access.isUsing(screen);
     }
 
+    /** Closes what is open for a while. What was to be done there stays the same. */
+    boolean pause() {
+        return access.pause();
+    }
+
+    /** Takes note of what the player has moved by hand, as far as that has been seen. */
+    void resume() {
+        chests.replaceAll((chest, contents) -> {
+            List<ItemStack> now = contents == null ? null : PathwalkerClient.stock.contents(chest);
+            return now == null ? contents : now;
+        });
+    }
+
     void failed() {
         access.failed();
     }

@@ -58,7 +58,7 @@ final class SortJob extends ChestJob {
                 return;
             }
             if (usable.isEmpty()) {
-                walker.stop(client, "I can't get to or open any of the chests around " + name + ".");
+                walker.stop(client, "I can't get to or open any of the chests and barrels around " + name + ".");
                 return;
             }
             plan(usable);
@@ -95,7 +95,7 @@ final class SortJob extends ChestJob {
         current = nearest(player, usable.stream().filter(chest -> nextSwap(known.get(chest)) != null).toList());
         if (current == null) {
             walker.done(client, (changed ? "Sorted " : "Everything is in order already in ")
-                    + (usable.size() == 1 ? "1 chest" : usable.size() + " chests") + " around " + name + "." + closedNote());
+                    + Chests.count(client.level, usable) + " around " + name + "." + closedNote());
         }
     }
 
@@ -117,6 +117,7 @@ final class SortJob extends ChestJob {
                 .thenComparing(chest -> chest.halves().get(0))).toList();
         Map<Kind, Integer> total = new TreeMap<>(ORDER);
         inOrder.forEach(chest -> count(known.get(chest)).forEach((kind, count) -> total.merge(kind, count, Integer::sum)));
+        cargo.forEach((kind, count) -> total.merge(kind, count, Integer::sum));
         List<List<ChestPlan.Need<Kind>>> groups = new ArrayList<>();
         Kind last = null;
         for (var entry : total.entrySet()) {
@@ -187,7 +188,7 @@ final class SortJob extends ChestJob {
         }
         if (plan != null && (deliver(client, player, menu, contents) || take(client, player, menu, contents))) {
             changed = true;
-            client.gui.hud.setOverlayMessage(Component.literal("Sorting the chests around " + name), false);
+            client.gui.hud.setOverlayMessage(Component.literal("Sorting the chests and barrels around " + name), false);
             return;
         }
         if (plan != null && isFinal(contents)) {
@@ -341,24 +342,63 @@ final class SortJob extends ChestJob {
         return (int) player.getInventory().getNonEquipmentItems().stream().filter(ItemStack::isEmpty).count();
     }
 
+    /** Puts what is being carried into the open chest, so that the player isn't left with it. */
+    private void putBack(Minecraft client, LocalPlayer player, ChestMenu menu) {
+        for (Kind kind : List.copyOf(cargo.keySet())) {
+            for (int slot = cargoSlot(player, kind); slot != NONE; slot = cargoSlot(player, kind)) {
+                int before = player.getInventory().getItem(slot).getCount();
+                sendOver(client, player, menu, slotOf(player, menu, slot).index);
+                int put = before - player.getInventory().getItem(slot).getCount();
+                if (put <= 0) {
+                    break;
+                }
+                unload(kind, put);
+            }
+        }
+    }
+
+    @Override
+    public String title() {
+        return "sorting the chests at " + name;
+    }
+
+    @Override
+    public boolean pause(Minecraft client, LocalPlayer player) {
+        ChestMenu menu = menu(player);
+        if (menu != null) {
+            if (!menu.getCarried().isEmpty()) {
+                return false;
+            }
+            putBack(client, player, menu);
+        }
+        if (!super.pause(client, player)) {
+            return false;
+        }
+        int left = cargo.values().stream().mapToInt(Integer::intValue).sum();
+        if (left > 0) {
+            Walker.say(client, "You are carrying " + left + (left == 1 ? " item" : " items") + " from the chests until I go on.");
+        }
+        return true;
+    }
+
+    @Override
+    public void resume(Minecraft client, LocalPlayer player) {
+        super.resume(client, player);
+        plan = null;
+        visits = 0;
+        // The player may have put some of it somewhere else.
+        cargo.replaceAll((kind, most) -> Math.min(most, player.getInventory().getNonEquipmentItems().stream()
+                .filter(stack -> stack.getCount() <= most && ItemStack.isSameItemSameComponents(stack, kind.stack)).mapToInt(ItemStack::getCount).sum()));
+        cargo.values().removeIf(count -> count == 0);
+    }
+
     @Override
     public void close() {
         Minecraft client = Minecraft.getInstance();
         LocalPlayer player = client.player;
         ChestMenu menu = player == null ? null : menu(player);
-        if (menu != null && !cargo.isEmpty()) {
-            // Don't leave the player with it.
-            for (Kind kind : List.copyOf(cargo.keySet())) {
-                for (int slot = cargoSlot(player, kind); slot != NONE; slot = cargoSlot(player, kind)) {
-                    int before = player.getInventory().getItem(slot).getCount();
-                    sendOver(client, player, menu, slotOf(player, menu, slot).index);
-                    int put = before - player.getInventory().getItem(slot).getCount();
-                    if (put <= 0) {
-                        break;
-                    }
-                    unload(kind, put);
-                }
-            }
+        if (menu != null) {
+            putBack(client, player, menu);
         }
         super.close();
         int left = cargo.values().stream().mapToInt(Integer::intValue).sum();

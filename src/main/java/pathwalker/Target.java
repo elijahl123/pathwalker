@@ -10,6 +10,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.level.block.state.BlockState;
@@ -444,7 +445,7 @@ interface Target {
             if (!item.isAlive()) {
                 return null;
             }
-            plannedAt = Creature.at(item);
+            plannedAt = lying(item);
             return exact ? new Goal.At(plannedAt) : new Goal.PickUp(plannedAt);
         }
 
@@ -452,10 +453,28 @@ interface Target {
             return isGone(item, plannedAt);
         }
 
+        /** The place to go to for an item. On farmland, slabs and similar it is the block above, as for the player's feet. */
+        static Pos lying(ItemEntity item) {
+            if (!item.onGround() || item.isInWater()) {
+                return new Pos(Mth.floor(item.getX()), Mth.floor(item.getY()), Mth.floor(item.getZ()));
+            }
+            int y = Mth.floor(item.getY() + 0.65);
+            AABB box = item.getBoundingBox();
+            // One at the edge of a block may be held up by that alone, with its middle over a drop or over water.
+            for (double[] p : new double[][] {{item.getX(), item.getZ()}, {box.minX, item.getZ()}, {box.maxX, item.getZ()}, {item.getX(), box.minZ},
+                    {item.getX(), box.maxZ}, {box.minX, box.minZ}, {box.minX, box.maxZ}, {box.maxX, box.minZ}, {box.maxX, box.maxZ}}) {
+                BlockPos below = BlockPos.containing(p[0], y - 1, p[1]);
+                if (!item.level().getBlockState(below).getCollisionShape(item.level(), below).isEmpty()) {
+                    return new Pos(below.getX(), y, below.getZ());
+                }
+            }
+            return new Pos(Mth.floor(item.getX()), y, Mth.floor(item.getZ()));
+        }
+
         /** Whether an item isn't where the way leads any more. */
         private static boolean isGone(ItemEntity item, Pos plannedAt) {
             // One that a stream carries off is followed a little at a time.
-            return !item.isAlive() || !Creature.at(item).equals(plannedAt) && item.onGround()
+            return !item.isAlive() || !lying(item).equals(plannedAt) && item.onGround()
                     || item.isInWater() && item.distanceToSqr(plannedAt.x() + 0.5, item.getY(), plannedAt.z() + 0.5) > DRIFT * DRIFT;
         }
 
@@ -523,7 +542,7 @@ interface Target {
         }
 
         private Goal goal(ItemEntity item) {
-            Pos at = Creature.at(item);
+            Pos at = Drop.lying(item);
             return stubborn.test(item) ? new Goal.At(at) : new Goal.PickUp(at);
         }
 
@@ -540,7 +559,7 @@ interface Target {
         /** Called with where the way leads. */
         void planned(Pos end) {
             headed = left().stream().filter(item -> goal(item).reached(end.x(), end.y(), end.z())).findFirst().orElse(null);
-            plannedAt = headed == null ? null : Creature.at(headed);
+            plannedAt = headed == null ? null : Drop.lying(headed);
         }
 
         public boolean moved(LocalPlayer player) {

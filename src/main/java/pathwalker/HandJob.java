@@ -59,6 +59,21 @@ final class HandJob implements Job {
     public void failed(String reason) { }
 
     @Override
+    public String title() {
+        return act == Act.WAIT ? "waiting" : item == null ? "changing what you wear" : "using " + Recipes.name(item);
+    }
+
+    @Override
+    public boolean pause(Minecraft client, LocalPlayer player) {
+        return !using;
+    }
+
+    @Override
+    public boolean needsPlace() {
+        return false;
+    }
+
+    @Override
     public void close() {
         if (using) {
             letGo(Minecraft.getInstance());

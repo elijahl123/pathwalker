@@ -68,6 +68,9 @@ final class MiningJob implements Job {
     /** From this age on, an item that the player is next to should be picked up, and how long to wait for it at least. */
     private static final int READY_TICKS = 15;
     private static final int GRAB_TICKS = 6;
+    /** How long to put off a pause for the drop of a log, and how close it has to be. */
+    private static final int LINGER_TICKS = 40;
+    private static final double NEARBY = 3;
     /** Drops further away than this are not left for later. */
     private static final double LEFT_BEHIND = 8;
     /** The rest of a tree is worth a longer search than that of a batch, which others can take the place of. */
@@ -135,6 +138,7 @@ final class MiningJob implements Job {
     /** The item that the player has come for, until it is picked up, and for how long that has been so. */
     private ItemEntity awaited;
     private int awaiting;
+    private int lingering;
     /** The last block that was broken, and until when its drop may turn up. */
     private BlockPos broken;
     private int due;
@@ -341,6 +345,34 @@ final class MiningJob implements Job {
     @Override
     public Tools.Want want(BlockState state) {
         return climbing != null ? climbing.want(state) : plenty && wanted(state) ? Tools.Want.COMMON_DROPS : Tools.Want.NOTHING;
+    }
+
+    @Override
+    public String title() {
+        return "mining " + name;
+    }
+
+    @Override
+    public boolean pause(Minecraft client, LocalPlayer player) {
+        if (climbing != null) {
+            return climbing.pause(client, player);
+        }
+        // What falls on top of the blocks the player has climbed on is out of reach from anywhere else.
+        if (trees && digging == null && lingering++ < LINGER_TICKS && (player.tickCount < due - APPEAR_TICKS + Pickup.DROP_TICKS
+                || pickup.open(player).stream().anyMatch(item -> item.closerThan(player, NEARBY)))) {
+            return false;
+        }
+        lingering = 0;
+        return true;
+    }
+
+    @Override
+    public void resume(Minecraft client, LocalPlayer player) {
+        // The player's ticks begin anew in another dimension.
+        due = Math.min(due, player.tickCount + APPEAR_TICKS);
+        if (climbing != null) {
+            climbing.resume(client, player);
+        }
     }
 
     @Override

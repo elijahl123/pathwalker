@@ -252,9 +252,20 @@ final class GotoCommand {
     }
 
     static int stop(CommandContext<FabricClientCommandSource> context, Walker walker) {
-        boolean stopped = PathwalkerClient.procedure.cancel();
+        Procedure procedure = PathwalkerClient.procedure;
+        // One that is paused stays so while something else is going on.
+        boolean stopped = !procedure.isPaused() && procedure.cancel();
         if (!walker.active()) {
-            return tell(context.getSource(), stopped ? "Stopped. You have control." : "I'm not going anywhere.");
+            String title = walker.pausedTitle();
+            if (stopped || title == null) {
+                return tell(context.getSource(), stopped ? "Stopped. You have control." : "I'm not going anywhere.");
+            }
+            if (procedure.isPausedLast()) {
+                procedure.cancel();
+            } else {
+                walker.dropPaused();
+            }
+            return tell(context.getSource(), "I won't go on with " + title + ".");
         }
         walker.stop(context.getSource().getClient(), "Stopped. You have control.");
         return 1;

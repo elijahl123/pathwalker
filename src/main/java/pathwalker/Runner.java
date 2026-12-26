@@ -259,7 +259,8 @@ final class Runner {
             return false;
         }
         boolean fast = !stop || left > 1;
-        hold(client, player, dx, dz, 1, up || player.horizontalCollision && jumpWait == 0);
+        hold(client, player, dx, dz, 1, up || player.horizontalCollision && jumpWait == 0
+                && !walker.view().now(steps.get(index + 1).pos().x(), steps.get(index + 1).pos().y() - 1, steps.get(index + 1).pos().z()).soft());
         Walker.press(client.options.keyUp, ahead(player, dx, dz) < 30);
         if (!fast) {
             Walker.press(client.options.keySprint, false);

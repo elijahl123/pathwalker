@@ -287,7 +287,8 @@ public class Search {
                 if (!c.water() && below.danger() || bucket && !(skills.bucket() && world.canPour(x, y - n, z))) {
                     return;
                 }
-                offer(x, y - n, z, cost + fall(n) + (bucket ? Costs.BUCKET : 0) + nearDanger(x, y - n, z), move);
+                offer(x, y - n, z, cost + fall(n) + (bucket ? Costs.BUCKET : 0) + (!c.water() && below.soft() ? Costs.TRAMPLING : 0)
+                        + nearDanger(x, y - n, z), move);
                 return;
             }
         }
@@ -353,7 +354,7 @@ public class Search {
             return;
         }
         offer(nx, ny, nz, distance * Costs.WALK + Costs.LEAP + (dy > 0 ? Costs.JUMP : 0)
-                + (risky ? Costs.NEAR_DANGER : nearDanger(nx, ny, nz)), Move.LEAP);
+                + (landing.soft() ? Costs.TRAMPLING : 0) + (risky ? Costs.NEAR_DANGER : nearDanger(nx, ny, nz)), Move.LEAP);
     }
 
     private static int[][][] passed() {

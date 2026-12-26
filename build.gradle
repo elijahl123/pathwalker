@@ -59,5 +59,7 @@ test {
 loom.runs.named('clientGameTest') {
     property 'renderpearl.vulkan.allowcpudevice', 'true'
     property 'pathwalker.scenario', providers.gradleProperty('scenario').getOrElse('')
+    // Every so many ticks the player takes over for a moment and goes somewhere else, whatever is being tested.
+    property 'pathwalker.pauses', providers.gradleProperty('pauses').getOrElse('0')
     property 'pathwalker.photos', providers.gradleProperty('photos').isPresent().toString()
 }

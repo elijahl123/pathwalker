@@ -98,7 +98,7 @@ abstract class ChestJob implements Job {
                 closed.add(current);
                 current = null;
             }
-            case CLOSED -> walker.handOver(client, "Stopped because the chest was closed.");
+            case CLOSED -> walker.handOver(client, "Stopped because the chest or barrel was closed.");
         }
     }
 
@@ -113,7 +113,7 @@ abstract class ChestJob implements Job {
         }
         chests.addAll(Chests.find(client.level, player, area));
         if (chests.isEmpty()) {
-            walker.stop(client, problem != null ? problem : "There are no chests in the protected area around " + name + ".");
+            walker.stop(client, problem != null ? problem : "There are no chests or barrels in the protected area around " + name + ".");
             return;
         }
         for (Chest chest : chests) {
@@ -161,6 +161,30 @@ abstract class ChestJob implements Job {
     }
 
     @Override
+    public boolean pause(Minecraft client, LocalPlayer player) {
+        return access.pause();
+    }
+
+    @Override
+    public void resume(Minecraft client, LocalPlayer player) {
+        // The chests and what is in them may not be the same any more, so this begins again from the start.
+        chests.clear();
+        closed.clear();
+        known.clear();
+        remembered.clear();
+        current = null;
+        onTheWay = false;
+        arrived = false;
+        problem = null;
+        looking = 0;
+    }
+
+    @Override
+    public boolean needsPlace() {
+        return false;
+    }
+
+    @Override
     public void close() {
         access.close();
     }
@@ -176,8 +200,8 @@ abstract class ChestJob implements Job {
 
     /** Adds a word about the chests that were left out. */
     protected String closedNote() {
-        return closed.isEmpty() ? "" : closed.size() == 1 ? " I couldn't get to or open 1 chest."
-                : " I couldn't get to or open " + closed.size() + " chests.";
+        return closed.isEmpty() ? "" : closed.size() == 1 ? " I couldn't get to or open 1 chest or barrel."
+                : " I couldn't get to or open " + closed.size() + " chests or barrels.";
     }
 
     // Slots

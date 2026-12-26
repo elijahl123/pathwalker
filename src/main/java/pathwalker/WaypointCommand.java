@@ -127,7 +127,7 @@ final class WaypointCommand {
         stock.refresh(source.getClient(), source.getPlayer(), area);
         int all = stock.chests(source.getClient(), area).size(), unseen = stock.unseen(source.getClient(), area);
         Map<Item, Integer> items = stock.items(source.getClient(), area);
-        tell(source, "Around " + name + " I know of " + count(all, "chest") + (unseen == 0 ? "" : ", " + unseen + " of them not opened yet") + ", "
+        tell(source, "Around " + name + " I know of " + all + (all == 1 ? " chest or barrel" : " chests and barrels") + (unseen == 0 ? "" : ", " + unseen + " of them not opened yet") + ", "
                 + count(stock.stations(source.getClient(), area, Blocks.CRAFTING_TABLE).size(), "crafting table") + " and "
                 + count(stock.stations(source.getClient(), area, Blocks.FURNACE).size(), "furnace") + ".");
         return items.isEmpty() ? 1 : tell(source, "In the chests: " + FetchJob.most(items) + ".");

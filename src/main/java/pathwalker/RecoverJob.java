@@ -75,5 +75,15 @@ final class RecoverJob implements Job {
     }
 
     @Override
+    public String title() {
+        return "getting your things back";
+    }
+
+    @Override
+    public boolean needsPlace() {
+        return false;
+    }
+
+    @Override
     public void close() { }
 }

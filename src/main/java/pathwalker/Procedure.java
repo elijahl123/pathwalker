@@ -79,9 +79,24 @@ final class Procedure {
         return state != State.IDLE;
     }
 
+    /** Whether the player has put it off for a while. */
+    boolean isPaused() {
+        return active() && walker.isPaused(run);
+    }
+
+    /** Whether nothing else has been put off after it. */
+    boolean isPausedLast() {
+        return isPaused() && walker.isLastPaused(run);
+    }
+
+    /** Puts it off while no step is being done. */
+    void putOff(Minecraft client) {
+        walker.putOff(client, "the procedure");
+    }
+
     /** What it is doing, for the player. */
     String status() {
-        return switch (state) {
+        return (isPaused() ? "Paused. " : "") + switch (state) {
             case IDLE -> "No procedure is going on.";
             case ASKING -> "Waiting for ChatGPT: " + request;
             default -> "Step " + Math.min(index + 1, steps.size()) + " of " + steps.size() + ": " + steps.get(Math.min(index, steps.size() - 1));
@@ -109,12 +124,16 @@ final class Procedure {
         }
         boolean was = active();
         state = State.IDLE;
+        if (was) {
+            walker.dropPaused(run);
+        }
         return was;
     }
 
     private void end(Minecraft client, String message, ChatFormatting color) {
         cancel();
         Walker.say(client, message, color);
+        walker.remind(client);
     }
 
     void tick(Minecraft client) {
@@ -125,6 +144,14 @@ final class Procedure {
         if (player == null || client.level == null) {
             cancel();
             return;
+        }
+        if (player.isAlive() && isPaused()) {
+            // The player may even be in another dimension.
+            level = null;
+            return;
+        }
+        if (level == null) {
+            level = client.level;
         }
         if (!player.isAlive() || client.level != level) {
             end(client, player.isAlive() ? "The procedure ended because you are somewhere else now." : "The procedure ended because you died.",

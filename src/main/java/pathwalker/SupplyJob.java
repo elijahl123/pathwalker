@@ -343,6 +343,23 @@ final class SupplyJob implements Job {
     }
 
     @Override
+    public String title() {
+        return "getting " + Recipes.name(item);
+    }
+
+    @Override
+    public boolean pause(Minecraft client, LocalPlayer player) {
+        return part == null || part.pause(client, player);
+    }
+
+    @Override
+    public void resume(Minecraft client, LocalPlayer player) {
+        if (part != null) {
+            part.resume(client, player);
+        }
+    }
+
+    @Override
     public void close() {
         if (part != null) {
             part.close();

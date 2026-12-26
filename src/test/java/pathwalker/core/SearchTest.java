@@ -646,6 +646,16 @@ class SearchTest {
         assertTrue(slow < 4, slow + " steps on soul sand");
     }
 
+    @Test void doesNotDropOrLeapOntoAField() {
+        Cell field = new Cell(false, 0.9375, false, false, false, false, false, true, Cell.NEVER, 1, 1, true);
+        Grid w = new Grid().fill(-9, 1, -9, 0, 1, 9, BEDROCK).fill(1, 0, -5, 9, 0, 5, field);
+        Path p = find(w, new Pos(0, 2, 0), new Goal.At(new Pos(9, 1, 0)));
+        assertTrue(p.steps().stream().noneMatch(s -> s.move() == Move.DROP && w.get(s.pos().x(), 0, s.pos().z()) == field), "drops onto the field");
+        Grid ditch = new Grid().fill(3, 0, -4, 3, 0, 4, Cell.WATER).fill(3, -1, -4, 3, -1, 4, BEDROCK).fill(4, 0, -9, 9, 0, 9, field);
+        Path q = run(ditch, new Pos(0, 1, 0), new Goal.At(new Pos(8, 1, 0)), PARKOUR).path();
+        assertFalse(uses(q, Move.LEAP), "leaps onto the field");
+    }
+
     @Test void climbsRatherThanGoingALongWayRound() {
         Grid w = new Grid().fill(4, 1, -40, 5, 3, 40, BEDROCK);
         assertTrue(placed(run(w, new Pos(0, 1, 0), new Goal.At(new Pos(9, 1, 0)), builder(64)).path()) > 0);

@@ -161,6 +161,34 @@ final class CraftingJob implements Job {
     }
 
     @Override
+    public String title() {
+        return "crafting " + Recipes.name(item);
+    }
+
+    @Override
+    public boolean pause(Minecraft client, LocalPlayer player) {
+        if (wood != null) {
+            return wood.pause(client, player);
+        }
+        if (stage != Stage.FILL || !table.pause()) {
+            return false;
+        }
+        if (player.containerMenu == player.inventoryMenu) {
+            emptyGrid(client, player, player.inventoryMenu);
+        }
+        steps.clear();
+        trouble = 0;
+        return true;
+    }
+
+    @Override
+    public void resume(Minecraft client, LocalPlayer player) {
+        if (wood != null) {
+            wood.resume(client, player);
+        }
+    }
+
+    @Override
     public void close() {
         if (wood != null) {
             wood.close();
@@ -278,9 +306,8 @@ final class CraftingJob implements Job {
         Set<Block> logs = MineCommand.blocks("#minecraft:logs");
         logs.removeIf(b -> WorldView.protection(config).test(b.defaultBlockState()));
         Walker.say(client, "There is no crafting table close by, so I'm getting wood for one.");
-        Level level = client.level;
         // One log is enough for the four planks of a table.
-        wood = new MiningJob(walker, config, waypoints, "wood", logs, p -> isTree(level, p), 1, problem -> {
+        wood = new MiningJob(walker, config, waypoints, "wood", logs, p -> isTree(Minecraft.getInstance().level, p), 1, problem -> {
             wood.close();
             wood = null;
             if (problem != null) {

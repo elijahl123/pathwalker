@@ -80,6 +80,12 @@ final class PlaceJob extends SiteJob {
     }
 
     @Override
+    public void resume(Minecraft client, LocalPlayer player) {
+        // The player looks somewhere else now.
+        aimed = false;
+    }
+
+    @Override
     boolean canDo(LocalPlayer player, Vec3 eye, AABB body, boolean now) {
         return Placer.find(player, eye, body, piece(current), now) != null;
     }

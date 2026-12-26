@@ -75,6 +75,21 @@ final class CollectJob implements Job {
     }
 
     @Override
+    public String title() {
+        return "getting " + Recipes.name(result) + " out of the furnace";
+    }
+
+    @Override
+    public boolean pause(Minecraft client, LocalPlayer player) {
+        if (taking || !furnace.pause()) {
+            return false;
+        }
+        waitingFor = -1;
+        timer = MAX_WAIT;
+        return true;
+    }
+
+    @Override
     public void close() {
         furnace.close();
     }

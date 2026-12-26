@@ -10,7 +10,7 @@ and up. It also rides horses, rows boats and flies far trips with an elytra.
 1. Use Fabric Loader 0.20.1 or newer for Minecraft 26.4.1.
 2. Put Fabric API for 26.4.1 (built against 0.170.1+26.4.1) in your `mods` folder:
    https://modrinth.com/mod/fabric-api/versions
-3. Put `pathwalker-mc26.4.1-1.33.0.jar` in the same folder and start the Fabric profile.
+3. Put `pathwalker-mc26.4.1-1.36.0.jar` in the same folder and start the Fabric profile.
 
 The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Application Support/minecraft` on macOS.
 
@@ -28,6 +28,8 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/goto waypoint home` | Go to a waypoint |
 | `/goto waypoint death` | Go back to where you last died and pick up your items |
 | `/goto stop` | Take back control, also from mining |
+| `/pause` | Take over for a while. Works during every trip and task, and so does the K key |
+| `/resume` | Go on with what was paused. The K key does that too |
 | `/mine diamond_ore 16` | Mine until you have 16 diamonds in your inventory, counting those you had. Tags work too |
 | `/mine diamond_ore 16 return home` | The same, then walk to the waypoint `home` |
 | `/mine stop` | Take back control |
@@ -38,14 +40,18 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/fish 10` | The same, until 10 things are caught |
 | `/fish 10 return home` | The same, then walk to the waypoint `home`. `/fish return home` works too |
 | `/fish stop` | Take back control |
+| `/farm field` | Harvest everything ripe around the waypoint `field`, plant it again and pick up what falls |
+| `/farm field return home` | The same, then walk to the waypoint `home` |
+| `/farm field 10`, `/farm field 10 return home` | The same, but only up to 10 blocks from `field` |
+| `/farm stop` | Take back control |
 | `/expose chest` | Light up all chests in the loaded land, also through walls. Tags such as `#minecraft:logs` work too |
 | `/expose off`, `/expose off chest` | Stop lighting up everything, or only one of them |
 | `/expose` | List what is lit up |
-| `/putaway home` | Put everything but your hotbar into the chests in the protected area around `home` |
-| `/sortchests home` | Sort what is in those chests |
+| `/putaway home` | Put everything but your hotbar into the chests and barrels in the protected area around `home` |
+| `/sortchests home` | Sort what is in those chests and barrels |
 | `/craft stone_pickaxe` | Craft an item. Gets the materials that are missing, or tells you which it can't get |
 | `/craft ladder 9` | Craft at least 9 |
-| `/craft ladder 9 home` | The same, using the materials in the chests around the waypoint `home` first |
+| `/craft ladder 9 home` | The same, using the materials in the chests and barrels around the waypoint `home` first |
 | `/craft stop` | Take back control |
 | `/build starter_home home` | Build a small house at the waypoint `home`, getting whatever is missing |
 | `/build schematic house.schem home` | Build a schematic at the waypoint `home`, getting whatever is missing |
@@ -63,7 +69,7 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/wp protect home 20` | Break nothing within 20 blocks east, west, north and south of it, at any height |
 | `/wp protect home 20 35` | The same with 20 blocks along X and 35 along Z |
 | `/wp protect home off` | Remove the protected area |
-| `/wp chests home` | Show what the mod remembers about the chests, crafting tables and furnaces in the protected area around `home` |
+| `/wp chests home` | Show what the mod remembers about the chests, barrels, crafting tables and furnaces in the protected area around `home` |
 | `/wp chests home forget` | Forget it and look again |
 | `/wp remove home`, `/wp list` | Remove one, or show those of this world |
 | `/goto protect add oak_planks` | Never break this block. Tags work too |
@@ -113,7 +119,7 @@ stuff away at home and then get 32 oak logs`. ChatGPT answers with a list of ste
 mod starts on them right away. The steps are the things the mod can do anyway:
 
 - look into the chests around a waypoint, take things out, put things away and sort,
-- mine, craft and smelt, hunt and fish,
+- mine, craft and smelt, hunt, fish and farm,
 - go to a waypoint, block, mob, structure, biome or position,
 - build a starter home or one of your schematics,
 - the basic actions below, for everything in between.
@@ -121,8 +127,8 @@ mod starts on them right away. The steps are the things the mod can do anyway:
 ChatGPT can't do anything else. Every step is checked first: the action has to be on this list, and the blocks, items,
 mobs, waypoints and files in it have to exist. It can't give commands of its own or change settings.
 
-For the first four groups, amounts are what you should have in the end. What you carry and what was taken out of chests counts, so nothing is mined that you
-don't need. Chests are only used around waypoints with a protected area (`/wp protect home 20`).
+Apart from the basic actions, amounts are what you should have in the end. What you carry and what was taken out of chests counts, so nothing is mined that you
+don't need. Chests and barrels are only used around waypoints with a protected area (`/wp protect home 20`).
 
 When a step doesn't work out, ChatGPT hears why and can change the plan. It is asked at most 6 times for one wish, and
 the procedure ends when the same thing goes wrong twice, when your health is low, or when you start something else.
@@ -130,11 +136,11 @@ the procedure ends when the same thing goes wrong twice, when your health is low
 ### Basic actions
 
 These do one thing by hand. The block can be a kind (the nearest one within 64 blocks, or around a waypoint) or an exact
-place, and "this chest" is the one you look at.
+place, and "this chest" is the one you look at. When you ask for a chest, a barrel counts too, but chests come first.
 
 | Action | For example |
 | --- | --- |
-| Open a chest, furnace, crafting table and so on | `/procedure open the chest with my diamonds` |
+| Open a chest, barrel, furnace, crafting table and so on | `/procedure open the chest with my diamonds` |
 | Put in and take out, also a certain slot | `/procedure put 10 coal in the fuel slot of the furnace` |
 | Replace one item with another in the same slot | `/procedure replace the coal in my furnace with charcoal` |
 | Place blocks | `/procedure place a chest here and torches around it` |
@@ -169,6 +175,27 @@ of your waypoints in it and how far away they are, what the mod remembers about 
 mod doesn't send your player name or the name of the world or server.
 
 This follows OpenAI's [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source), which is a preview and may change.
+
+## Pausing
+
+`/pause` or the K key hands you control in the middle of any trip or task, and `/resume`, the same key or a click on the
+message goes on with it. You can change the key under Options > Controls > Key Binds > Pathwalker. It also works while the mod has
+a chest or furnace open, but not while you are typing in the chat.
+
+In between you can do whatever you like: walk off, dig, rearrange your inventory and chests, or start another trip or task.
+You can pause that one as well. `/resume` goes on with whatever was paused last, and once a task is over a message
+reminds you of what is still paused.
+
+- **When it stops:** mostly at once. It first lands a leap, finishes loading a furnace or puts back what it has in hand while
+  sorting. In the air with an elytra you have to glide on yourself.
+- **When it goes on:** it walks back to where it was, looks again at what you carry and what is still to be done, and carries on.
+  In a building it puts in what is missing and replaces what doesn't fit the schematic. Sorting starts over
+  with the chests as they are now, and a furnace keeps smelting during the pause.
+- **Changing the task:** settings such as `/goto set` and `/goto protect` count from then on. For another amount or place, stop the
+  task and start it anew.
+- **Dropping it:** with nothing else going on, `/goto stop` drops what was paused last. So does dying, for
+  everything that is paused, and leaving the world. If you are in another dimension, go back before `/resume`.
+- **With `/procedure`:** a pause holds back all of its steps. A new `/procedure` replaces a paused one.
 
 ## With a screen open
 
@@ -242,13 +269,13 @@ ban automatic attacks.
 
 ## Putting things away and sorting chests
 
-Both use the chests in the protected area of a waypoint, so set that first, for example with `/wp add home` and
+Both use the chests and barrels in the protected area of a waypoint, so set that first, for example with `/wp add home` and
 `/wp protect home 10`.
 
 | Command | What it does |
 |---|---|
-| `/putaway home` | Puts everything in your inventory into those chests, except for your hotbar, armor and offhand |
-| `/sortchests home` | Sorts what is in those chests |
+| `/putaway home` | Puts everything in your inventory into those chests and barrels, except for your hotbar, armor and offhand |
+| `/sortchests home` | Sorts what is in those chests and barrels |
 | `/putaway stop`, `/sortchests stop` | Take back control |
 
 `/putaway` first puts things where there are such items already, then wherever there is room. It says so when the chests are full.
@@ -258,13 +285,16 @@ together, and similar items come next to each other, in the order of the game's 
 chest in the empty slots of your inventory, so it needs at least one and is faster with more. Your own things are left alone.
 When you stop it halfway, it puts what it can back into the open chest and tells you what you are still carrying.
 
-They use normal and copper chests up to 20 blocks above or below the waypoint. Not trapped chests, barrels, ender chests or
-shulker boxes. Chests that it can't get to without digging, or that can't be opened because something is on top, are left as
-they are and counted in the message.
+They use normal and copper chests and barrels up to 20 blocks above or below the waypoint. Not trapped chests, ender chests or
+shulker boxes. Those that it can't get to without digging, and chests that can't be opened because something is on top, are left as
+they are and counted in the message. A barrel opens with a block on top as well.
+
+Everything on this page about the chests around a waypoint goes for barrels too, also for `/craft`, `/build` and `/procedure`.
+To keep something out of all this, put it in a trapped chest or outside the protected area.
 
 ## Remembering your chests
 
-In the protected areas around your waypoints, the mod remembers which chests there are, what was in them when they were last
+In the protected areas around your waypoints, the mod remembers which chests and barrels there are, what was in them when they were last
 closed, and where your crafting tables and furnaces are. It notices this by itself whenever you are near, and also
 sees what you take out and put in by hand. It only sees inside a chest when you or the mod open it.
 
@@ -421,6 +451,27 @@ in iron armor, so that can go wrong. As with `/hunt`, wear armor and carry a swo
 It ends early when your inventory is full or no rod is left. Plain rods are used until they break. Rods that are enchanted or
 have a name are put away with 5 uses left, and the one with the most enchantment levels is used first.
 
+## Farming
+
+`/farm field` harvests what is ripe in the protected area of the waypoint `field` (see [Protected areas](#protected-areas)), up to 128 blocks to each side.
+Without a protected area it goes 24 blocks to each side, and `/farm field 10` sets another distance. It looks up to 32 blocks above and below the waypoint.
+
+| Plant | What it does |
+| --- | --- |
+| Wheat, carrots, potatoes, beetroots, nether wart, cocoa | Harvests what is fully grown and plants the same again |
+| Sweet berries, glow berries | Picks them and leaves the plant |
+| Sugar cane | Cuts all but the lowest block |
+| Melons, pumpkins | Takes those that hang on a stem. Any others stay, as you may have put them there |
+
+- What isn't ripe stays. So do torchflowers and pitcher plants, because they give no seeds back, and everything on your list of blocks to keep.
+- The seeds come from the harvest and from what you carry. When they run out, it tells you how many places are still empty. When you stop it halfway,
+  the last places may be empty too.
+- If you carry a tool with Fortune, it uses that, which gives more and doesn't wear the tool out on most plants.
+- It breaks nothing else around the fields, so a fenced field needs a gate.
+- With fewer than 4 empty slots it harvests one plant at a time, and it leaves what doesn't fit. `/putaway home` empties your inventory into your chests.
+
+Jumping on farmland ruins it. So the mod no longer jumps on fields, whatever the command, unless it is stuck there. It rather goes round a field than leap or drop onto it.
+
 ## Lighting up blocks
 
 `/expose diamond_ore` draws a bright box around every block of that kind, which you can see through walls. Far away the boxes are drawn larger
@@ -462,7 +513,7 @@ With a waypoint at the end, such as `/craft iron_pickaxe home` or `/craft ladder
 in the protected area around that waypoint (see `/wp protect`), up to 20 blocks above and below it. If you carry everything
 already, it crafts right away. Otherwise it goes there, looks into the chests that it doesn't know yet until it has found enough, takes what it needs and
 crafts. Only what isn't there either is gathered elsewhere, if need be with a tool from the chests. If the materials don't fit in
-your inventory, it goes back for more. What is left over is put back. Trapped chests, barrels and shulker boxes are left alone.
+your inventory, it goes back for more. What is left over is put back. Barrels count as chests. Trapped chests and shulker boxes are left alone.
 
 Named, enchanted, damaged or filled items are never used up, and tools and armor are never melted down. Closing the crafting table stops it. In single player it
 knows every recipe of the world. On a server it knows the ones that come with the game.
@@ -495,7 +546,7 @@ work: open such a file in WorldEdit and save it again. A name with a folder or a
 
 `/build schematic` puts the middle of the building at the waypoint and its lowest layer at the waypoint's height. Then it
 
-1. checks which materials you carry. If something is missing, it looks into the chests in the protected area around the
+1. checks which materials you carry. If something is missing, it looks into the chests and barrels in the protected area around the
    waypoint (see `/wp protect`) and uses what it finds there, also to craft the rest. So you can put materials there
    before you start, or go on later without carrying them.
 2. tells you if there are things that it can't get. It builds the rest without them. Once you have them, carry them or put
@@ -508,7 +559,7 @@ work: open such a file in WorldEdit and save it again. A name with a folder or a
 4. clears the ground, builds layer by layer from the bottom and climbs on dirt or similar blocks, which it takes away in
    the end. The chests stay.
 
-From your own chests it only takes what the building needs. It doesn't look into trapped chests, barrels, shulker boxes or
+From your own chests it only takes what the building needs. It doesn't look into trapped chests, shulker boxes or
 chests more than 20 blocks above or below the waypoint, and it leaves named, enchanted and worn items alone.
 
 ### Smelting
@@ -554,7 +605,7 @@ Add `storage` and a second waypoint to use a place where you keep things, howeve
 /build starter_home home storage depot
 ```
 
-- The waypoint needs a protected area, since that says which chests belong to it: those inside it, up to 20 blocks above
+- The waypoint needs a protected area, since that says which chests and barrels belong to it: those inside it, up to 20 blocks above
   and below.
 - For a schematic it goes there when something is lacking after a look into the chests at the site. It takes what it needs,
   as much as fits at a time, and comes back for more.

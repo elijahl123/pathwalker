@@ -27,6 +27,8 @@ public final class Costs {
     /** Jumping up and putting a block underneath. */
     public static final double PILLAR = 10;
     public static final double NEAR_DANGER = 12;
+    /** Landing on farmland, which ruins it. Enough to go a good way round. */
+    public static final double TRAMPLING = 60;
     /** Breaking a block that holds back water, which then fills the tunnel. */
     public static final double FLOODING = 200;
     /** Digging next to sand or gravel that hangs over a hole, which brings all of it down. */

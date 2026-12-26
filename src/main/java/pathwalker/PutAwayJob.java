@@ -36,6 +36,11 @@ final class PutAwayJob extends ChestJob {
     }
 
     @Override
+    public String title() {
+        return "putting things away at " + name;
+    }
+
+    @Override
     void choose(Minecraft client, LocalPlayer player) {
         List<ItemStack> carried = carried(player);
         if (carried.isEmpty()) {
@@ -53,7 +58,7 @@ final class PutAwayJob extends ChestJob {
                     stack -> hasRoomFor(known.get(chest), stack))).toList());
         }
         if (current == null) {
-            walker.stop(client, usable.isEmpty() ? "I can't get to or open any of the chests around " + name + "."
+            walker.stop(client, usable.isEmpty() ? "I can't get to or open any of the chests and barrels around " + name + "."
                     : "The chests are full. Put away " + count() + ", " + carried.stream().mapToInt(ItemStack::getCount).sum()
                     + " didn't fit." + closedNote());
         }
@@ -97,6 +102,6 @@ final class PutAwayJob extends ChestJob {
     }
 
     private String count() {
-        return moved + (moved == 1 ? " item" : " items") + " in " + used.size() + (used.size() == 1 ? " chest" : " chests");
+        return moved + (moved == 1 ? " item" : " items") + " in " + Chests.count(Minecraft.getInstance().level, used);
     }
 }

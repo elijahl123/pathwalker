@@ -107,6 +107,17 @@ final class Station {
         none = true;
     }
 
+    /** Closes it for a while. False while one is just being opened or placed. */
+    boolean pause() {
+        if (opening != null || placing != null) {
+            return false;
+        }
+        close();
+        travelling = false;
+        trips = 0;
+        return true;
+    }
+
     void close() {
         target.close();
         LocalPlayer player = Minecraft.getInstance().player;
@@ -211,13 +222,20 @@ final class Station {
     private BlockPos inReach(LocalPlayer player) {
         int reach = (int) Math.ceil(player.blockInteractionRange());
         BlockPos feet = player.blockPosition();
+        if (last != null && isUsable(player, last)) {
+            return last;
+        }
         for (BlockPos p : BlockPos.withinManhattan(feet, 2 * reach)) {
-            if (player.level().getBlockState(p).is(block) && !bad.contains(p)
-                    && usable.test(new Pos(p.getX(), p.getY(), p.getZ())) && walker.canUse(player, p)) {
+            if (isUsable(player, p)) {
                 return p.immutable();
             }
         }
         return null;
+    }
+
+    private boolean isUsable(LocalPlayer player, BlockPos p) {
+        return player.level().getBlockState(p).is(block) && !bad.contains(p)
+                && usable.test(new Pos(p.getX(), p.getY(), p.getZ())) && walker.canUse(player, p);
     }
 
     private void giveUpOnTouched(LocalPlayer player) {

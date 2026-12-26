@@ -41,7 +41,7 @@ final class ChestCommands {
         }
         String name = StringArgument.getString(context, "name");
         walker.start(source.getClient(), new PutAwayJob(walker, name, waypoint));
-        return tell(source, "Putting everything but your hotbar into the chests around " + name
+        return tell(source, "Putting everything but your hotbar into the chests and barrels around " + name
                 + ". Use /putaway stop to take back control.");
     }
 
@@ -52,7 +52,7 @@ final class ChestCommands {
         }
         String name = StringArgument.getString(context, "name");
         walker.start(context.getSource().getClient(), new SortJob(walker, name, waypoint));
-        return tell(context.getSource(), "Sorting the chests around " + name + ". Use /sortchests stop to take back control.");
+        return tell(context.getSource(), "Sorting the chests and barrels around " + name + ". Use /sortchests stop to take back control.");
     }
 
     /** The waypoint named in the command. Tells the player and returns null when its chests can't be used. */
@@ -73,7 +73,7 @@ final class ChestCommands {
         }
         if (!waypoint.isProtecting()) {
             String name = StringArgument.getString(context, argument);
-            fail(source, "There is no protected area around " + name + ", so I don't know which chests to use. Set it with /wp protect "
+            fail(source, "There is no protected area around " + name + ", so I don't know which chests and barrels to use. Set it with /wp protect "
                     + name + " 10, for example.");
             return null;
         }

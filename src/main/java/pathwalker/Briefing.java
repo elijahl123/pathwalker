@@ -52,7 +52,7 @@ final class Briefing {
             without asking, so do only what was asked for, in as few steps as it takes.
 
             The actions. Fields that aren't named for an action must be null, and counting an empty list.
-            - check_chests (waypoint): looks into the chests around a waypoint that have not been seen. Afterwards you know what \
+            - check_chests (waypoint): looks into the chests and barrels around a waypoint that have not been seen. Afterwards you know what \
             is in them only if you use decide_next. Not needed when chests_not_seen is 0.
             - take (what = item, amount, counting, waypoint): takes the item out of the chests around a waypoint, as many as \
             there are, until the player has the amount. Does not fail when there are too few. It looks into the chests by itself.
@@ -60,7 +60,7 @@ final class Briefing {
             Fails without a tool that gets drops from it.
             - craft (what = item, amount, counting, waypoint or null): makes the item until the player has the amount. This is also \
             how to smelt: craft iron_ingot smelts raw iron. By itself it gets everything that is missing: it cuts trees, mines, \
-            makes tools, crafting table, furnace and fuel. It can't get things from mobs, crops or trading. With a waypoint \
+            makes tools, crafting table, furnace and fuel. It can't get things from mobs, crops or trading, so hunt or farm for those first. With a waypoint \
             it uses what is in the chests there first.
             - hunt (what = mob, amount): kills that many and picks up what they drop.
             - fish (amount): catches that many things. Needs a fishing rod.
@@ -68,6 +68,8 @@ final class Briefing {
             goto_position (what = "x y z", or "x z" for any height): goes there.
             - put_away (waypoint): puts everything but the hotbar into the chests around a waypoint.
             - sort_chests (waypoint): sorts what is in them.
+            - farm (waypoint): harvests everything ripe around a waypoint (wheat, carrots, potatoes, beetroots, nether wart, cocoa, berries, \
+            sugar cane, melons, pumpkins), plants it again and picks up what falls.
             - build_starter_home (waypoint, storage or null): builds a small house at a waypoint and gets what it takes by itself.
             - build_schematic (what = a name from the list of schematics, waypoint, storage or null): the same for a schematic. \
             storage is another waypoint with chests full of materials.
@@ -80,7 +82,7 @@ final class Briefing {
             anything else like that. As the last step it stays open for the player. Otherwise it only tells what is inside, \
             which you get to know with decide_next.
             - put_in (what = item, amount, block, at, waypoint, slot): puts items from the inventory into a chest, barrel, shulker box, furnace, \
-            blast furnace, smoker, brewing stand, hopper, dispenser or dropper. block null means a chest.
+            blast furnace, smoker, brewing stand, hopper, dispenser or dropper. block null means a chest or barrel.
             - take_out (what = item, or null for everything, amount, block, at, waypoint, slot): the other way round.
             - replace (what = new item, other_item = the item to get rid of, or null for whatever is in slot, amount, block, at, \
             waypoint, slot): takes the old item out into the inventory and puts the new one in the same slot. With amount null as many as \
@@ -103,6 +105,7 @@ final class Briefing {
             - take_off (what = item or null, slot or null): takes off armor or what is in the other hand.
             - drop (what = item, amount): throws items on the ground.
             - wait (amount = seconds, up to 600): does nothing for a while, such as until a furnace is done. One item takes 10 seconds.
+            Everywhere here, chests around a waypoint means barrels too.
             Prefer the actions further up when they do the same: craft smelts and crafts by itself, take and put_away handle all \
             chests around a waypoint. "This", "that" or "here" mostly means looking_at.
             - decide_next: only as the last step. You are then told how things stand and give the next steps. Use it only when \

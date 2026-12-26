@@ -63,6 +63,9 @@ final class ProcedureCommand {
         if (!account.isAllowed()) {
             return fail(source, "You are signed in, but Pathwalker may not use your ChatGPT plan. Use /procedure signin to allow it.");
         }
+        if (procedure.isPaused()) {
+            tell(source, "This takes the place of the paused procedure.");
+        }
         procedure.start(source.getClient(), StringArgument.getString(context, "request").trim());
         return 1;
     }

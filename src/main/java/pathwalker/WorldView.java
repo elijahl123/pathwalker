@@ -19,6 +19,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CrossCollisionBlock;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.Fallable;
+import net.minecraft.world.level.block.FarmlandBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.level.block.LiquidBlockContainer;
 import net.minecraft.world.level.block.TrapDoorBlock;
@@ -270,7 +271,7 @@ final class WorldView implements CellSource {
                 && !keep.test(state);
         return new Cell(false, top, false, danger, false, state.getBlock() instanceof Fallable, false, true,
                 breakable ? tools.breakTicks(state, hardness) : Cell.NEVER,
-                breakCost * (wearCost ? tools.wear(state) : 1), drag(state));
+                breakCost * (wearCost ? tools.wear(state) : 1), drag(state), state.getBlock() instanceof FarmlandBlock);
     }
 
     /** How many times as long it takes to walk over a block. */

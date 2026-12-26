@@ -12,6 +12,7 @@ import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.FurnaceMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 
@@ -44,6 +45,10 @@ final class SmeltingJob implements Job {
     private int ready;
     private int timer;
     private int pause;
+    /** The furnace where a batch was left when the player took over for a while, or null. */
+    private BlockPos cooking;
+    /** How many of the result the player had then. */
+    private int had;
 
     /**
      * @param smelts   how many items one piece of fuel can smelt
@@ -80,13 +85,60 @@ final class SmeltingJob implements Job {
     }
 
     @Override
+    public String title() {
+        return "smelting " + Recipes.name(result);
+    }
+
+    @Override
+    public boolean pause(Minecraft client, LocalPlayer player) {
+        if (furnace.isOpen() && (stage == Stage.LIGHT || stage == Stage.TAKE)) {
+            return false;
+        }
+        BlockPos used = furnace.isOpen() && stage == Stage.COOK ? furnace.last() : cooking;
+        if (!furnace.pause()) {
+            return false;
+        }
+        // It goes on without the player.
+        cooking = used;
+        had = CraftingJob.carried(player).getOrDefault(result, 0);
+        return true;
+    }
+
+    @Override
     public void close() {
         Minecraft client = Minecraft.getInstance();
         if (furnace.isOpen() && stage != Stage.CHECK && !left && client.player != null
                 && client.player.containerMenu instanceof FurnaceMenu menu) {
             empty(client, client.player, menu);
         }
+        if (cooking != null && client.player != null) {
+            Walker.say(client, "There are " + batch + " " + Recipes.name(result) + " in the furnace at " + cooking.toShortString() + ".");
+        }
         furnace.close();
+    }
+
+    /** Finds out what has become of what was left in the furnace while the player was away. */
+    private void lookAgain(Minecraft client, LocalPlayer player, FurnaceMenu menu) {
+        boolean same = cooking.equals(furnace.last());
+        cooking = null;
+        if (!same) {
+            stage = Stage.CHECK;
+            return;
+        }
+        ItemStack output = menu.getResultSlot().getItem();
+        int there = menu.getSlot(AbstractFurnaceMenu.INGREDIENT_SLOT).getItem().getCount() + (output.is(result) ? output.getCount() : 0);
+        // The player may have taken some of it, finished or not.
+        done += Math.clamp(CraftingJob.carried(player).getOrDefault(result, 0) - had, 0, Math.max(0, batch - there));
+        batch = Math.min(batch, there);
+        ready = 0;
+        timer = MAX_WAIT;
+        if (batch == 0) {
+            if (done < amount) {
+                load(client, player, menu);
+            } else {
+                then.accept(null);
+            }
+        }
     }
 
     @Override
@@ -113,6 +165,10 @@ final class SmeltingJob implements Job {
             return;
         }
         FurnaceMenu menu = (FurnaceMenu) player.containerMenu;
+        if (cooking != null) {
+            lookAgain(client, player, menu);
+            return;
+        }
         Slot output = menu.getResultSlot();
         switch (stage) {
             case CHECK -> {
@@ -171,7 +227,7 @@ final class SmeltingJob implements Job {
         timer = MAX_WAIT;
         if (!put(client, player, menu, input, batch, AbstractFurnaceMenu.INGREDIENT_SLOT)
                 || !put(client, player, menu, fuel, burning - there, AbstractFurnaceMenu.FUEL_SLOT)) {
-            then.accept("Your inventory keeps changing.");
+            then.accept("There is not enough " + Recipes.name(input) + " or fuel left.");
         }
     }
 

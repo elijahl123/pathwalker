@@ -1,6 +1,7 @@
 package pathwalker;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -12,6 +13,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.BarrelBlock;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.state.BlockState;
@@ -22,7 +24,7 @@ import pathwalker.core.Cell;
 import pathwalker.core.Goal;
 import pathwalker.core.Pos;
 
-/** Finds the chests around a waypoint, gets the player to them and opens them. */
+/** Finds the chests and barrels around a waypoint, gets the player to them and opens them. */
 final class Chests {
     /** How far above and below the waypoint to look, so that chests in a cave far below a house don't count. */
     static final int HEIGHT = 20;
@@ -37,7 +39,7 @@ final class Chests {
     private static final int REACH = 5;
     private static final int CLOSE = 8;
 
-    /** A chest, or both halves of a large one. */
+    /** A chest, both halves of a large one, or a barrel. */
     record Chest(List<BlockPos> halves) {
         int size() {
             return halves.size() * ROWS * ROW;
@@ -48,8 +50,12 @@ final class Chests {
         }
 
         boolean isThere(Level level) {
-            return halves.stream().allMatch(p -> isChest(level.getBlockState(p)))
+            return halves.stream().allMatch(p -> isStorage(level.getBlockState(p)))
                     && at(level, halves.get(0)).halves.size() == halves.size();
+        }
+
+        boolean isBarrel(Level level) {
+            return Chests.isBarrel(level.getBlockState(halves.get(0)));
         }
     }
 
@@ -79,7 +85,7 @@ final class Chests {
         this.walker = walker;
     }
 
-    /** All chests in the protected area of a waypoint, as far as it is loaded, from the top down and row by row. */
+    /** All chests and barrels in the protected area of a waypoint, as far as it is loaded, from the top down and row by row. */
     static List<Chest> find(ClientLevel level, LocalPlayer player, Waypoints.Waypoint area) {
         List<Chest> chests = new ArrayList<>();
         Set<BlockPos> seen = new HashSet<>();
@@ -91,7 +97,7 @@ final class Chests {
                 if (chunk == null) {
                     continue;
                 }
-                BlockScan.scan(chunk, Chests::isChest, p -> {
+                BlockScan.scan(chunk, Chests::isStorage, p -> {
                     BlockPos pos = new BlockPos(p.x(), p.y(), p.z());
                     if (area.protects(p.x(), p.z()) && Math.abs(p.y() - area.y()) <= HEIGHT && !seen.contains(pos)) {
                         Chest chest = at(level, pos);
@@ -109,20 +115,45 @@ final class Chests {
         return state.getBlock() instanceof ChestBlock && !state.is(Blocks.TRAPPED_CHEST);
     }
 
+    static boolean isBarrel(BlockState state) {
+        return state.getBlock() instanceof BarrelBlock;
+    }
+
+    /** Whether the player may keep things in it that the mod can use: a chest or a barrel. */
+    static boolean isStorage(BlockState state) {
+        return isChest(state) || isBarrel(state);
+    }
+
+    /** How many there are, such as "2 chests and 1 barrel". */
+    static String count(Level level, Collection<Chest> all) {
+        int barrels = (int) all.stream().filter(chest -> chest.isBarrel(level)).count(), chests = all.size() - barrels;
+        String some = barrels + (barrels == 1 ? " barrel" : " barrels");
+        return chests == 0 && barrels > 0 ? some : chests + (chests == 1 ? " chest" : " chests") + (barrels == 0 ? "" : " and " + some);
+    }
+
+    /** Whether something on top keeps it shut. A barrel opens all the same. */
+    private static boolean isBlocked(Level level, BlockPos pos) {
+        return isChest(level.getBlockState(pos)) && ChestBlock.isChestBlockedAt(level, pos);
+    }
+
+    /** The other half of a large chest, or the block itself. */
+    private static BlockPos otherHalf(BlockPos pos, BlockState state) {
+        return isBarrel(state) || state.getValue(ChestBlock.TYPE) == ChestType.SINGLE ? pos : ChestBlock.getConnectedBlockPos(pos, state);
+    }
+
     /** Whether the other half of a large chest can be seen from here too. */
     static boolean isWhole(Level level, BlockPos pos) {
-        BlockState state = level.getBlockState(pos);
-        BlockPos other = state.getValue(ChestBlock.TYPE) == ChestType.SINGLE ? pos : ChestBlock.getConnectedBlockPos(pos, state);
+        BlockPos other = otherHalf(pos, level.getBlockState(pos));
         return level.getChunkSource().getChunkNow(other.getX() >> 4, other.getZ() >> 4) != null;
     }
 
-    /** The chest that this block is a part of. */
+    /** The chest that this block is a part of, or the barrel. */
     static Chest at(Level level, BlockPos pos) {
         BlockState state = level.getBlockState(pos);
-        BlockPos other = state.getValue(ChestBlock.TYPE) == ChestType.SINGLE ? pos : ChestBlock.getConnectedBlockPos(pos, state);
+        BlockPos other = otherHalf(pos, state);
         BlockState beside = level.getBlockState(other);
-        if (!beside.is(state.getBlock()) || beside.getValue(ChestBlock.TYPE) != state.getValue(ChestBlock.TYPE).getOpposite()
-                || other.equals(pos)) {
+        if (other.equals(pos) || !beside.is(state.getBlock())
+                || beside.getValue(ChestBlock.TYPE) != state.getValue(ChestBlock.TYPE).getOpposite()) {
             return new Chest(List.of(pos));
         }
         return new Chest(pos.compareTo(other) < 0 ? List.of(pos, other) : List.of(other, pos));
@@ -139,6 +170,15 @@ final class Chests {
 
     void failed() {
         unreachable = true;
+    }
+
+    /** Closes it for a while. False while one is just being opened. */
+    boolean pause() {
+        if (opening) {
+            return false;
+        }
+        close();
+        return true;
     }
 
     void close() {
@@ -182,11 +222,11 @@ final class Chests {
             if (++trips > MAX_TRIPS) {
                 return fail();
             }
-            walker.travel(client, new Target.Place("a chest", new Goal.Near(new Pos(first.getX(), first.getY(), first.getZ()), CLOSE)));
+            walker.travel(client, new Target.Place("a chest or barrel", new Goal.Near(new Pos(first.getX(), first.getY(), first.getZ()), CLOSE)));
             return Result.BUSY;
         }
         if (unreachable || !chest.isThere(player.level())
-                || chest.halves.stream().anyMatch(p -> ChestBlock.isChestBlockedAt(player.level(), p))) {
+                || chest.halves.stream().anyMatch(p -> isBlocked(player.level(), p))) {
             return fail();
         }
         for (BlockPos half : chest.halves) {
@@ -233,7 +273,7 @@ final class Chests {
         }
         travelled = true;
         centering = 0;
-        walker.travel(client, new Target.Spot("a chest", new Goal.AnyOf(stands)));
+        walker.travel(client, new Target.Spot(chest.isBarrel(player.level()) ? "a barrel" : "a chest", new Goal.AnyOf(stands)));
         return Result.BUSY;
     }
 

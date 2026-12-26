@@ -641,6 +641,41 @@ final class SchematicJob implements Job, Zone {
     }
 
     @Override
+    public String title() {
+        return "building " + file + " at " + name;
+    }
+
+    @Override
+    public boolean pause(Minecraft client, LocalPlayer player) {
+        closeSign(client);
+        if (part == null ? !depot.pause() : !part.pause(client, player)) {
+            return false;
+        }
+        if (lastPlaced != null) {
+            // Whether it is there shows a little later. A block to stand on has to be remembered, or it would stay.
+            if (pause > 0) {
+                return false;
+            }
+            check(player);
+        }
+        save();
+        return true;
+    }
+
+    @Override
+    public void resume(Minecraft client, LocalPlayer player) {
+        depot.resume();
+        if (part != null) {
+            part.resume(client, player);
+        }
+        dirty = true;
+        onTheWay = false;
+        // The player looks somewhere else now.
+        aimed = null;
+        sneaking = null;
+    }
+
+    @Override
     public void close() {
         if (part != null) {
             part.close();
@@ -679,7 +714,7 @@ final class SchematicJob implements Job, Zone {
         if (depot.isBusy()) {
             walker.stay(client, player);
             if (!depot.work(client, player)) {
-                walker.handOver(client, "Stopped because the chest was closed. Use " + command + " to go on.");
+                walker.handOver(client, "Stopped because the chest or barrel was closed. Use " + command + " to go on.");
             }
             // The chest may have been far from the site.
             onTheWay = false;
@@ -817,7 +852,7 @@ final class SchematicJob implements Job, Zone {
             case FOUND -> {
                 depot.addStorage(storage.chests());
                 if (storage.chests().isEmpty()) {
-                    Walker.say(client, "There are no chests around " + storage.name() + ".", ChatFormatting.YELLOW);
+                    Walker.say(client, "There are no chests or barrels around " + storage.name() + ".", ChatFormatting.YELLOW);
                 } else {
                     Walker.say(client, "Looking for materials in the chests around " + storage.name() + ".");
                     depot.look(() -> shortfall(player).isEmpty() && !lacksScaffolding(player, true));
@@ -885,7 +920,7 @@ final class SchematicJob implements Job, Zone {
         if (depot.closed() > closedChests) {
             int more = depot.closed() - closedChests;
             closedChests = depot.closed();
-            Walker.say(client, "I couldn't get to or open " + more + (more == 1 ? " chest." : " chests."));
+            Walker.say(client, "I couldn't get to or open " + more + (more == 1 ? " chest or barrel." : " chests or barrels."));
         }
         if ((!lacking.isEmpty() || building && lacksScaffolding(player, true)) && storage != null && !storage.isDone()) {
             visitStorage(client, player);
@@ -954,7 +989,7 @@ final class SchematicJob implements Job, Zone {
             }
             if (!cannot.isEmpty()) {
                 Walker.say(client, "I can't get " + list(cannot) + ". I'll build the rest and leave those places open. "
-                        + "If you have them, put them in your inventory" + (storage != null ? " or a chest around " + storage.name() : waypoint.isProtecting() ? " or a chest in the protected area" : "")
+                        + "If you have them, put them in your inventory" + (storage != null ? " or a chest or barrel around " + storage.name() : waypoint.isProtecting() ? " or a chest or barrel in the protected area" : "")
                         + " and use " + command + " again.");
             }
         }

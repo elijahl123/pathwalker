@@ -74,6 +74,27 @@ interface Job {
         return List.of();
     }
 
+    /** What the player calls it, such as "mining iron ore". */
+    default String title() {
+        return "the task";
+    }
+
+    /**
+     * Lets go of whatever is open or in hand, because the player takes over for a while. Asked again every tick until it
+     * is true, so that something can be finished first that must not be left halfway. {@link #work} goes on later.
+     */
+    default boolean pause(Minecraft client, LocalPlayer player) {
+        return true;
+    }
+
+    /** Called when it goes on after that. The player may have changed anything in the meantime. */
+    default void resume(Minecraft client, LocalPlayer player) { }
+
+    /** Whether the player has to be back where they were before it goes on. */
+    default boolean needsPlace() {
+        return true;
+    }
+
     /** Called when the job ends for any reason. */
     void close();
 }
