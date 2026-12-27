@@ -206,7 +206,7 @@ final class Placement {
     }
 
     /** Whether clicking on it does nothing. */
-    private static boolean isHarmless(Level level, BlockPos pos, BlockState state) {
+    static boolean isHarmless(Level level, BlockPos pos, BlockState state) {
         var block = state.getBlock();
         return block instanceof StairBlock || block instanceof SlabBlock || block instanceof WallBlock
                 || block instanceof FenceBlock || block instanceof IronBarsBlock

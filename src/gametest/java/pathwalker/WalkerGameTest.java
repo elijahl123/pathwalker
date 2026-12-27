@@ -6092,6 +6092,15 @@ public class WalkerGameTest implements FabricClientGameTest {
             check("placing elsewhere works", places(1, 0, -2) && blocks("dirt", 1, 1, -2, 1, 1, -2) == 1);
             check("and so does breaking", hits(2, 1, 0));
             command("goto stop");
+            for (String block : List.of("note_block", "red_bed", "cake")) {
+                // Without sneaking, a click would use them instead.
+                fill(-1, 1, -2, -1, 1, -2, block);
+                begin("goto pos 12 101 12", 0);
+                context.runOnClient(c -> c.player.setPos(0.5, Y + 1, 0.5));
+                int before = Pilot.refused;
+                check("nothing is placed against a " + block, !places(-1, 1, -2) && Pilot.refused > before);
+                command("goto stop");
+            }
             command("wp remove spot");
             command("goto protect remove stone");
             run("a trip after that", "goto pos 6 101 6", 300);

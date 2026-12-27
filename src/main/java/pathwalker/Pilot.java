@@ -585,7 +585,7 @@ final class Pilot {
         BlockPlaceContext context = new BlockPlaceContext(player, hand, player.getMainHandItem(), hit);
         BlockPos spot = context.getClickedPos();
         if (!context.canPlace() || !walker.mayPlace(player, spot)
-                || !player.isSecondaryUseActive() && state.getMenuProvider(player.level(), on) != null) {
+                || !player.isSecondaryUseActive() && !Placement.isHarmless(player.level(), on, state)) {
             return refuse(spot, "place a block");
         }
         placing = spot;
