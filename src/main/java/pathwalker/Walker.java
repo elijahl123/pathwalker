@@ -396,6 +396,7 @@ final class Walker {
         watchTicks = 0;
         deadEnds.clear();
         lostAt = null;
+        pilot.anew();
         drop();
         plan(client);
     }

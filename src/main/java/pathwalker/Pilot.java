@@ -2,8 +2,10 @@ package pathwalker;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import baritone.Baritone;
 import baritone.api.BaritoneAPI;
@@ -65,6 +67,10 @@ final class Pilot {
     /** For how many ticks the way costs are kept, which take the blocks as they are but the inventory as it was. */
     private static final int RULES_TICKS = 5;
     private static final int STUCK_TICKS = 200;
+    /** How much longer than expected a single step may take. */
+    private static final int TIMEOUT_TICKS = 100;
+    /** The same as {@link #STUCK_TICKS} for going to and fro where the player has been already. */
+    private static final int LOST_TICKS = 600;
     private static final int MAX_STARTS = 6;
     private static final int MAX_REFUSALS = 3;
     /** Letting go in the middle of a jump or fall takes no longer than this. */
@@ -72,7 +78,7 @@ final class Pilot {
     /** How many steps before a block has to be placed to have one in the hotbar. */
     private static final int READY_STEPS = 6;
     private static final int BUCKET_FALL = 100;
-    /** How many times longer breaking a block takes while swimming, and the longest to wait for one, in ticks. */
+    /** How many times longer breaking a block takes while swimming, and the longest to wait for that, in ticks. */
     private static final int AFLOAT = 5;
     private static final int MAX_PATIENCE = 2_000;
     /** How long to search, in milliseconds, for a trip that is only worth it when the way is short. */
@@ -104,8 +110,12 @@ final class Pilot {
     private int index;
     private final Map<Pos, Integer> starts = new HashMap<>();
     private Vec3 lastPlace = Vec3.ZERO;
-    private int lastIndex;
+    /** For how many ticks the player has been about there. */
     private int idle;
+    /** For how many ticks nothing new has happened: no new ground, no other block broken or placed. */
+    private int stale;
+    private final Set<Pos> been = new HashSet<>();
+    private final Set<BlockPos> changed = new HashSet<>();
     /** Whether a block was placed. */
     private boolean struck;
     /** What was hit since something last happened, and for how long that may take. */
@@ -255,7 +265,18 @@ final class Pilot {
         this.strict = strict;
         trips++;
         turnTo(player, to);
-        lastPlace = player.position();
+    }
+
+    /**
+     * Forgets what has been tried. For a new target only: an item can keep drifting to and fro out of reach, and coming up
+     * for air again and again doesn't get anybody anywhere either.
+     */
+    void anew() {
+        idle = stale = 0;
+        digging.clear();
+        been.clear();
+        changed.clear();
+        struck = false;
     }
 
     /** Changes the goal, or takes up changed settings. What is left of the route stays if it still leads there. */
@@ -265,8 +286,6 @@ final class Pilot {
         rules = null;
         failed = false;
         refusals = 0;
-        idle = 0;
-        digging.clear();
         starts.clear();
     }
 
@@ -361,16 +380,30 @@ final class Pilot {
     }
 
     private boolean isStuck(LocalPlayer player) {
-        // Not every hit counts, because in water digging can start over again and again.
-        boolean broke = digging.keySet().removeIf(p -> player.level().getBlockState(p).isAir() || !player.level().getFluidState(p).isEmpty());
-        if (struck || broke || index != lastIndex || !player.position().closerThan(lastPlace, 1)) {
-            lastPlace = player.position();
-            lastIndex = index;
-            struck = false;
-            idle = 0;
+        // Only what is new counts. Bobbing in the water, hitting a block again and again or a new way to the same place don't.
+        boolean news = been.add(Walker.feet(player)) || struck;
+        struck = false;
+        for (BlockPos p : List.copyOf(digging.keySet())) {
+            if (player.level().getBlockState(p).isAir() || !player.level().getFluidState(p).isEmpty()) {
+                digging.remove(p);
+                news |= changed.add(p);
+            }
+        }
+        double dx = player.getX() - lastPlace.x, dz = player.getZ() - lastPlace.z;
+        if (news) {
+            stale = 0;
             digging.clear();
         }
-        if (++idle <= STUCK_TICKS + digging.values().stream().mapToInt(Integer::intValue).sum()) {
+        if (news || dx * dx + dz * dz > 1) {
+            lastPlace = player.position();
+            idle = 0;
+        }
+        idle++;
+        stale++;
+        int patience = Math.min(MAX_PATIENCE, digging.values().stream().mapToInt(Integer::intValue).sum());
+        // Baritone reckons with how long digging takes on dry land.
+        BaritoneAPI.getSettings().movementTimeoutTicks.value = TIMEOUT_TICKS + patience;
+        if (idle <= STUCK_TICKS + patience && stale <= LOST_TICKS + patience) {
             return false;
         }
         PathwalkerClient.LOGGER.info("Baritone got stuck at {}, step {} of {}{}", player.position(), index, path == null ? 0 : path.steps().size(),
@@ -594,7 +627,7 @@ final class Pilot {
 
     void used(InteractionResult result) {
         if (placing != null && result.consumesAction()) {
-            struck = true;
+            struck = changed.add(placing);
             walker.placed(placing);
         }
         placing = null;
