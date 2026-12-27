@@ -105,6 +105,7 @@ final class GotoCommand {
                         .then(literal("reset").executes(this::resetPlaceable)))
                 .then(literal("set")
                         .executes(this::settings)
+                        .then(engine())
                         .then(toggle("breaking", c -> c.breaking, (c, v) -> c.breaking = v))
                         .then(number("batch", 1, 64, c -> c.batch, (c, v) -> c.batch = v))
                         .then(breakcost()
@@ -429,6 +430,19 @@ final class GotoCommand {
         config.placeableBlocks = new ArrayList<>(Config.PLACEABLE);
         changed(context);
         return listPlaceable(context);
+    }
+
+    private LiteralArgumentBuilder<FabricClientCommandSource> engine() {
+        settings.add(new Setting("engine", () -> config.engine));
+        var node = literal("engine").executes(c -> tell(c.getSource(), "engine is " + config.engine + "."));
+        for (String name : Config.ENGINES) {
+            node.then(literal(name).executes(c -> {
+                config.engine = name;
+                changed(c);
+                return tell(c.getSource(), "engine is now " + name + ".");
+            }));
+        }
+        return node;
     }
 
     private LiteralArgumentBuilder<FabricClientCommandSource> toggle(String name, Function<Config, Boolean> get,

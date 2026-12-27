@@ -102,7 +102,9 @@ final class BucketLanding {
         }
         if (!full && ticks % 2 == 0) {
             Tools.hold(client, empty);
-            Walker.face(player, Vec3.atCenterOf(poured));
+            // The bottom of it, which is further down than the eyes even when the player is swimming. The server may see them
+            // standing, and from there, looking up from below the middle would miss the water.
+            Walker.face(player, Vec3.atBottomCenterOf(poured));
             client.gameMode.useItem(player, InteractionHand.MAIN_HAND);
         }
         return !full;

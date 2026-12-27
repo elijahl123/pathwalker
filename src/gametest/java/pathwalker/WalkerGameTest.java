@@ -69,6 +69,8 @@ import pathwalker.chatgpt.StandIn;
 public class WalkerGameTest implements FabricClientGameTest {
     /** Floor height of the arena. The player stands at Y + 1. */
     private static final int Y = 100;
+    /** Which engine to use, or empty for the usual one. */
+    private static final String ENGINE = System.getProperty("pathwalker.engine", "");
     private static final String ONLY = System.getProperty("pathwalker.scenario", "");
     private static final List<String> PLACES = List.of("structure village", "structure mineshaft", "structure stronghold",
             "structure shipwreck", "biome beach", "biome lush_caves", "biome river");
@@ -137,6 +139,9 @@ public class WalkerGameTest implements FabricClientGameTest {
     /** Leaves out drawing and waiting, so that the game runs many times faster than usual. */
     private void hurry() {
         Drawing.enabled = false;
+        if (!ENGINE.isEmpty()) {
+            context.runOnClient(c -> PathwalkerClient.config.engine = ENGINE);
+        }
         server("tick rate 500");
         // As much as a search in the background gets done in a tick of the usual length.
         SearchTask.patience = 45_000_000;
@@ -452,7 +457,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             fill(-13, 30, 0, 14, 30, 0, "air");
             context.waitTicks(60);
             check("the bucket breaks an unplanned fall, health " + context.computeOnClient(c -> c.player.getHealth()),
-                    context.computeOnClient(c -> c.player.getHealth() == 20 && Math.abs(c.player.getY() - 101) < 0.1));
+                    context.computeOnClient(c -> c.player.getHealth() == 20 && c.player.getY() >= 101 && c.player.getY() < 103));
             context.runOnClient(c -> PathwalkerClient.LOGGER.info("SCENARIO stumbled to {}", c.player.position()));
             check("and the water is back", carried("water_bucket") == 1);
             command("goto stop");

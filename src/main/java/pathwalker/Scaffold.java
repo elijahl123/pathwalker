@@ -63,6 +63,11 @@ final class Scaffold {
         return spare(player, config, reserved).values().stream().mapToInt(Integer::intValue).sum();
     }
 
+    /** What there is to place, apart from what is needed for something else. */
+    static List<Item> items(LocalPlayer player, Config config, ToIntFunction<Item> reserved) {
+        return !config.placing || !player.mayBuild() ? List.of() : List.copyOf(spare(player, config, reserved).keySet());
+    }
+
     /** The slot to place from, or -1. One that is in hand comes first, then the smallest stack to free its slot. */
     static int slot(LocalPlayer player, Config config, ToIntFunction<Item> reserved) {
         List<Predicate<BlockState>> allowed = allowed(config);

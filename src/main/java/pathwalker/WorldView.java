@@ -238,6 +238,11 @@ final class WorldView implements CellSource {
         return keep.test(state) || isOffLimits(pos);
     }
 
+    /** Whether something may be broken that is no obstacle, such as grass. */
+    boolean mayClear(BlockState state, BlockPos pos) {
+        return canBreak && state.getFluidState().isEmpty() && !isProtected(state, pos);
+    }
+
     boolean isOffLimits(BlockPos pos) {
         return zone != null && zone.contains(pos) ? !zone.mayBreak(pos) : isInArea(pos.getX(), pos.getZ());
     }

@@ -45,6 +45,7 @@ import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.level.block.LadderBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
@@ -125,6 +126,12 @@ final class Walker {
     private static final double BRINK = 0.72;
     private static final int PLACE_PAUSE = 4;
     private static final int MAX_RETURNS = 5;
+    /** How far to get away from a place where Baritone found no way before it is asked again. */
+    private static final double AWAY = 24;
+    /** How many blocks of open water on the straight way there make it worth taking the boat. */
+    private static final int WIDE_WATER = 16;
+    private static final int WATER_STEP = 4;
+    private static final int WATER_LOOK = 160;
     /** Closer to the goal than this, the player leaves the horse behind when it can't get there. */
     private static final int WALKING_DISTANCE = 64;
     private static final int EDGE_WAIT = 200;
@@ -224,6 +231,15 @@ final class Walker {
     /** How often a path that stops short has led to the same area on this trip. */
     private final Map<Pos, Integer> deadEnds = new HashMap<>();
     private final Runner runner = new Runner(this);
+    /** Baritone, which takes trips on foot. What it can't do is left to the rest of this class. */
+    private final Pilot pilot;
+    /** Where Baritone found no way on this trip, or null. Close to there it isn't asked again. */
+    private Vec3 lostAt;
+    /** The route by Baritone that was last looked at, and the steps on it that were not to our liking from the start. */
+    private Path watched;
+    private final java.util.BitSet odd = new java.util.BitSet();
+    /** Whether the job has been told where the current route leads. */
+    private boolean announced;
     private final Eating eating = new Eating();
     private final Doors doors = new Doors(this);
     private final Guard guard;
@@ -272,6 +288,12 @@ final class Walker {
         this.config = config;
         this.waypoints = waypoints;
         this.guard = new Guard(waypoints);
+        this.pilot = new Pilot(this, config);
+    }
+
+    /** Whether the player is in the middle of a jump or the like that nothing may interrupt. */
+    private boolean flying() {
+        return runner.flying() || pilot.busy();
     }
 
     /**
@@ -362,6 +384,8 @@ final class Walker {
         climbed = false;
         watchTicks = 0;
         deadEnds.clear();
+        lostAt = null;
+        drop();
         plan(client);
     }
 
@@ -661,6 +685,8 @@ final class Walker {
     /** Forgets the path, and any search for one. */
     private void drop() {
         path = null;
+        announced = false;
+        pilot.release();
         if (search != null) {
             search.cancel();
             search = null;
@@ -720,8 +746,18 @@ final class Walker {
     }
 
     void tick(Minecraft client) {
+        try {
+            work(client);
+        } finally {
+            // Baritone comes next in this tick.
+            pilot.watch();
+        }
+    }
+
+    private void work(Minecraft client) {
         LocalPlayer player = client.player;
         striking = false;
+        Gate.open();
         if (!paused.isEmpty() && (player == null || client.level == null || !player.isAlive())) {
             if (player != null) {
                 say(client, "Not paused any more, because you died: " + paused.stream().map(Paused::title).collect(Collectors.joining(", ")) + ".",
@@ -796,7 +832,7 @@ final class Walker {
             player.onUpdateAbilities();
         }
         boolean mounted = Riding.horse(player) != null;
-        if (pausing && !landing.falling() && !runner.flying() && !(mounted && riding.isJumping())) {
+        if (pausing && !landing.falling() && !flying() && !(mounted && riding.isJumping())) {
             if (!mounted && player.onGround() && player.getDeltaMovement().horizontalDistance() > SLOW && ++braking < BRAKE_TICKS) {
                 brake(client);
                 return;
@@ -840,7 +876,7 @@ final class Walker {
                 return;
             }
         }
-        if (!landing.falling() && !runner.flying() && !(mounted && riding.isJumping()) && isPausedBy(client.gui.screen(), player)) {
+        if (!landing.falling() && !flying() && !(mounted && riding.isJumping()) && isPausedBy(client.gui.screen(), player)) {
             eating.stop(client);
             release(client);
             return;
@@ -848,18 +884,23 @@ final class Walker {
         if (surface(client, player)) {
             return;
         }
-        if (!landing.falling() && !runner.flying() && !(job instanceof HuntJob) && guard.work(client, player, config, false)) {
+        if (!landing.falling() && !flying() && !(job instanceof HuntJob) && guard.work(client, player, config, false)) {
             halt(client);
             press(client.options.keyAttack, false);
             press(client.options.keyJump, player.isInWater());
             return;
         }
         if ((client.gui.screen() == null || job == null || !job.isUsing(client.gui.screen()))
-                && !landing.falling() && !runner.flying()
+                && !landing.falling() && !flying()
                 && eating.work(client, player, canEat(player))) {
             halt(client);
             press(client.options.keyAttack, false);
             press(client.options.keyJump, player.isInWater());
+            return;
+        }
+        if (pilot.busy() && (!pilot.engaged() || pausing || isPausedBy(client.gui.screen(), player) || eating.isDue(player, canEat(player)))) {
+            // Something else is waiting for the player, so Baritone doesn't get another turn once the jump is over.
+            release(client);
             return;
         }
         if (boating.finish(client, player, view, target == null || !config.boat)) {
@@ -874,7 +915,7 @@ final class Walker {
         }
         doorCooldown = Math.max(0, doorCooldown - 1);
         placeCooldown = Math.max(0, placeCooldown - 1);
-        if (!landing.falling() && !runner.flying()) {
+        if (!landing.falling() && !flying()) {
             if (job != null && target != null && back == null && job.interrupts(player, hurt)) {
                 endTrip(client);
             }
@@ -917,19 +958,231 @@ final class Walker {
             rest(client);
             return;
         }
-        if (canGlide(player) && !runner.flying() && !landing.falling() && gliding.takeOff(client, player, goal)) {
+        if (canGlide(player) && !flying() && !landing.falling() && gliding.takeOff(client, player, goal)) {
             release(client);
             drop();
             return;
         }
-        if (path == null) {
+        if (path == null && search == null && !pilot.engaged() && canPilot(player)) {
+            embark(player);
+        }
+        if (pilot.engaged()) {
+            drive(client, player);
+        } else if (path == null) {
             release(client);
-            // A long search must not use up the player's air.
-            press(client.options.keyJump, player.isInWater()
-                    && (!player.isUnderWater() || player.getAirSupply() < THINKING_AIR));
+            floatUp(client, player);
             think(client, player);
         } else {
             follow(client, player);
+        }
+    }
+
+    /** A long search must not use up the player's air. */
+    private static void floatUp(Minecraft client, LocalPlayer player) {
+        press(client.options.keyJump, player.isInWater() && (!player.isUnderWater() || player.getAirSupply() < THINKING_AIR));
+    }
+
+    // Trips with Baritone
+
+    /** Whether Baritone can take the player to the goal from here. Horses, boats and diving are beyond it. */
+    private boolean canPilot(LocalPlayer player) {
+        if (!config.engine.equals(Config.BARITONE) || player.getVehicle() != null || player.isUnderWater() || dismounting
+                || job != null || lostAt != null && player.position().closerThan(lostAt, AWAY)
+                || !player.onGround() && !player.isInWater() && !player.onClimbable()) {
+            return false;
+        }
+        lostAt = null;
+        Pos from = feet(player), to = goal.place(from);
+        return !(wet(level, to.x(), to.y(), to.z()) && wet(level, to.x(), to.y() + 1, to.z()))
+                && !(config.boat && boating.isReady(player) && isWaterAhead(from, to));
+    }
+
+    /** Whether the straight way there leads over so much open water that a boat is better. */
+    private boolean isWaterAhead(Pos from, Pos to) {
+        double dx = to.x() - from.x(), dz = to.z() - from.z(), far = Math.hypot(dx, dz);
+        int wide = 0;
+        for (int d = 0; d < Math.min(far, WATER_LOOK); d += WATER_STEP) {
+            int x = (int) Math.round(from.x() + dx * d / far), z = (int) Math.round(from.z() + dz * d / far);
+            BlockPos top = new BlockPos(x, level.getHeight(Heightmap.Types.WORLD_SURFACE, x, z) - 1, z);
+            wide = Shores.isInOpenWater(level, new Pos(x, top.getY(), z)) ? wide + WATER_STEP : 0;
+            if (wide >= WIDE_WATER) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Has Baritone begin the trip, or the next part of it. */
+    private void embark(LocalPlayer player) {
+        skills = skills(player, target);
+        view = now(player);
+        Pos start = startOf(player, view, skills);
+        boolean first = !climbed && target.limit() == 0;
+        climbing = first && isBuried(player, start, goal.place(start));
+        Goal way = climbing ? new Goal.Surface(view::surface, goal) : first ? ashore(start, goal.place(start)) : null;
+        climbing = way != null;
+        announced = false;
+        pilot.head(player, way == null ? goal : way, target.limit() > 0);
+        PathwalkerClient.LOGGER.info("Baritone takes the trip to {} from {}{}", target.name(), start, climbing ? ", into the open first" : "");
+    }
+
+    private void drive(Minecraft client, LocalPlayer player) {
+        release(client);
+        Pilot.State state = pilot.drive(client, player);
+        path = pilot.path();
+        index = pilot.index();
+        switch (state) {
+            case SEARCHING -> floatUp(client, player);
+            case GOING -> {
+                view = now(player);
+                edgeTicks = 0;
+                announce(path.end());
+                watchRoute(client, player);
+            }
+            case ARRIVED -> {
+                if (climbing) {
+                    climbing = false;
+                    climbed = true;
+                    pilot.turnTo(player, goal);
+                    return;
+                }
+                Pos end = feet(player);
+                drop();
+                view = now(player);
+                // Baritone is content with being on the right block. The rest is up to the usual last step.
+                skills = skills(player, target);
+                path = new Path(List.of(new Step(end, Move.START), new Step(end, Move.WALK)), goal.reached(end.x(), end.y(), end.z()));
+                index = 0;
+                idleTicks = 0;
+                announce(end);
+            }
+            case LOST -> lose(player);
+        }
+    }
+
+    /** Has Baritone look for another way when this one has changed for the worse. */
+    private void watchRoute(Minecraft client, LocalPlayer player) {
+        if (pilot.isDropping()) {
+            return;
+        }
+        if (path != watched) {
+            watched = path;
+            odd.clear();
+            for (int i = 1; i < path.steps().size(); i++) {
+                odd.set(i, path.broken(view::now, i - 1, 1) >= 0);
+            }
+        }
+        for (int i = index + 1; i < Math.min(path.steps().size(), index + 1 + CHECKED); i++) {
+            if (!odd.get(i) && path.broken(view::now, i - 1, 1) >= 0) {
+                PathwalkerClient.LOGGER.info("The way is not safe any more at {}, planning again", path.steps().get(i));
+                flowingUntil = level.getGameTime() + FLOW_TICKS;
+                pilot.again();
+                brake(client);
+                return;
+            }
+        }
+        if (config.avoid && !climbing && !(job instanceof HuntJob) && target.isWary() && ++watchTicks >= WATCH) {
+            Risks now = Risks.around(player);
+            boolean dodge = now.isNewOn(path, index, player, risks);
+            // Don't search all the time when there is no way round.
+            watchTicks = dodge ? WATCH - LOOK_AGAIN : 0;
+            if (dodge) {
+                PathwalkerClient.LOGGER.info("A monster has turned up on the way at {}, planning again", player.position());
+                pilot.again();
+            }
+        }
+    }
+
+    /** Lets the job know where the route leads. */
+    private void announce(Pos end) {
+        if (!announced && !climbing && path.complete() && job != null && back == null) {
+            job.planned(end);
+        }
+        announced |= path.complete();
+    }
+
+    /** When Baritone finds no way. */
+    private void lose(LocalPlayer player) {
+        Pos at = feet(player), to = goal.place(at);
+        boolean edge = !view.now(to).loaded();
+        PathwalkerClient.LOGGER.info("Baritone found no way to {} from {}", target.name(), at);
+        drop();
+        climbing = false;
+        if (edge && edgeTicks < EDGE_WAIT) {
+            // Where the loaded area ends, the next chunks may be on their way.
+            edgeTicks += EDGE_RETRY;
+        }
+        lostAt = player.position();
+    }
+
+    /** The world for the search, with the monsters that are there now. */
+    WorldView routeView(LocalPlayer player) {
+        Risks before = risks;
+        WorldView now = survey(player, target);
+        // That is about what the route takes into account.
+        risks = path == null ? risks : before;
+        return now;
+    }
+
+    /** What there is to place on the way. */
+    List<Item> scaffold(LocalPlayer player) {
+        return target != null && target.mayPlace() ? Scaffold.items(player, config, this::reserved) : List.of();
+    }
+
+    /** The slot with the block to place next, or -1. */
+    int scaffoldSlot(LocalPlayer player) {
+        return target != null && target.mayPlace() ? Scaffold.slot(player, config, this::reserved) : -1;
+    }
+
+    ClientLevel level() {
+        return level;
+    }
+
+    /** The world as it is, with what belongs to the target taken for unbreakable. */
+    WorldView now(LocalPlayer player) {
+        return look(player, target == null ? state -> false : target.keep());
+    }
+
+    /** Whether the rules allow breaking a block on the way. */
+    boolean mayBreak(LocalPlayer player, BlockPos pos, BlockState state) {
+        WorldView now = now(player);
+        Cell cell = now.now(pos.getX(), pos.getY(), pos.getZ());
+        if (cell.breakTicks() == Cell.NEVER && !(cell.passable() && now.mayClear(state, pos))) {
+            return false;
+        }
+        for (Direction side : Direction.values()) {
+            // Lava that this block holds back would come out.
+            if (side != Direction.DOWN && !cell.passable() && level.getFluidState(pos.relative(side)).is(FluidTags.LAVA)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Whether the rules allow placing a block there on the way. */
+    boolean mayPlace(LocalPlayer player, BlockPos pos) {
+        return now(player).canPlace(pos.getX(), pos.getY(), pos.getZ());
+    }
+
+    /** Gets the player ready to go on breaking a block on the way. */
+    void breaking(LocalPlayer player, BlockPos pos, BlockState state) {
+        Tools.equip(Minecraft.getInstance(), state, job == null ? Tools.Want.NOTHING : job.want(state));
+        rush(Minecraft.getInstance(), player);
+        striking = true;
+        if (job != null) {
+            job.digging(pos);
+        }
+    }
+
+    /** A door or gate is being opened on the way. */
+    void opening(BlockPos pos, BlockState state) {
+        doors.add(pos, state);
+    }
+
+    /** A block was placed on the way. */
+    void placed(BlockPos pos) {
+        if (job != null) {
+            job.placed(pos);
         }
     }
 
@@ -1003,6 +1256,7 @@ final class Walker {
         }
         if (!fled) {
             fled = true;
+            pilot.force();
             release(client);
             eating.stop(client);
             if (client.gameMode.isDestroying()) {
@@ -1070,10 +1324,11 @@ final class Walker {
             surfacing = false;
             return false;
         }
-        if (!surfacing && player.isUnderWater() && (player.getAirSupply() < Math.max(LOW_AIR, ticksToAir(player))
+        if (!surfacing && player.isUnderWater() && !(pilot.busy() && player.getAirSupply() > RISE_SPARE) && (player.getAirSupply() < Math.max(LOW_AIR, ticksToAir(player))
                 || target == null && player.getAirSupply() < LOW_AIR_COVERED && isCovered(look(player), feet(player)))) {
             surfacing = true;
             gasps++;
+            pilot.force();
             gasping = findAir(player);
             wentRound = gasping;
             PathwalkerClient.LOGGER.info("Low on air at {}, {}", player.position(),
@@ -1191,7 +1446,7 @@ final class Walker {
         return job == null || spending ? 0 : job.reserved(item);
     }
 
-    private boolean canParkour(LocalPlayer player) {
+    boolean canParkour(LocalPlayer player) {
         return config.parkour && config.sprint && !player.isMobilityRestricted()
                 && (player.getFoodData().hasEnoughFood() || player.getAbilities().mayfly)
                 && !player.hasEffect(MobEffects.SLOW_FALLING) && !player.hasEffect(MobEffects.LEVITATION)
@@ -1199,11 +1454,19 @@ final class Walker {
     }
 
     private void plan(Minecraft client) {
-        drop();
+        if (!pilot.engaged()) {
+            drop();
+        }
         goal = target.locate(client.player);
         if (goal != null) {
+            if (pilot.engaged() && !climbing) {
+                // Most of the route is still good when somebody has taken a few steps.
+                announced = false;
+                pilot.turnTo(client.player, goal);
+            }
             return;
         }
+        drop();
         if (target.lookFurther(client)) {
             Status.progress(client, target.progress());
             return;
@@ -2137,14 +2400,7 @@ final class Walker {
 
     private void strike(Minecraft client, LocalPlayer player, BlockHitResult hit) {
         striking = true;
-        if (!hasBreakPause()) {
-            MultiPlayerGameModeAccessor mode = (MultiPlayerGameModeAccessor) client.gameMode;
-            mode.pathwalker$setDestroyDelay(0);
-            if (isWorn(mode.pathwalker$getDestroyingItem(), player.getMainHandItem())) {
-                // The wear from the block before arrives only now, and the game would take it for another tool.
-                mode.pathwalker$setDestroyingItem(player.getMainHandItem());
-            }
-        }
+        rush(client, player);
         if (client.gui.screen() == null) {
             // Closing a screen keeps the game from hitting anything until the key has been up for a moment.
             client.missTime = 0;
@@ -2153,6 +2409,19 @@ final class Walker {
             // The key does nothing while a screen is open.
             player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getAttackAnimation(), false);
             player.connection.send(ServerboundPunchPacket.INSTANCE);
+        }
+    }
+
+    /** Leaves out the game's pause after every block, where that is allowed. */
+    private void rush(Minecraft client, LocalPlayer player) {
+        if (hasBreakPause()) {
+            return;
+        }
+        MultiPlayerGameModeAccessor mode = (MultiPlayerGameModeAccessor) client.gameMode;
+        mode.pathwalker$setDestroyDelay(0);
+        if (isWorn(mode.pathwalker$getDestroyingItem(), player.getMainHandItem())) {
+            // The wear from the block before arrives only now, and the game would take it for another tool.
+            mode.pathwalker$setDestroyingItem(player.getMainHandItem());
         }
     }
 

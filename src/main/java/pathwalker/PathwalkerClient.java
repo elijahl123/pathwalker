@@ -57,6 +57,7 @@ public final class PathwalkerClient implements ClientModInitializer {
                 UseJob.said = message.getString();
             }
         });
+        ClientLifecycleEvents.CLIENT_STARTED.register(client -> safely("setting up Baritone", client, c -> Pilot.hush(), null));
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> stock.leave());
         // A mistake in any of these must not take the whole game down with it.
         ClientTickEvents.START_CLIENT_TICK.register(client -> safely("remembering chests", client, stock::tick, null));

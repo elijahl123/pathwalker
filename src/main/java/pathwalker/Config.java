@@ -12,6 +12,9 @@ import net.fabricmc.loader.api.FabricLoader;
 
 /** Settings, saved as config/pathwalker.json whenever a command changes one. */
 public final class Config {
+    static final String CLASSIC = "classic";
+    static final String BARITONE = "baritone";
+    static final List<String> ENGINES = List.of(BARITONE, CLASSIC);
     private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
     private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("pathwalker.json");
 
@@ -21,6 +24,8 @@ public final class Config {
             "minecraft:andesite", "minecraft:tuff", "minecraft:netherrack", "minecraft:basalt", "minecraft:blackstone",
             "minecraft:end_stone");
 
+    /** Which engine moves the player on foot: "baritone", or "classic" for the one this mod had before. For comparing them. */
+    public String engine = CLASSIC;
     /** Block ids and #tags that are never broken. */
     public List<String> protectedBlocks = new ArrayList<>();
     /** Also never break chests, furnaces, signs and other blocks that hold data, or beds. */
@@ -93,6 +98,9 @@ public final class Config {
                     }
                     if (config.placeableBlocks == null) {
                         config.placeableBlocks = new ArrayList<>(PLACEABLE);
+                    }
+                    if (!ENGINES.contains(config.engine)) {
+                        config.engine = CLASSIC;
                     }
                     if (config.model == null) {
                         config.model = "";
