@@ -91,6 +91,9 @@ public class WalkerGameTest implements FabricClientGameTest {
     private final java.util.ArrayDeque<String> recent = new java.util.ArrayDeque<>();
     private float lastHealth = 20;
     private int lowestAir;
+    /** From how high up the player came down on farmland. From more than half a block, it may turn to dirt. */
+    private double hardestOnField;
+    private double highest;
     /** For how many ticks the player dug with the head under water. */
     private int wetDigging;
     /** Something to do once during the next run, when the player has come this far along x. */
@@ -3242,6 +3245,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             command("wp add field 0 101 -5");
             go("farm on both sides of a channel", "farm field", 6000);
             context.waitTicks(10);
+            check("lands gently on the field while farming, from " + hardestOnField, hardestOnField < 0.5);
             check("farmland on both sides is whole, " + blocks("farmland", -4, 0, 3, 4, 0, 11), blocks("farmland", -4, 0, 3, 4, 0, 11) == 72);
             check("potatoes are planted again, " + blocks("potatoes", -4, 1, 3, 4, 1, 11), blocks("potatoes", -4, 1, 3, 4, 1, 11) == 72);
             server("summon item 0.93 101 8.7 {Item:{id:\"minecraft:stick\",count:1}}");
@@ -3257,6 +3261,40 @@ public class WalkerGameTest implements FabricClientGameTest {
             command("wp remove field");
             server("gamerule minecraft:random_tick_speed 3");
         });
+
+        for (String engine : List.of(Config.BARITONE, Config.CLASSIC)) {
+            scenario("gets out of a channel without ruining the field, " + engine, () -> {
+                fill(-4, 0, 3, 4, 0, 11, "farmland[moisture=7]");
+                fill(0, 0, 3, 0, 0, 11, "water");
+                command("goto set engine " + engine);
+                try {
+                    for (int i = 0; i < 6; i++) {
+                        server("tp @p 0.5 100.3 " + (4 + i) + ".5");
+                        context.waitTicks(10);
+                        go("gets out of a channel, " + engine, "goto pos " + (i % 2 == 0 ? 3 : -3) + " 101 " + (4 + i), 300);
+                        check("lands gently on the field, " + engine + ", from " + hardestOnField, hardestOnField < 0.5);
+                    }
+                } finally {
+                    command("goto set engine baritone");
+                    fill(-4, 0, 3, 4, 0, 11, "bedrock");
+                }
+            });
+
+            scenario("goes round a field further down, " + engine, () -> {
+                fill(-6, 1, -5, 0, 1, 5, "stone");
+                fill(1, 0, -3, 6, 0, 3, "farmland[moisture=7]");
+                server("tp @p -2.5 102 0.5");
+                command("goto set engine " + engine);
+                try {
+                    go("goes round a field further down, " + engine, "goto pos 8 101 0", 400);
+                    at("goes round a field further down, " + engine, 8, Y + 1, 0);
+                    check("doesn't jump down on the field, " + hardestOnField, hardestOnField < 0.5);
+                } finally {
+                    command("goto set engine baritone");
+                    fill(1, 0, -3, 6, 0, 3, "bedrock");
+                }
+            });
+        }
 
         scenario("farm from far away", () -> {
             field();
@@ -5819,6 +5857,7 @@ public class WalkerGameTest implements FabricClientGameTest {
         lowestHealth = 20;
         lowestAir = 300;
         wetDigging = 0;
+        hardestOnField = 0;
         nearestMob = 1000;
         while (isBusy()) {
             boolean looking = context.computeOnClient(c -> PathwalkerClient.walker.looksForTarget());
@@ -5859,6 +5898,14 @@ public class WalkerGameTest implements FabricClientGameTest {
                 }
                 lowestHealth = Math.min(lowestHealth, c.player.getHealth());
                 lowestAir = Math.min(lowestAir, c.player.getAirSupply());
+                if (c.player.onGround() && c.level.getBlockState(c.player.getOnPos()).is(Blocks.FARMLAND)) {
+                    if (highest - c.player.getY() > 0.5) {
+                        PathwalkerClient.LOGGER.info("FIELD hit from {} during {}:", highest - c.player.getY(), name);
+                        recent.forEach(line -> PathwalkerClient.LOGGER.info("FIELD   {}", line));
+                    }
+                    hardestOnField = Math.max(hardestOnField, highest - c.player.getY());
+                }
+                highest = c.player.onGround() || c.player.isInWater() ? c.player.getY() : Math.max(highest, c.player.getY());
                 wetDigging += c.gameMode.isDestroying() && c.player.isUnderWater() ? 1 : 0;
                 for (var e : c.level.entitiesForRendering()) {
                     if (e instanceof Enemy) {

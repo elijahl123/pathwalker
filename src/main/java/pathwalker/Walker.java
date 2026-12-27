@@ -2229,9 +2229,11 @@ final class Walker {
                 boolean below = player.getY() < to.y() - 0.6;
                 // Coming down from high up would ruin a field. Out of water, the game lifts the player over the edge by itself.
                 boolean gently = water && view.now(to.x(), to.y() - 1, to.z()).soft();
-                // Pushing against the edge any longer would lift the player a second time.
-                floating = gently && player.getDeltaMovement().y > LIFTED && player.getY() < to.y();
-                jump = gently ? !floating && player.getY() < to.y() - GENTLE_DEPTH : water || ground && below && distance < 1.35 && facing(player, x, z) < 25;
+                boolean touching = player.horizontalCollision;
+                // Pushing against the edge any longer would lift the player a second time, and touching it from high up too far.
+                floating = gently && player.getY() < to.y()
+                        && (player.getDeltaMovement().y > LIFTED || !touching && player.getY() > to.y() - GENTLE_DEPTH);
+                jump = gently ? !floating && player.getY() < to.y() - (touching ? GENTLE_DEPTH : 1) : water || ground && below && distance < 1.35 && facing(player, x, z) < 25;
                 careful = ground && !below;
                 boolean east = to.x() != from.x();
                 if (water && below && east != (to.z() != from.z())

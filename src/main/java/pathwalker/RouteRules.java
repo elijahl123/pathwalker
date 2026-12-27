@@ -111,6 +111,11 @@ final class RouteRules extends CalculationContext {
         return cell(x, y, z).climbable();
     }
 
+    /** Fields, which are ruined by that. Not marked as overriding anything either. */
+    public double costOfLandingOn(int x, int y, int z, BlockState state) {
+        return cell(x, y, z).soft() ? Costs.TRAMPLING : 0;
+    }
+
     /** Places near monsters, spreading lava and the like. Not marked as overriding anything either. */
     public double costMultiplierAt(int x, int y, int z) {
         if (isLive()) {
