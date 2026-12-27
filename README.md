@@ -613,7 +613,8 @@ recipe gives. If something is missing, it lists what it will get and then goes o
 - When any wood will do, it goes to the nearest tree of any kind, and looks again after each tree.
 - It chops trees, digs stone, sand, clay and other natural blocks, mines ores and picks flowers and the like. It mines in the
   Nether and the End only what is found there, while you are there.
-- It makes the pickaxe that an ore needs first, so `/craft iron_pickaxe` works with an empty inventory.
+- It makes the pickaxe that an ore needs first, so `/craft iron_pickaxe` works with an empty inventory. When a pickaxe wears
+  out on the way, it makes a new one.
 - It smelts ores, sand, stone and so on at the nearest empty furnace within 64 blocks, goes back to one in a protected area, or
   makes one. It burns coal, or
   planks for small amounts, and waits there. Closing the furnace stops it, and what is inside stays there.
