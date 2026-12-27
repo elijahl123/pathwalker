@@ -404,6 +404,15 @@ class SearchTest {
         assertTrue(broken(d, find(d, A, new Goal.At(new Pos(6, 1, 0)))).isEmpty());
     }
 
+    @Test void doesNotLetGoOfOneVineToReachTheNextOneAroundACorner() {
+        Grid w = new Grid().fill(-1, -1, -2, 5, 12, 3, BEDROCK).fill(0, 1, 0, 0, 2, 0, Cell.AIR).fill(1, 1, 0, 2, 9, 1, Cell.AIR)
+                .fill(1, 1, 0, 1, 5, 0, Cell.LADDER).fill(2, 5, 1, 2, 7, 1, Cell.LADDER).fill(3, 7, 1, 3, 8, 1, Cell.AIR);
+        none(w, A, new Goal.At(new Pos(3, 7, 1)));
+        w.fill(2, 5, 0, 2, 5, 0, Cell.LADDER);
+        Path path = find(w, A, new Goal.At(new Pos(3, 7, 1)));
+        assertFalse(uses(path, Move.DIAGONAL), path.toString());
+    }
+
     @Test void climbsScaffoldingAndWalksOverIt() {
         Grid w = new Grid().corridor(6, 9).fill(4, 1, 0, 6, 6, 0, BEDROCK).fill(2, 1, 0, 3, 6, 0, Cell.SCAFFOLDING);
         Path up = find(w, A, new Goal.At(new Pos(6, 7, 0))), down = find(w, new Pos(6, 7, 0), new Goal.At(A));

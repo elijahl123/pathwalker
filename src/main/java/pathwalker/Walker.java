@@ -2201,8 +2201,10 @@ final class Walker {
                 jump = water ? player.getY() < to.y() + 0.3 : ground && player.horizontalCollision
                         && idleTicks > (view.now(to.x(), to.y() - 1, to.z()).soft() ? FIELD_BLOCKED_TICKS : BLOCKED_TICKS);
                 if (!water && !ground && player.onClimbable()) {
-                    // From one vine to the next, or off the top of it. Letting go would mean sliding down on the way.
-                    jump = player.getY() < to.y() + 0.2;
+                    // From one vine to the next, or off the top of it. Letting go would mean sliding down on the way,
+                    // below where the next vine may begin. Sneaking holds the player at this height.
+                    jump = player.getY() < to.y() + 0.05;
+                    sneak = !jump && player.getY() < to.y() + 0.25;
                 }
                 careful = !water && !ground && isBrinkAhead(player);
                 if (water) {

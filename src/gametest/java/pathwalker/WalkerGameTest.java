@@ -6366,6 +6366,25 @@ public class WalkerGameTest implements FabricClientGameTest {
             }
         });
 
+        for (String engine : List.of(Config.BARITONE, Config.CLASSIC)) {
+            scenario("from vine to vine, " + engine, () -> {
+                fill(1, 1, -1, 12, 12, -1, "stone");
+                fill(3, 1, 0, 3, 4, 0, "vine[north=true]");
+                fill(4, 4, 0, 4, 7, 0, "vine[north=true]");
+                fill(5, 7, 0, 5, 10, 0, "vine[north=true]");
+                fill(6, 9, 0, 8, 9, 0, "stone");
+                command("goto set breaking false");
+                command("goto set engine " + engine);
+                try {
+                    go("from vine to vine, " + engine, "goto pos 8 110 0", 500);
+                    check("from vine to vine, " + engine + ", without falling, health " + lowestHealth + ", " + lastTicks + " ticks", lowestHealth == 20);
+                } finally {
+                    command("goto set engine baritone");
+                    command("goto set breaking true");
+                }
+            });
+        }
+
         baritone("climbs out of a wet pit", () -> {
             fill(-6, 1, -6, 6, 8, 6, "stone");
             fill(0, 1, 0, 0, 8, 0, "air");

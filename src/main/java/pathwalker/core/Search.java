@@ -273,7 +273,8 @@ public class Search {
         for (int[] d : CORNERS) {
             int nx = x + d[0], nz = z + d[1];
             if (open(nx, y, z) && open(nx, y + 1, z) && open(x, y, nz) && open(x, y + 1, nz)
-                    && open(nx, y, nz) && open(nx, y + 1, nz) && supported(nx, y, nz)) {
+                    && open(nx, y, nz) && open(nx, y + 1, nz) && supported(nx, y, nz)
+                    && (!isHanging(x, y, z) && !isHanging(nx, y, nz) || supported(nx, y, z) && supported(x, y, nz))) {
                 offer(nx, y, nz, ground(nx, y, nz) * Math.sqrt(2), Move.DIAGONAL);
             }
         }
@@ -458,6 +459,12 @@ public class Search {
     private boolean supported(int x, int y, int z) {
         Cell c = cell(x, y, z), below = cell(x, y - 1, z);
         return c.water() || c.climbable() || below.top() > 0 && !below.danger();
+    }
+
+    /** Whether only a ladder or a vine keeps the player from falling here. Past its corner there is nothing to hold on to. */
+    private boolean isHanging(int x, int y, int z) {
+        Cell c = cell(x, y, z);
+        return c.climbable() && !c.water() && c.top() <= 0 && cell(x, y - 1, z).top() <= 0;
     }
 
     private double ground(int x, int y, int z) {
