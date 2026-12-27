@@ -599,6 +599,52 @@ final class SchematicJob implements Job, Zone {
     }
 
     @Override
+    public Zone still() {
+        LocalPlayer player = Minecraft.getInstance().player;
+        Level level = player.level();
+        Set<BlockPos> put = Set.copyOf(scaffold.keySet()), bad = Set.copyOf(wrong);
+        List<Waypoints.Waypoint> areas = List.copyOf(waypoints.protecting(Minecraft.getInstance()));
+        boolean open = relaxed, any = stage.ordinal() >= Stage.COME_DOWN.ordinal(), ground = grounded, dares = daring, none = sparing && !heading.isEmpty();
+        // Only this last resort asks about them, and counting takes a while.
+        Set<Item> spare = !open || !desperate || any ? Set.of() : blueprint.plan().values().stream().map(s -> s.getBlock().asItem()).distinct()
+                .filter(i -> have(player, i) > need.getOrDefault(i, 0)).collect(Collectors.toUnmodifiableSet());
+        boolean last = desperate;
+        return new Zone() {
+            @Override
+            public boolean contains(int x, int z) {
+                return SchematicJob.this.contains(x, z);
+            }
+
+            @Override
+            public boolean contains(BlockPos p) {
+                return SchematicJob.this.contains(p);
+            }
+
+            @Override
+            public boolean mayBreak(BlockPos p) {
+                BlockState state = level.getBlockState(p);
+                if (put.contains(p) || bad.contains(p)) {
+                    return true;
+                }
+                if (blueprint.fills(p)) {
+                    return open && !state.hasBlockEntity() && (dropsItself(state) || last && (any || spare.contains(state.getBlock().asItem())));
+                }
+                return isWildLeaf(state) && areas.stream().noneMatch(w -> w.protects(p.getX(), p.getZ()));
+            }
+
+            @Override
+            public boolean mayPlace(BlockPos p) {
+                return !none && !blueprint.fills(p) && (!ground || isWayDown(level, p, put::contains, dares) || canPillar(level, p.above()));
+            }
+
+            @Override
+            public Zone still() {
+                return this;
+            }
+        };
+    }
+
+    @Override
     public void digging(BlockPos p) {
         if (part != null) {
             part.digging(p);
@@ -614,9 +660,12 @@ final class SchematicJob implements Job, Zone {
 
     /** Whether these are leaves of a tree that nobody has claimed. */
     private boolean isWild(Level level, BlockPos p) {
-        BlockState state = level.getBlockState(p);
-        return state.is(BlockTags.LEAVES) && !state.getValueOrElse(LeavesBlock.PERSISTENT, false)
+        return isWildLeaf(level.getBlockState(p))
                 && waypoints.protecting(Minecraft.getInstance()).stream().noneMatch(w -> w.protects(p.getX(), p.getZ()));
+    }
+
+    private static boolean isWildLeaf(BlockState state) {
+        return state.is(BlockTags.LEAVES) && !state.getValueOrElse(LeavesBlock.PERSISTENT, false);
     }
 
     /** Has the leaves removed that may hide where these blocks go. False when there are none left to try. */
@@ -2424,12 +2473,16 @@ final class SchematicJob implements Job, Zone {
 
     /** Whether one can dig down from here to the ground, through nothing but blocks to stand on and without falling far. */
     private boolean isWayDown(Level level, BlockPos feet) {
+        return isWayDown(level, feet, scaffold::containsKey, daring);
+    }
+
+    private boolean isWayDown(Level level, BlockPos feet, Predicate<BlockPos> scaffold, boolean daring) {
         BlockPos p = feet.below();
         int fall = 0;
         while (p.getY() > waypoint.y() - DEPTH && !blueprint.fills(p)) {
             boolean open = level.getBlockState(p).getCollisionShape(level, p).isEmpty();
             // The block that is to be put up here to stand on isn't there yet.
-            if (!open && !scaffold.containsKey(p) || open && !p.equals(feet.below()) && ++fall > SAFE_FALL && !daring) {
+            if (!open && !scaffold.test(p) || open && !p.equals(feet.below()) && ++fall > SAFE_FALL && !daring) {
                 break;
             }
             if (!open) {

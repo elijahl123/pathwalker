@@ -1,0 +1,8 @@
+This program contains Baritone (https://github.com/cabaletta/baritone), by leijurv and contributors.
+Baritone and the changes made to it for Pathwalker are covered by the GNU Lesser General Public License, version 3.
+See LGPL-3.0.txt and GPL-3.0.txt in this folder.
+
+Baritone is a separate library in META-INF/jars of this jar. You may replace it by a version of your own, and you
+may take Pathwalker apart as far as that is needed to find mistakes in such a version.
+
+Source code of the version in this jar: branch "pathwalker-26.4" of https://github.com/elijahl123/baritone

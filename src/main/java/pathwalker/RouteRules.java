@@ -27,6 +27,7 @@ import pathwalker.core.Costs;
  */
 final class RouteRules extends CalculationContext {
     private final WorldView view;
+    private final WorldView steady;
     /** For the thread that searches. It remembers places, which the world may have changed when the game asks. */
     private final SearchWorld remembered;
     private final Thread game = Thread.currentThread();
@@ -41,7 +42,8 @@ final class RouteRules extends CalculationContext {
                 new BlockStateInterface(baritone.getPlayerContext(), true), new Speeds(player), places, bucket, sprint, frostWalker(player),
                 (float) player.getAttributeValue(Attributes.WATER_MOVEMENT_EFFICIENCY));
         this.view = view;
-        remembered = new SearchWorld(view);
+        steady = view.still();
+        remembered = new SearchWorld(steady);
     }
 
     private static int frostWalker(LocalPlayer player) {
@@ -70,7 +72,7 @@ final class RouteRules extends CalculationContext {
             return cell.effort();
         }
         // What the player could just walk through, such as grass, isn't known as breakable here.
-        return cell.passable() && !cell.danger() && view.mayClear(current, new BlockPos(x, y, z)) ? 1 : ActionCosts.COST_INF;
+        return cell.passable() && !cell.danger() && (isLive() ? view : steady).mayClear(current, new BlockPos(x, y, z)) ? 1 : ActionCosts.COST_INF;
     }
 
     @Override
@@ -112,7 +114,7 @@ final class RouteRules extends CalculationContext {
 
     @Override
     public boolean isPossiblyProtected(int x, int y, int z) {
-        return view.isOffLimits(new BlockPos(x, y, z));
+        return (isLive() ? view : steady).isOffLimits(new BlockPos(x, y, z));
     }
 
     /** How fast blocks break with the best tool of the whole inventory, not only of the hotbar. */

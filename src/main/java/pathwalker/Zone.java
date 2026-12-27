@@ -12,4 +12,7 @@ interface Zone {
 
     /** Whether a block may be placed here to walk on. */
     boolean mayPlace(BlockPos pos);
+
+    /** The same rules as they are now, which stay like that and may be asked for on any thread. */
+    Zone still();
 }

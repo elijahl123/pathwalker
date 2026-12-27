@@ -210,6 +210,7 @@ final class HandJob implements Job {
             }
             count += left;
         }
+        walker.threw(player, item);
         pause = PAUSE_TICKS;
     }
 

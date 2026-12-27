@@ -128,7 +128,8 @@ final class Pilot {
         s.chatControl.value = false;
         s.chatControlAnyway.value = false;
         s.prefixControl.value = false;
-        s.logger.value = message -> PathwalkerClient.LOGGER.debug("Baritone: {}", message.getString());
+        s.chatDebug.value = Lag.DEBUG;
+        s.logger.value = message -> PathwalkerClient.LOGGER.info("Baritone: {}", message.getString());
         s.notifier.value = (message, error) -> { };
         s.toaster.value = (title, message) -> { };
         s.renderPath.value = false;
@@ -209,7 +210,7 @@ final class Pilot {
     }
 
     /** Where the player is by Baritone's reckoning. */
-    private Pos feet() {
+    Pos feet() {
         return pos(baritone.getPlayerContext().playerFeet());
     }
 

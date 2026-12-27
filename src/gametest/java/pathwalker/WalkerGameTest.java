@@ -1400,6 +1400,7 @@ public class WalkerGameTest implements FabricClientGameTest {
 
         procedures();
         pausing();
+        onBaritone();
         remembering();
         stress();
         stress2();
@@ -1522,18 +1523,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             check(creative, creative.endsWith("you are missing: 3 Diamond, 1 Stick."));
         });
 
-        scenario("craft an iron pickaxe from nothing", () -> {
-            meadow();
-            server("fill -14 90 -14 14 97 14 minecraft:stone");
-            server("place feature minecraft:oak 9 " + (Y + 1) + " -9");
-            server("place feature minecraft:oak 9 " + (Y + 1) + " 0");
-            fill(-9, 0, 4, -8, 0, 5, "iron_ore");
-            go("craft from nothing", "craft iron_pickaxe", 6000);
-            check("an iron pickaxe", carried("iron_pickaxe") == 1);
-            check("made the stone one on the way", carried("stone_pickaxe") == 1);
-            check("one furnace", blocks("furnace", -14, -10, -14, 14, 5, 14) == 1);
-            photo("craft-from-nothing");
-        });
+        scenario("craft an iron pickaxe from nothing", this::ironFromNothing);
 
         scenario("craft at a furnace that is in use", () -> {
             fill(4, 1, 0, 4, 1, 0, "furnace");
@@ -2039,8 +2029,9 @@ public class WalkerGameTest implements FabricClientGameTest {
             context.runOnClient(c -> c.gameMode.useItemOn(c.player, InteractionHand.MAIN_HAND,
                     new BlockHitResult(new Vec3(0.5, Y + 1.5, 2), Direction.NORTH, new BlockPos(0, Y + 1, 2), false)));
             context.waitFor(c -> c.gui.screen() instanceof ContainerScreen);
-            // The chest opens when the server answers, and until then the walk goes on: what counts is that it stops then.
-            context.waitTicks(5);
+            // The chest opens when the server answers, and until then the walk goes on: what counts is that it stops then,
+            // at the end of the jump that a sprint may be in.
+            context.waitTicks(15);
             double opened = context.computeOnClient(c -> c.player.getX());
             context.waitTicks(40);
             check("waits at the chest", context.computeOnClient(c -> PathwalkerClient.walker.active()
@@ -2072,41 +2063,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             check("crafts once it is closed", carried("chest") == 1);
         });
 
-        scenario("puts away", () -> {
-            depot("puts-away");
-            store(6, 1, 5, 3, "cobblestone", 40);
-            store(6, 1, -5, 0, "oak_log", 1);
-            server("give @p minecraft:diamond_pickaxe");
-            server("item replace entity @p hotbar.4 with minecraft:cobblestone 7");
-            server("item replace entity @p armor.head with minecraft:iron_helmet");
-            server("item replace entity @p weapon.offhand with minecraft:torch 5");
-            String[] things = {"cobblestone 64", "oak_log 30", "diamond 3", "iron_sword[damage=5]", "cobblestone 20", "shulker_box", "bread 9"};
-            for (int i = 0; i < things.length; i++) {
-                server("item replace entity @p inventory." + i * 3 + " with minecraft:" + things[i]);
-            }
-            server("tp @p -11.5 101 -11.5");
-            go("puts away", "putaway depot", 900);
-            check("the hotbar stays", carried("cobblestone") == 7 && carried("diamond_pickaxe") == 1);
-            check("armor and offhand stay", context.computeOnClient(c ->
-                    c.player.getInventory().getItem(39).getCount() == 1 && c.player.getInventory().getItem(40).getCount() == 5));
-            check("nothing else is left", context.computeOnClient(c -> c.player.getInventory().getNonEquipmentItems()
-                    .stream().filter(stack -> !stack.isEmpty()).count()) == 2);
-            check("cobblestone is with cobblestone " + stored(6, 1, 5), stored(6, 1, 5).getOrDefault("cobblestone", 0) == 124);
-            check("logs are with logs " + stored(6, 1, -5), stored(6, 1, -5).getOrDefault("oak_log", 0) == 31);
-            // The chests are read on the server, which can be a while behind the clicks.
-            Map<String, Integer> all = Map.of("cobblestone", 124, "oak_log", 31, "diamond", 3, "iron_sword", 1, "shulker_box", 1, "bread", 9);
-            for (int i = 0; i < 400 && !storedInDepot().equals(all); i++) {
-                context.waitTick();
-            }
-            check("everything is there " + storedInDepot(), storedInDepot().equals(all));
-            inStep("puts away");
-            check("no screen is left open", context.computeOnClient(c -> c.gui.screen() == null));
-            check("other containers are empty", stored(-10, 1, 10).isEmpty() && stored(3, 1, 7).isEmpty());
-            command("putaway depot");
-            context.waitTicks(3);
-            check("nothing more to do", context.computeOnClient(c -> !PathwalkerClient.walker.active()));
-            command("wp remove depot");
-        });
+        scenario("puts away", this::putsAway);
 
         scenario("puts away until the chests are full", () -> {
             server("setblock 5 101 0 minecraft:chest");
@@ -3811,7 +3768,13 @@ public class WalkerGameTest implements FabricClientGameTest {
 
     /** Runs one scenario on a clean arena. */
     private void scenario(String name, Runnable body) {
-        if (selected(name)) {
+        // Some things only go wrong now and then.
+        for (int i = selected(name) ? Integer.getInteger("pathwalker.repeat", 1) : 0; i > 0; i--) {
+            if (context.computeOnClient(c -> c.player.isDeadOrDying())) {
+                // What killed the player has been reported, and shouldn't fail the others.
+                context.runOnClient(c -> c.player.respawn());
+                context.waitTicks(20);
+            }
             arena();
             try {
                 body.run();
@@ -5905,6 +5868,355 @@ public class WalkerGameTest implements FabricClientGameTest {
 
     private String pausedTitle() {
         return context.computeOnClient(c -> PathwalkerClient.walker.pausedTitle());
+    }
+
+    private void ironFromNothing() {
+        meadow();
+        server("fill -14 90 -14 14 97 14 minecraft:stone");
+        server("place feature minecraft:oak 9 " + (Y + 1) + " -9");
+        server("place feature minecraft:oak 9 " + (Y + 1) + " 0");
+        fill(-9, 0, 4, -8, 0, 5, "iron_ore");
+        go("craft from nothing", "craft iron_pickaxe", 6000);
+        check("an iron pickaxe", carried("iron_pickaxe") == 1);
+        check("made the stone one on the way", carried("stone_pickaxe") == 1);
+        check("one furnace", blocks("furnace", -14, -10, -14, 14, 5, 14) == 1);
+        photo("craft-from-nothing");
+    }
+
+    private void putsAway() {
+        depot("puts-away");
+        store(6, 1, 5, 3, "cobblestone", 40);
+        store(6, 1, -5, 0, "oak_log", 1);
+        server("give @p minecraft:diamond_pickaxe");
+        server("item replace entity @p hotbar.4 with minecraft:cobblestone 7");
+        server("item replace entity @p armor.head with minecraft:iron_helmet");
+        server("item replace entity @p weapon.offhand with minecraft:torch 5");
+        String[] things = {"cobblestone 64", "oak_log 30", "diamond 3", "iron_sword[damage=5]", "cobblestone 20", "shulker_box", "bread 9"};
+        for (int i = 0; i < things.length; i++) {
+            server("item replace entity @p inventory." + i * 3 + " with minecraft:" + things[i]);
+        }
+        server("tp @p -11.5 101 -11.5");
+        go("puts away", "putaway depot", 900);
+        check("the hotbar stays", carried("cobblestone") == 7 && carried("diamond_pickaxe") == 1);
+        check("armor and offhand stay", context.computeOnClient(c ->
+                c.player.getInventory().getItem(39).getCount() == 1 && c.player.getInventory().getItem(40).getCount() == 5));
+        check("nothing else is left", context.computeOnClient(c -> c.player.getInventory().getNonEquipmentItems()
+                .stream().filter(stack -> !stack.isEmpty()).count()) == 2);
+        check("cobblestone is with cobblestone " + stored(6, 1, 5), stored(6, 1, 5).getOrDefault("cobblestone", 0) == 124);
+        check("logs are with logs " + stored(6, 1, -5), stored(6, 1, -5).getOrDefault("oak_log", 0) == 31);
+        // The chests are read on the server, which can be a while behind the clicks.
+        Map<String, Integer> all = Map.of("cobblestone", 124, "oak_log", 31, "diamond", 3, "iron_sword", 1, "shulker_box", 1, "bread", 9);
+        for (int i = 0; i < 400 && !storedInDepot().equals(all); i++) {
+            context.waitTick();
+        }
+        check("everything is there " + storedInDepot(), storedInDepot().equals(all));
+        inStep("puts away");
+        check("no screen is left open", context.computeOnClient(c -> c.gui.screen() == null));
+        check("other containers are empty", stored(-10, 1, 10).isEmpty() && stored(3, 1, 7).isEmpty());
+        command("putaway depot");
+        context.waitTicks(3);
+        check("nothing more to do", context.computeOnClient(c -> !PathwalkerClient.walker.active()));
+        command("wp remove depot");
+    }
+
+    // With Baritone, whichever engine is the usual one
+
+    /** Checks as well that Baritone took the trips in it, and did not leave them to the other engine. */
+    private void baritone(String name, Runnable body) {
+        scenario("engine: " + name, () -> {
+            String usual = context.computeOnClient(c -> PathwalkerClient.config.engine);
+            context.runOnClient(c -> PathwalkerClient.config.engine = Config.BARITONE);
+            int trips = Pilot.trips, losses = Pilot.losses;
+            try {
+                body.run();
+                check(name + ": Baritone took " + (Pilot.trips - trips) + " trips and gave up " + (Pilot.losses - losses),
+                        Pilot.trips > trips && Pilot.losses - losses <= (Pilot.trips - trips) / 2);
+            } finally {
+                context.runOnClient(c -> PathwalkerClient.config.engine = usual);
+            }
+        });
+    }
+
+    /** Runs until this is so, or for a number of ticks at most. */
+    private boolean until(int ticks, java.util.function.Predicate<Minecraft> done) {
+        for (int i = 0; i < ticks; i++) {
+            if (context.computeOnClient(done::test)) {
+                return true;
+            }
+            context.waitTick();
+        }
+        return false;
+    }
+
+    /** What Baritone gets for an answer when it wants to hit a block here, or to place one on top of it. */
+    private boolean hits(int x, int y, int z) {
+        return context.computeOnClient(c -> {
+            Gate.watch(PathwalkerClient.walker.pilot());
+            try {
+                BlockPos pos = new BlockPos(x, Y + y, z);
+                BlockState before = c.level.getBlockState(pos);
+                return c.gameMode.startDestroyBlock(pos, Direction.UP) || c.level.getBlockState(pos) != before;
+            } finally {
+                Gate.open();
+                c.gameMode.stopDestroyBlock();
+            }
+        });
+    }
+
+    private boolean places(int x, int y, int z) {
+        return context.computeOnClient(c -> {
+            Gate.watch(PathwalkerClient.walker.pilot());
+            try {
+                BlockPos pos = new BlockPos(x, Y + y, z);
+                return c.gameMode.useItemOn(c.player, net.minecraft.world.InteractionHand.MAIN_HAND,
+                        new BlockHitResult(Vec3.atCenterOf(pos).add(0, 0.5, 0), Direction.UP, pos, false)).consumesAction();
+            } finally {
+                Gate.open();
+            }
+        });
+    }
+
+    /** Whether nothing moves the player or hits anything any more. */
+    private void still(String name) {
+        context.waitTicks(15);
+        Vec3 before = context.computeOnClient(c -> c.player.position());
+        context.waitTicks(20);
+        check(name + ": stands still", context.computeOnClient(c -> c.player.position().distanceTo(before) < 0.01));
+        check(name + ": hits nothing", context.computeOnClient(c -> !c.gameMode.isDestroying() && !c.options.keyAttack.isDown()));
+        check(name + ": the player's own keys work", context.computeOnClient(c -> c.player.input instanceof net.minecraft.client.player.KeyboardInput));
+    }
+
+    private void onBaritone() {
+        baritone("protected area", () -> {
+            server("give @p minecraft:diamond_pickaxe");
+            server("give @p minecraft:dirt 64");
+            command("wp add house 5 101 0");
+            command("wp protect house 2 4");
+            wall("stone");
+            go("route past the area", "goto pos 9 101 0", 600);
+            at("route past the area", 9, Y + 1, 0);
+            check("nothing in the area is dug", blocks("stone", 5, 1, -4, 5, 14, 4) == 9 * 14);
+            check("the way is dug outside it", blocks("stone", 5, 1, -14, 5, 14, 14) < 29 * 14);
+            command("wp protect house 40");
+            wall("stone");
+            run("no route out of the area", "goto pos 0 101 0", 400);
+            check("the wall in the area stands", blocks("stone", 5, 1, -14, 5, 14, 14) == 29 * 14 && blocks("dirt", -14, 1, -14, 14, 14, 14) == 0);
+            command("wp remove house");
+        });
+
+        baritone("never-break blocks", () -> {
+            server("give @p minecraft:diamond_pickaxe");
+            wall("stone");
+            fill(5, 1, 11, 5, 3, 11, "dirt");
+            command("goto protect add stone");
+            go("route through what may be broken", "goto pos 9 101 0", 600);
+            at("route through what may be broken", 9, Y + 1, 0);
+            check("no stone is broken", blocks("stone", 5, 1, -14, 5, 14, 14) == 29 * 14 - 3);
+            command("goto protect remove stone");
+            wall("barrel");
+            run("no route through barrels", "goto pos 0 101 0", 400);
+            check("all barrels stand", blocks("barrel", 5, 1, -14, 5, 14, 14) == 29 * 14);
+        });
+
+        baritone("the last gate", () -> {
+            // Whatever a route says, this is asked right before the click.
+            server("give @p minecraft:diamond_pickaxe");
+            server("give @p minecraft:dirt 64");
+            fill(2, 1, 0, 2, 1, 0, "dirt");
+            fill(2, 1, 1, 2, 1, 1, "stone");
+            fill(2, 1, -1, 2, 1, -1, "chest");
+            fill(-2, 1, 0, -2, 1, 0, "netherrack");
+            fill(-3, 1, 0, -3, 1, 0, "lava");
+            fill(-4, 1, -1, -3, 1, 1, "bedrock");
+            fill(-3, 1, 0, -3, 1, 0, "lava");
+            command("goto protect add stone");
+            begin("goto pos 12 101 12", 0);
+            context.runOnClient(c -> c.player.setPos(0.5, Y + 1, 0.5));
+            int refused = Pilot.refused;
+            check("a never-break block is not hit", !hits(2, 1, 1));
+            check("it is counted", Pilot.refused > refused);
+            command("goto stop");
+            for (String[] rule : new String[][] {{"a chest", "2 1 -1"}, {"what holds back lava", "-2 1 0"}}) {
+                begin("goto pos 12 101 12", 0);
+                context.runOnClient(c -> c.player.setPos(0.5, Y + 1, 0.5));
+                String[] at = rule[1].split(" ");
+                check(rule[0] + " is not hit", !hits(Integer.parseInt(at[0]), Integer.parseInt(at[1]), Integer.parseInt(at[2])));
+                command("goto stop");
+            }
+            command("wp add spot -1 101 2");
+            command("wp protect spot 1");
+            begin("goto pos 12 101 12", 0);
+            context.runOnClient(c -> c.player.setPos(0.5, Y + 1, 0.5));
+            check("nothing is placed in a protected area", !places(-1, 0, 2) && blocks("dirt", -2, 1, 1, 0, 1, 3) == 0);
+            command("goto stop");
+            begin("goto pos 12 101 12", 0);
+            context.runOnClient(c -> c.player.setPos(0.5, Y + 1, 0.5));
+            check("placing elsewhere works", places(1, 0, -2) && blocks("dirt", 1, 1, -2, 1, 1, -2) == 1);
+            check("and so does breaking", hits(2, 1, 0));
+            command("goto stop");
+            command("wp remove spot");
+            command("goto protect remove stone");
+            run("a trip after that", "goto pos 6 101 6", 300);
+        });
+
+        baritone("breaking and placing off", () -> {
+            server("give @p minecraft:diamond_pickaxe");
+            server("give @p minecraft:dirt 64");
+            server("give @p minecraft:diamond_block 64");
+            fill(4, -4, -14, 8, 0, 14, "air");
+            go("bridge of dirt", "goto pos 11 101 0", 600);
+            at("bridge of dirt", 11, Y + 1, 0);
+            check("only what may be placed is used", carried("diamond_block") == 64 && carried("dirt") < 64);
+            fill(4, -4, -14, 8, 0, 14, "air");
+            command("goto set placing false");
+            int before = carried("dirt");
+            command("goto set range 32");
+            run("no bridge", "goto pos 0 101 0", 300);
+            check("nothing is placed", carried("dirt") == before && blocks("dirt", 4, -4, -14, 8, 1, 14) == 0);
+            command("goto set placing true");
+            command("goto set range 0");
+        });
+
+        baritone("lava behind the wall", () -> {
+            server("give @p minecraft:diamond_pickaxe");
+            wall("stone");
+            fill(6, 1, -13, 6, 3, 9, "lava");
+            fill(7, 1, -14, 7, 4, 10, "glass");
+            fill(6, 1, 10, 6, 4, 10, "glass");
+            fill(6, 1, -14, 6, 4, -14, "glass");
+            fill(6, 4, -13, 6, 4, 9, "glass");
+            fill(6, 1, -13, 6, 3, 9, "lava");
+            long lava = blocks("lava", 6, 1, -14, 6, 3, 10);
+            go("dig where no lava comes", "goto pos 11 101 0", 900);
+            at("dig where no lava comes", 11, Y + 1, 0);
+            check("the lava stays where it is", lava > 60 && blocks("lava", -14, 1, -14, 14, 3, 14) == lava);
+        });
+
+        baritone("corners that hurt", () -> {
+            // One lane that winds its way through, with something on every side of every corner.
+            for (String[] what : new String[][] {{"grass_block", "sweet_berry_bush[age=3]"}, {"netherrack", "fire"}}) {
+                fill(-2, 0, -14, 10, 0, 14, what[0]);
+                fill(-2, 1, -14, 10, 1, 14, what[1]);
+                fill(-2, 1, 0, 2, 1, 0, "air");
+                fill(2, 1, 0, 2, 1, 3, "air");
+                fill(2, 1, 3, 4, 1, 3, "air");
+                fill(4, 1, 2, 4, 1, 3, "air");
+                fill(4, 1, 2, 6, 1, 2, "air");
+                fill(6, 1, -3, 6, 1, 2, "air");
+                fill(6, 1, -3, 10, 1, -3, "air");
+                server("tp @p -4.5 101 0.5");
+                go("round corners with " + what[1], "goto pos 12 101 0", 600);
+                at("round corners with " + what[1], 12, Y + 1, 0);
+            }
+        });
+
+        baritone("maxfall", () -> {
+            fill(-6, 1, -6, 0, 6, 6, "bedrock");
+            for (int i = 0; i < 5; i++) {
+                fill(-5 + i, 1, 7, -5 + i, 5 - i, 8, "bedrock");
+            }
+            server("tp @p -2.5 107 0.5");
+            context.waitTicks(10);
+            double[] fall = new double[1];
+            watch = () -> fall[0] = Math.max(fall[0], context.computeOnClient(c -> c.player.fallDistance));
+            go("down without a deep fall", "goto pos 8 101 0", 900);
+            watch = null;
+            at("down without a deep fall", 8, Y + 1, 0);
+            check("never fell further than allowed, " + fall[0], fall[0] < 3.6);
+        });
+
+        baritone("pause in a jump", () -> {
+            fill(15, 0, -14, 30, 0, 14, "bedrock");
+            for (int i = 0; i < 4; i++) {
+                fill(3 + 5 * i, -9, -14, 5 + 5 * i, 0, 14, "air");
+            }
+            server("tp @p -11.5 101 0.5");
+            for (int round = 0; round < 3; round++) {
+                int part = round;
+                begin(round == 0 ? "goto pos 25 101 0" : "resume", 0);
+                check("in the air " + round, until(400, c -> !c.player.onGround() && c.player.getX() > 3 + 5 * part));
+                pause("over a gap " + round);
+                check("on solid ground " + round, context.computeOnClient(c -> c.player.onGround() && c.player.getY() > Y + 0.9));
+                still("paused over a gap " + round);
+            }
+            go("the rest of the way", "resume", 400);
+        });
+
+        baritone("pause and stop while digging", () -> {
+            fill(4, 1, -14, 12, 14, 14, "stone");
+            server("give @p minecraft:stone_pickaxe");
+            begin("goto pos 13 101 0", 0);
+            check("digs", until(400, c -> c.player.getX() > 5));
+            context.waitTicks(3);
+            pause("in a tunnel");
+            still("paused in a tunnel");
+            long left = blocks("stone", 4, 1, -14, 12, 14, 14);
+            context.waitTicks(40);
+            check("digs nothing during the pause", blocks("stone", 4, 1, -14, 12, 14, 14) == left);
+            begin("resume", 0);
+            check("digs again", until(400, c -> c.player.getX() > 8));
+            context.waitTicks(3);
+            command("goto stop");
+            still("stopped in a tunnel");
+            left = blocks("stone", 4, 1, -14, 12, 14, 14);
+            context.waitTicks(40);
+            check("digs nothing after a stop", blocks("stone", 4, 1, -14, 12, 14, 14) == left);
+            quiet("stopped while digging");
+            go("another trip after that", "goto pos 13 101 0", 600);
+            at("another trip after that", 13, Y + 1, 0);
+        });
+
+        baritone("screens on the way", () -> {
+            command("goto set pauseonscreen true");
+            server("tp @p -11.5 101 0.5");
+            begin("goto pos 12 101 0", 0);
+            until(200, c -> c.player.getX() > -6);
+            context.setScreen(() -> new ChatScreen("", false));
+            still("behind the chat");
+            check("still on it", context.computeOnClient(c -> PathwalkerClient.walker.active() && c.player.getX() < 11));
+            context.setScreen(() -> null);
+            check("goes on after that", until(300, c -> !PathwalkerClient.walker.active()));
+            at("goes on after that", 12, Y + 1, 0);
+            command("goto set pauseonscreen false");
+        });
+
+        baritone("eats on the way", () -> {
+            server("tp @p -11.5 101 -11.5");
+            server("item replace entity @p inventory.13 with minecraft:cooked_beef 3");
+            surpriseAt = -8;
+            surprise = () -> hunger(8);
+            double[] place = new double[1];
+            watch = () -> place[0] = context.computeOnClient(c -> c.player.isUsingItem() ? c.player.getX() : place[0]);
+            go("eats on the way", "goto pos 12 101 12", 900);
+            watch = null;
+            at("eats on the way", 12, Y + 1, 12);
+            check("had a steak on the way, at " + place[0], carried("cooked_beef") == 2 && place[0] > -9 && place[0] < 11.9);
+        });
+
+        baritone("guards on the way", () -> {
+            night();
+            server("give @p minecraft:iron_sword");
+            int before = killed(EntityTypes.ZOMBIE);
+            command("guard on");
+            command("goto set avoid false");
+            server("tp @p -11.5 101 0.5");
+            surpriseAt = -7;
+            surprise = () -> server("summon minecraft:zombie 0 101 0");
+            fight("guards on the way", "goto pos 12 101 0", 1200);
+            at("guards on the way", 12, Y + 1, 0);
+            for (int i = 0; i < 2000 && mobs("zombie") > 0; i++) {
+                context.waitTick();
+            }
+            for (int i = 0; i < 200 && killed(EntityTypes.ZOMBIE) == before; i++) {
+                context.waitTick();
+            }
+            check("the zombie is dead", killed(EntityTypes.ZOMBIE) == before + 1);
+            command("goto set avoid true");
+            command("guard off");
+        });
+
+        baritone("a whole craft", this::ironFromNothing);
+        baritone("a whole putaway", this::putsAway);
     }
 
     private void pausing() {

@@ -8,10 +8,10 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.packs.PackResources;
@@ -25,7 +25,7 @@ import net.minecraft.world.level.block.Block;
  * the files that come with the game.
  */
 final class Drops {
-    private static final Map<Block, Optional<Item>> KNOWN = new HashMap<>();
+    private static final Map<Block, Optional<Item>> KNOWN = new ConcurrentHashMap<>();
 
     private Drops() { }
 

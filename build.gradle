@@ -77,6 +77,8 @@ loom.runs.named('clientGameTest') {
     // Which engine moves the player: baritone or classic
     property 'pathwalker.engine', providers.gradleProperty('engine').getOrElse('')
     property 'pathwalker.seed', providers.gradleProperty('seed').getOrElse('')
+    // How often to run each scenario
+    property 'pathwalker.repeat', providers.gradleProperty('repeat').getOrElse('1')
     property 'pathwalker.rounds', providers.gradleProperty('rounds').getOrElse('3')
     property 'pathwalker.photos', providers.gradleProperty('photos').isPresent().toString()
 }

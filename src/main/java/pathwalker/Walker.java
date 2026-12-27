@@ -71,6 +71,9 @@ import pathwalker.mixin.MultiPlayerGameModeAccessor;
 final class Walker {
     private static final long SEARCH_NANOS = 12_000_000;
     private static final long AHEAD_NANOS = 4_000_000;
+    /** Things that lie around are gone after five minutes, and land this close to who threw them. */
+    private static final int THROWN_TICKS = 6000;
+    private static final double THROWN_RADIUS = 6;
     private static final int MAX_NODES = 150_000;
     /** How much longer than the fastest path a path may be, so that long searches end soon. */
     private static final double GREED = 1.2;
@@ -261,6 +264,8 @@ final class Walker {
     private Vec3 troublePlace = Vec3.ZERO;
     /** Steps that failed again and again from the same spot. Forgotten with the next journey. */
     private java.util.Set<Pos> shunned = java.util.Set.of();
+    /** What the player threw away lately, and shouldn't pick up again on the way. */
+    private final List<Thrown> thrown = new ArrayList<>();
     private static final int SHUN_AFTER = 2;
     private int runs;
     /** The number of the latest one that is still going on or was the last to end. */
@@ -289,6 +294,11 @@ final class Walker {
         this.waypoints = waypoints;
         this.guard = new Guard(waypoints);
         this.pilot = new Pilot(this, config);
+    }
+
+    /** For tests. */
+    Pilot pilot() {
+        return pilot;
     }
 
     /** Whether the player is in the middle of a jump or the like that nothing may interrupt. */
@@ -984,15 +994,20 @@ final class Walker {
 
     // Trips with Baritone
 
-    /** Whether Baritone can take the player to the goal from here. Horses, boats and diving are beyond it. */
+    /** Whether Baritone is the one to take the player to the goal from here. Horses, boats and diving are beyond it. */
     private boolean canPilot(LocalPlayer player) {
         if (!config.engine.equals(Config.BARITONE) || player.getVehicle() != null || player.isUnderWater() || dismounting
-                || job != null || lostAt != null && player.position().closerThan(lostAt, AWAY)
+                || lostAt != null && player.position().closerThan(lostAt, AWAY)
                 || !player.onGround() && !player.isInWater() && !player.onClimbable()) {
             return false;
         }
         lostAt = null;
         Pos from = feet(player), to = goal.place(from);
+        Zone site = job == null ? null : job.zone();
+        if (site != null && site.contains(from.x(), from.z()) && site.contains(to.x(), to.z())) {
+            // Climbing around on a half-finished building takes parkour and scaffolding, and Baritone would rather dig through it.
+            return false;
+        }
         return !(wet(level, to.x(), to.y(), to.z()) && wet(level, to.x(), to.y() + 1, to.z()))
                 && !(config.boat && boating.isReady(player) && isWaterAhead(from, to));
     }
@@ -1046,12 +1061,13 @@ final class Walker {
                     pilot.turnTo(player, goal);
                     return;
                 }
-                Pos end = feet(player);
+                Pos at = feet(player), end = goal.reached(at.x(), at.y(), at.z()) ? at : pilot.feet();
+                Move last = end.y() <= at.y() ? Move.WALK : player.isInWater() ? Move.SWIM_UP : player.onClimbable() ? Move.CLIMB_UP : Move.WALK;
                 drop();
                 view = now(player);
-                // Baritone is content with being on the right block. The rest is up to the usual last step.
+                // Baritone is content with being on the right block, or nearly that high up on a vine. The rest is up to the usual last step.
                 skills = skills(player, target);
-                path = new Path(List.of(new Step(end, Move.START), new Step(end, Move.WALK)), goal.reached(end.x(), end.y(), end.z()));
+                path = new Path(List.of(new Step(at, Move.START), new Step(end, last)), goal.reached(end.x(), end.y(), end.z()));
                 index = 0;
                 idleTicks = 0;
                 announce(end);
@@ -1798,10 +1814,26 @@ final class Walker {
         drop();
     }
 
+    /** Keeps the routes of the next minutes off things that were thrown away here. */
+    void threw(LocalPlayer player, Item item) {
+        thrown.add(new Thrown(player.level(), item, player.position(), player.level().getGameTime() + THROWN_TICKS));
+    }
+
+    private record Thrown(net.minecraft.world.level.Level level, Item item, Vec3 from, long until) {
+        boolean is(net.minecraft.world.entity.item.ItemEntity thing) {
+            return thing.getItem().is(item) && thing.position().closerThan(from, THROWN_RADIUS);
+        }
+    }
+
     /** The world for a new search, with the monsters that are there now. */
     private WorldView survey(LocalPlayer player, Target target) {
         // On a hunt there is no keeping away, and a short trip with a limit must not use that up on detours.
         risks = config.avoid && !(job instanceof HuntJob) && target.isWary() ? Risks.around(player) : Risks.NONE;
+        long time = level.getGameTime();
+        thrown.removeIf(t -> t.level != level || time > t.until);
+        if (!thrown.isEmpty()) {
+            risks = risks.andThings(player, thing -> thrown.stream().anyMatch(t -> t.is(thing)));
+        }
         return look(player, target.keep()).avoiding(risks, level.getGameTime() < flowingUntil).shunning(shunned);
     }
 

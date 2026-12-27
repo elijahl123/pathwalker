@@ -448,6 +448,22 @@ horse was and goes on without. Horses swim slowly, about 2 blocks a second, so a
 `/goto stop` leaves you in the saddle. You can get on or off on the way, and it plans again. For other commands, such as
 `/mine`, and for `/goto waypoint death`, get off first. Camels, llamas and pigs are not supported.
 
+## The engine
+
+On foot, [Baritone](https://github.com/cabaletta/baritone) finds the way and walks, digs and places blocks. It comes inside
+the Pathwalker jar, so there is nothing else to install, and it stays out of sight: its chat commands, messages and lines
+are off. Your commands, your settings and the panel work as described here.
+
+- Every block that Baritone wants to break or place is checked against your rules right before the click, not only when the
+  way is planned: protected areas, never-break blocks, containers, blocks to place, things a task needs to keep, and lava.
+- Pausing, eating, guarding, landing with a bucket and coming up for air wait for the end of a jump and then take over.
+  Lava is the exception: there, getting out comes first.
+- Pathwalker's own engine does what Baritone doesn't: horses, boats, elytra, leaping to the side, diving, scaffolding,
+  climbing around on a building site, and searches in land that isn't loaded. It also takes over when Baritone finds no way.
+- `/goto set engine classic` uses Pathwalker's own engine for everything, and `/goto set engine baritone` goes back.
+
+If you have Baritone installed as a mod of its own, the newer version of the two is used.
+
 ## Long searches
 
 Most routes are found at once. When one takes longer, the search goes on in the background, and after half a second you set
@@ -778,11 +794,28 @@ get the kind, the place and the distance in the chat, and then the trip begins. 
 
 ## Build and test
 
-Needs Java 25.
+Needs Java 25, and Baritone in the folder `libs`, which is not part of this repository. To put it there, get the branch
+`pathwalker-26.4` of the Baritone fork and run this in its folder `loom`:
+
+```
+./gradlew publish -Pto=<this folder>/libs
+```
+
+`baritone_version` in `gradle.properties` says which version is used. It ends up as a jar of its own inside the Pathwalker jar,
+under `META-INF/jars`, and can be replaced there by another build of the same version of Baritone.
 
 - `./gradlew build` builds the jar into `build/libs` and runs the path search tests.
 - `./gradlew runClientGameTest` plays the scenarios in a real client. It leaves out drawing the screen and doesn't wait for real time,
   which makes it many times faster than playing.
 - Add `-Pscenario=ladder` to run only the scenarios with that in their name, several with commas, or `-Pscenario=!terrain`
   for all others. `-Pscenario=1/3` runs a third of the short ones, so three copies of the project can share the work.
+- Add `-Pengine=baritone` or `-Pengine=classic` to choose what moves the player, and `-Pseed=pathwalker` for the same world every time.
+- Add `-Prepeat=5` to run every chosen scenario five times, for those that only fail now and then.
 - Add `-Pphotos` to save pictures of some of them in `build/run/clientGameTest/screenshots`.
+
+## Licenses
+
+Pathwalker itself is All Rights Reserved. The jar also contains Baritone, by leijurv and contributors, as a library of its
+own. Baritone is under the GNU Lesser General Public License, version 3 (LGPL-3.0), and so are the changes made to it for
+Pathwalker. The texts of the LGPL and the GPL are in the jar, in `META-INF/licenses/baritone`, next to a notice with the
+address of the source code.

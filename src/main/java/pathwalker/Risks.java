@@ -5,6 +5,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Predicate;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
@@ -12,6 +13,7 @@ import net.minecraft.world.Difficulty;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.NeutralMob;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.monster.piglin.AbstractPiglin;
 import net.minecraft.world.level.block.SpawnerBlock;
@@ -21,7 +23,7 @@ import net.minecraft.world.phys.Vec3;
 import pathwalker.core.Path;
 import pathwalker.core.Pos;
 
-/** Where monsters and their spawners are at one moment, so that a path can keep away from them. */
+/** Where monsters, their spawners and things thrown away are at one moment, so that a path can keep away from them. */
 final class Risks {
     static final Risks NONE = new Risks();
     /** Monsters notice the player from further away, but going round that far would take too long. */
@@ -30,6 +32,9 @@ final class Risks {
     /** Spawners work while a player is this close. */
     private static final double SPAWNER_RADIUS = 16;
     private static final double SPAWNER_COST = 1;
+    /** Things are picked up from a bit more than a block away. */
+    private static final double ITEM_RADIUS = 2;
+    private static final double ITEM_COST = 4;
     private static final double MOST = 4;
     /** A difference in height counts double, since it usually means that there is ground in between. */
     private static final double HEIGHT = 2;
@@ -58,6 +63,19 @@ final class Risks {
     private final Long2ObjectOpenHashMap<List<Source>> cubes = new Long2ObjectOpenHashMap<>();
 
     private Risks() { }
+
+    /** The same, and the things that lie around which the player doesn't want back. */
+    Risks andThings(LocalPlayer player, Predicate<ItemEntity> unwanted) {
+        Risks risks = new Risks();
+        risks.places.putAll(places);
+        cubes.forEach((cube, sources) -> risks.cubes.put((long) cube, new ArrayList<>(sources)));
+        for (Entity e : ((ClientLevel) player.level()).entitiesForRendering()) {
+            if (e instanceof ItemEntity thing && unwanted.test(thing)) {
+                risks.add(e.getId(), new Source(e.position(), ITEM_RADIUS, ITEM_COST, false));
+            }
+        }
+        return risks;
+    }
 
     static Risks around(LocalPlayer player) {
         ClientLevel level = (ClientLevel) player.level();

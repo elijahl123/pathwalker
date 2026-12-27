@@ -83,6 +83,28 @@ final class WorldView implements CellSource {
         this.slowness = 1 - player.getAttributeValue(Attributes.MOVEMENT_EFFICIENCY);
     }
 
+    private WorldView(WorldView other, Zone zone) {
+        level = other.level;
+        player = other.player;
+        keep = other.keep;
+        areas = other.areas;
+        this.zone = zone;
+        canBreak = other.canBreak;
+        breakCost = other.breakCost;
+        wearCost = other.wearCost;
+        terrain = other.terrain;
+        slowness = other.slowness;
+        risks = other.risks;
+        shunned = other.shunned;
+        flowing = other.flowing;
+        vinesGiveWay = other.vinesGiveWay;
+    }
+
+    /** The same for another thread, with the rules of a place that is being worked on as they are now. */
+    WorldView still() {
+        return zone == null ? this : new WorldView(this, zone.still());
+    }
+
     /**
      * Makes places near monsters count for more.
      *
