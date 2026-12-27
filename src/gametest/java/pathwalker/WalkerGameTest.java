@@ -1525,6 +1525,23 @@ public class WalkerGameTest implements FabricClientGameTest {
 
         scenario("craft an iron pickaxe from nothing", this::ironFromNothing);
 
+        scenario("craft with a pickaxe that wears out on the way", () -> {
+            fill(5, 1, -4, 16, 6, 4, "stone");
+            fill(12, 1, 0, 12, 1, 0, "iron_ore");
+            fill(2, 1, 3, 2, 1, 3, "furnace");
+            // Three blocks from being kept for good, which is not enough to get to the ore.
+            server("give @p minecraft:stone_pickaxe[damage=123]");
+            server("give @p minecraft:cobblestone 3");
+            server("give @p minecraft:stick 2");
+            server("give @p minecraft:oak_planks 4");
+            server("give @p minecraft:coal 1");
+            context.waitTicks(10);
+            command("goto set placing false");
+            go("craft with a pickaxe that wears out on the way", "craft iron_ingot 1", 2000);
+            command("goto set placing true");
+            check("one ingot in spite of the worn pickaxe", carried("iron_ingot") == 1);
+        });
+
         scenario("craft at a furnace that is in use", () -> {
             fill(4, 1, 0, 4, 1, 0, "furnace");
             server("item replace block 4 101 0 container.2 with minecraft:glass 5");

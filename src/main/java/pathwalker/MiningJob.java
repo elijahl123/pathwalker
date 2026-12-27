@@ -50,6 +50,9 @@ import pathwalker.core.Search;
  * them is broken or, when it knows what they drop, until the player carries that number of items.
  */
 final class MiningJob implements Job {
+    /** Why it ends when the last tool that will do is worn out. */
+    static final String NO_TOOL = "You have no tool left that gets drops from it.";
+
     private static final int SETTLE_TICKS = 10;
     private static final int MAX_WASTED_TRIPS = 8;
     private static final int MAX_MISSES = 20;
@@ -1073,7 +1076,7 @@ final class MiningJob implements Job {
     private void begin(Minecraft client, LocalPlayer player, BlockPos pos) {
         BlockState state = player.level().getBlockState(pos);
         if (!Tools.canHarvest(player, state)) {
-            ended = "You have no tool left that gets drops from it.";
+            ended = NO_TOOL;
             return;
         }
         if (group.isEmpty()) {

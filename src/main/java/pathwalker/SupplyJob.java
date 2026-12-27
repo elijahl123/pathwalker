@@ -738,7 +738,8 @@ final class SupplyJob implements Job {
                 }
             } else if (reason.startsWith("Your inventory is full")) {
                 stop(client, reason);
-            } else if (!more || ++trouble > MAX_TROUBLE) {
+            } else if (!more && !reason.equals(MiningJob.NO_TOOL) || ++trouble > MAX_TROUBLE) {
+                // A tool that wore out on the way there is no reason to give up: the next plan begins with a new one.
                 unavailable.put(what, reason);
             }
         });
