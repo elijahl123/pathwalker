@@ -91,6 +91,12 @@ final class SchematicJob implements Job, Zone {
     private static final int MAX_TRIES = 5;
     private static final double CENTERED = 0.06;
     private static final int MAX_CENTERING = 20;
+    /** From how far off the usual steering still gets the player nearer to the middle of a block. */
+    private static final double ROUGH = 0.12;
+    /** How often it starts over after coming down without anything new placed, before it ends with what it has. */
+    private static final int MAX_STARTS_OVER = 3;
+    /** How long to wait for the server to say what the player carries. */
+    private static final int MAX_DOUBT = 100;
     /** Trips in a row that led to nothing. */
     private static final int MAX_TROUBLE = 40;
     private static final int STUCK = 4;
@@ -285,6 +291,10 @@ final class SchematicJob implements Job, Zone {
     private int unreachable;
     /** Ticks in a row without a trip or anything done. */
     private int idle;
+    private boolean creeping;
+    /** Whether a shortage that has just turned up is real. */
+    private final pathwalker.core.Doubt<Item> doubt = new pathwalker.core.Doubt<>(MAX_DOUBT);
+    private int startsOver;
     /** Those in the way of the building, although not where it stands. */
     private final Set<BlockPos> leaves = new HashSet<>();
     private int cleanups;
@@ -534,6 +544,9 @@ final class SchematicJob implements Job, Zone {
                 && p.getY() <= blueprint.high().getY() + MARGIN;
     }
 
+    private final Map<Item, Boolean> spares = new HashMap<>();
+    private int spareTick = -1;
+
     @Override
     public boolean mayBreak(BlockPos p) {
         Level level = Minecraft.getInstance().level;
@@ -542,11 +555,21 @@ final class SchematicJob implements Job, Zone {
             return true;
         }
         if (blueprint.fills(p)) {
-            boolean allowed = relaxed && !state.hasBlockEntity() && (desperate || dropsItself(state));
-            brokeThrough |= allowed;
-            return allowed;
+            // Only an answer. Every search and every look at the ground asks this, also for blocks that stay.
+            return relaxed && !state.hasBlockEntity() && (dropsItself(state) || desperate && (stage.ordinal() >= Stage.COME_DOWN.ordinal() || hasSpare(state)));
         }
         return isWild(level, p);
+    }
+
+    @Override
+    public void digging(BlockPos p) {
+        if (part != null) {
+            part.digging(p);
+        }
+        if (blueprint.fills(p) && !scaffold.containsKey(p) && !wrong.contains(p) && !p.equals(digging)) {
+            // A part of the building goes to get through. It is put back when the player is where they were going.
+            brokeThrough = true;
+        }
     }
 
     /** Whether these are leaves of a tree that nobody has claimed. */
@@ -568,6 +591,21 @@ final class SchematicJob implements Job, Zone {
             }
         }
         return found;
+    }
+
+    /**
+     * Whether there is one more of this block, carried or in the chests, than the building still needs. A block that breaks without
+     * dropping anything is gone for good, so without one to put in its place the building would only end
+     * a block short somewhere else.
+     */
+    private boolean hasSpare(BlockState state) {
+        LocalPlayer player = Minecraft.getInstance().player;
+        Item item = state.getBlock().asItem();
+        if (spareTick != player.tickCount) {
+            spareTick = player.tickCount;
+            spares.clear();
+        }
+        return spares.computeIfAbsent(item, i -> have(player, i) > need.getOrDefault(i, 0));
     }
 
     private static boolean dropsItself(BlockState state) {
@@ -947,6 +985,10 @@ final class SchematicJob implements Job, Zone {
     /** Gets the materials ready. True when building can go on. */
     private boolean prepare(Minecraft client, LocalPlayer player) {
         Map<Item, Integer> lacking = shortfall(player);
+        if (!doubt.isSure(lacking, Refused.answers, () -> Refused.ask(player))) {
+            // It may only be the inventory on screen running behind. Going to gather it again would be wrong.
+            return false;
+        }
         if (!lacking.isEmpty() && depot.unknown() > 0) {
             Status.step(client, "Looking for materials in the chests around " + name);
             depot.look(() -> shortfall(player).isEmpty());
@@ -1117,7 +1159,7 @@ final class SchematicJob implements Job, Zone {
         }
         if (!planned) {
             planned = true;
-            PathwalkerClient.LOGGER.info("Planned {} lacking things: gather {}, smelt {}, make {}", lacking.size(), group.gather(), group.smelt(),
+            PathwalkerClient.LOGGER.info("Planned {} lacking things {}: gather {}, smelt {}, make {}", lacking.size(), lacking, group.gather(), group.smelt(),
                     group.goals().stream().map(g -> g.amount() + " " + g.item() + " of " + g.used()).toList());
             group.gather().forEach((item, count) -> rawGoals.put(item, count + have(player, item)));
             toSmelt.putAll(group.smelt());
@@ -1968,11 +2010,32 @@ final class SchematicJob implements Job, Zone {
     // Building
 
     private void build(Minecraft client, LocalPlayer player) {
+        boolean crept = creeping;
+        creeping = false;
+        act(client, player);
+        if (crept && !creeping) {
+            // Whatever came after the small steps, the sneak key must not stay down for it.
+            if (!walker.isTravelling()) {
+                Walker.press(client.options.keyUp, false);
+                Walker.press(client.options.keyDown, false);
+                Walker.press(client.options.keyLeft, false);
+                Walker.press(client.options.keyRight, false);
+            }
+            Walker.press(client.options.keyShift, sneaking != null);
+        }
+    }
+
+    private void act(Minecraft client, LocalPlayer player) {
         if (++idle > MAX_IDLE) {
             idle = 0;
             trouble += STUCK;
             PathwalkerClient.LOGGER.info("Nothing happens at {}: stage {}, layer {}, holding {}, aimed {}, last tried {}", player.position(),
                     stage, layer, player.getMainHandItem(), aimed, tries);
+            if (Lag.DEBUG) {
+                System.out.println("BENCH IDLE scan " + (scan != null) + " depot " + depot.isBusy() + " part " + (part != null) + " picking " + picking
+                        + " heading " + heading.size() + " raising " + raising + " toppling " + toppling + " walking " + walker.active()
+                        + " last taken " + lastTaken + " free " + freeSlots(player) + " pause " + pause + " missing " + missing + " later " + later + " progress " + progress + " walker " + walker.state());
+            }
             tries.keySet().forEach(this::putOff);
         }
         if (player.getAbilities().instabuild && config.placing && scaffoldGoal(player) > 0
@@ -2033,8 +2096,9 @@ final class SchematicJob implements Job, Zone {
                 stage = Stage.COME_DOWN;
             });
             case COME_DOWN -> {
-                if (relaxed) {
+                if (relaxed && ++startsOver <= MAX_STARTS_OVER) {
                     // It may have gone down through the building. What was broken goes back in from the outside.
+                    // Not for ever: while nothing gets placed, the stages before this one keep setting relaxed again.
                     relaxed = false;
                     refresh(player);
                     missing.values().forEach(row -> row.stream().filter(p -> !isCarried(player, p)).forEach(pickup::add));
@@ -2460,8 +2524,14 @@ final class SchematicJob implements Job, Zone {
         }
         Pos feet = new Pos(here.feet.getX(), here.feet.getY(), here.feet.getZ());
         if (Walker.flatDistance(player, feet) > CENTERED && ++centering < MAX_CENTERING) {
-            // The place was judged from the middle of the block.
-            Walker.steer(client.options, player, feet.x() + 0.5, feet.z() + 0.5);
+            // The place was judged from the middle of the block, and a click can depend on a few hundredths.
+            if (Walker.flatDistance(player, feet) > ROUGH) {
+                Walker.steer(client.options, player, feet.x() + 0.5, feet.z() + 0.5);
+            } else {
+                // Too near for that, which lets go of the keys within 0.08 either way. It used to stand here and wait.
+                creeping = true;
+                Walker.creep(client.options, player, feet.x() + 0.5, feet.z() + 0.5, !player.level().getBlockState(here.feet.below()).is(Blocks.SCAFFOLDING));
+            }
             return true;
         }
         heading = List.of();
@@ -2638,6 +2708,10 @@ final class SchematicJob implements Job, Zone {
             signPlaced = ticks;
         }
         used = wish.stack().getItem();
+        if (Lag.DEBUG && Blueprint.isTurnable(task.state)) {
+            System.out.println("BENCH CLICK " + task.state + " at " + task.pos.toShortString() + " on " + click.hit().getBlockPos().toShortString() + " " + click.hit().getDirection()
+                    + " point " + click.hit().getLocation() + " from " + player.position() + " yaw " + player.getYRot() + " pitch " + player.getXRot() + " sneak " + click.sneak());
+        }
         if (client.gameMode.useItemOn(player, InteractionHand.MAIN_HAND, click.hit()).consumesAction()) {
             player.swing(InteractionHand.MAIN_HAND, player.getMainHandItem().getInteractAnimation(), false);
         }
@@ -2653,6 +2727,9 @@ final class SchematicJob implements Job, Zone {
         lastPlaced = null;
         BlockState state = player.level().getBlockState(task.pos);
         BlockState wanted = blueprint.plan().get(task.pos);
+        if (Lag.DEBUG && Blueprint.isTurnable(task.state)) {
+            System.out.println("BENCH CLICKED " + task.pos.toShortString() + " is now " + state);
+        }
         if (wanted == null) {
             if (!state.is(task.state.getBlock())) {
                 return;
@@ -2692,6 +2769,7 @@ final class SchematicJob implements Job, Zone {
         trouble = 0;
         unreachable = 0;
         idle = 0;
+        startsOver = 0;
         if (stage != Stage.CLEAN_UP) {
             stage = Stage.DIG;
         }

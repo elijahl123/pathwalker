@@ -223,6 +223,13 @@ final class Walker {
     private final Doors doors = new Doors(this);
     private final Guard guard;
     private final BucketLanding landing = new BucketLanding();
+    /** The way out of lava or the like, and how old it is in ticks. Null when the player is not in any. */
+    private List<Pos> refuge;
+    private int refugeAge;
+    private boolean fled;
+    /** How far to look for a safe place then, and how often to look again. */
+    private static final int REFUGE_REACH = 12;
+    private static final int REFUGE_TICKS = 4;
     private final Boating boating = new Boating();
     private final Riding riding = new Riding();
     private final Gliding gliding = new Gliding();
@@ -282,6 +289,11 @@ final class Walker {
 
     boolean active() {
         return target != null || job != null;
+    }
+
+    /** Whether a trip is going on, rather than work on the spot. */
+    boolean isTravelling() {
+        return target != null;
     }
 
     /** Whether the target has not been found yet. */
@@ -423,6 +435,53 @@ final class Walker {
         eating.reset(client);
         level = null;
         release(client);
+    }
+
+    /**
+     * Gives everything up after a mistake in the mod itself, as far as that is still possible. Whatever was paused is
+     * dropped too, since it may be what went wrong.
+     */
+    void abort(Minecraft client) {
+        Job broken = job;
+        Target heading = target;
+        job = null;
+        target = null;
+        for (Runnable end : List.<Runnable>of(() -> {
+            if (heading != null) {
+                heading.close();
+            }
+        }, () -> {
+            if (broken != null) {
+                broken.close();
+            }
+        }, () -> finish(client), () -> {
+            while (dropPaused()) { }
+        })) {
+            try {
+                end.run();
+            } catch (RuntimeException | StackOverflowError e) {
+                PathwalkerClient.LOGGER.error("Could not end it properly", e);
+            }
+        }
+        paused.clear();
+        back = null;
+        goal = null;
+        view = null;
+        path = null;
+        search = null;
+        ahead = null;
+        level = null;
+        pausing = false;
+        outcome = new Outcome(run, false, true, "Something went wrong inside Pathwalker.");
+        try {
+            release(client);
+            LocalPlayer player = client.player;
+            if (player != null && client.gui.screen() != null && player.containerMenu != player.inventoryMenu) {
+                player.closeContainer();
+            }
+        } catch (RuntimeException e) {
+            PathwalkerClient.LOGGER.error("Could not let go of the keys", e);
+        }
     }
 
     // Taking over for a while
@@ -716,7 +775,8 @@ final class Walker {
         if (gliding.isAirborne() && health < lastHealth && health <= LOW_HEALTH) {
             // Letting go up there would make it worse.
             gliding.hurry();
-        } else if (health < lastHealth && health <= LOW_HEALTH && !(config.eating && eating.recover(player))) {
+        } else if (health < lastHealth && health <= LOW_HEALTH && !(config.eating && eating.recover(player)) && !canFlee(player)) {
+            // In lava, letting go would be the end. Out of it first.
             handOver(client, "Stopped: your health is low. You have control.");
             return;
         }
@@ -760,6 +820,20 @@ final class Walker {
             halt(client);
             idleTicks = 0;
             return;
+        }
+        if (!mounted && flee(client, player)) {
+            idleTicks = 0;
+            return;
+        }
+        if (fled) {
+            // Wherever that led, the way from here is another one.
+            fled = false;
+            release(client);
+            drop();
+            if (player.getHealth() <= LOW_HEALTH && !(config.eating && eating.recover(player))) {
+                handOver(client, "Stopped: your health is low. You have control.");
+                return;
+            }
         }
         if (!landing.falling() && !runner.flying() && !(mounted && riding.isJumping()) && isPausedBy(client.gui.screen(), player)) {
             eating.stop(client);
@@ -852,6 +926,94 @@ final class Walker {
         } else {
             follow(client, player);
         }
+    }
+
+    /** What the walker is busy with, for the log. */
+    String state() {
+        return "target " + (target == null ? null : target.name()) + ", goal " + (goal != null) + ", path "
+                + (path == null ? null : index + " of " + path.steps().size() + (index < path.steps().size() ? " " + path.steps().get(index) : ""))
+                + ", search " + (search != null) + ", idle " + idleTicks + ", failures " + failures + ", waited " + waited
+                + ", mining " + miningPos + ", pausing " + pausing + ", fled " + fled + ", refuge " + refuge;
+    }
+
+    private static Pos body(LocalPlayer player) {
+        return new Pos(Mth.floor(player.getX()), Mth.floor(player.getY() + 0.2), Mth.floor(player.getZ()));
+    }
+
+    /** Whether the player is in lava or fire, on a block that burns, or the like. Being on the brim of a safe block is fine. */
+    private boolean isInTrouble(LocalPlayer player, WorldView now) {
+        if (player.isSpectator() || player.getVehicle() != null || player.getAbilities().invulnerable) {
+            return false;
+        }
+        if (player.isInLava()) {
+            return true;
+        }
+        if (!player.onGround()) {
+            return false;
+        }
+        Cell in = now.now(body(player));
+        BlockPos on = player.getOnPos();
+        return in.passable() && in.danger() || now.now(on.getX(), on.getY(), on.getZ()).danger();
+    }
+
+    /** Whether the player is in lava or the like and there is a way out, so that going on is better than handing over. */
+    private boolean canFlee(LocalPlayer player) {
+        WorldView now = look(player);
+        return isInTrouble(player, now) && !pathwalker.core.Refuge.way(now::now, body(player), REFUGE_REACH).isEmpty();
+    }
+
+    /**
+     * Gets the player out of lava, fire, powder snow and the like, where a blow or a slip can put them and from where the
+     * usual search knows no steps. This comes before everything else. True while it is going on.
+     */
+    private boolean flee(Minecraft client, LocalPlayer player) {
+        WorldView now = look(player);
+        if (player.isInPowderSnow && player.getVehicle() == null && !player.isSpectator()) {
+            // There is no swimming or jumping out of that, so away with it. What is left is a hole like any other.
+            for (BlockPos pos : List.of(BlockPos.containing(player.getEyePosition()), player.blockPosition())) {
+                if (level.getBlockState(pos).is(Blocks.POWDER_SNOW) && now.now(pos.getX(), pos.getY(), pos.getZ()).breakTicks() != Cell.NEVER) {
+                    view = view == null ? now : view;
+                    if (dig(client, player, pos, Tools.Want.NOTHING, false)) {
+                        fled = true;
+                        return true;
+                    }
+                }
+            }
+        }
+        if (!isInTrouble(player, now)) {
+            refuge = null;
+            return false;
+        }
+        Pos at = body(player);
+        if (refuge == null || refugeAge++ >= REFUGE_TICKS || !refuge.isEmpty() && refuge.get(0).equals(at)) {
+            if (refuge == null) {
+                PathwalkerClient.LOGGER.info("In lava or the like at {}, getting out first", player.position());
+            }
+            refuge = pathwalker.core.Refuge.way(now::now, at, REFUGE_REACH);
+            refugeAge = 0;
+        }
+        if (refuge.isEmpty()) {
+            // Nowhere to go within reach. Whatever was going on is as good as anything.
+            return false;
+        }
+        if (!fled) {
+            fled = true;
+            release(client);
+            eating.stop(client);
+            if (client.gameMode.isDestroying()) {
+                client.gameMode.stopDestroyBlock();
+            }
+        }
+        Pos next = refuge.get(0);
+        Options keys = client.options;
+        steer(keys, player, next.x() + 0.5, next.z() + 0.5);
+        boolean liquid = player.isInLava() || player.isInWater();
+        press(keys.keyJump, liquid || next.y() > at.y() && player.onGround());
+        press(keys.keyShift, false);
+        press(keys.keySprint, false);
+        press(keys.keyAttack, false);
+        press(keys.keyUse, false);
+        return true;
     }
 
     /** Gets the player out from under sand or gravel that came down on them. True while that is going on. */
@@ -1801,6 +1963,26 @@ final class Walker {
         press(keys.keyDown, ahead < -0.08);
         press(keys.keyLeft, left > 0.08);
         press(keys.keyRight, left < -0.08);
+    }
+
+    /**
+     * Steers to an exact spot a fraction of a block away, slowly. {@link #steer} lets go of the keys within 0.08 of
+     * the spot, which is too rough for a place that was judged from the middle of a block.
+     *
+     * @param sneak whether to sneak, which keeps the steps short; not where sneaking does something else
+     */
+    static void creep(Options keys, LocalPlayer player, double x, double z, boolean sneak) {
+        Vec3 speed = player.getDeltaMovement();
+        double dx = x - player.getX() - speed.x * 2, dz = z - player.getZ() - speed.z * 2;
+        double yaw = Math.toRadians(player.getYRot());
+        double ahead = -dx * Math.sin(yaw) + dz * Math.cos(yaw);
+        double left = dx * Math.cos(yaw) + dz * Math.sin(yaw);
+        press(keys.keyShift, sneak);
+        press(keys.keySprint, false);
+        press(keys.keyUp, ahead > 0.035);
+        press(keys.keyDown, ahead < -0.035);
+        press(keys.keyLeft, left > 0.035);
+        press(keys.keyRight, left < -0.035);
     }
 
     /** True when the next few steps carry on in the same direction with nothing to clear. */

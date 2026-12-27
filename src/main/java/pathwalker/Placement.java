@@ -117,7 +117,7 @@ final class Placement {
         Direction face = side.getOpposite();
         for (double[] spot : SPOTS) {
             // As if the block itself were clicked, so that it works for a support that isn't there yet.
-            BlockHitResult hit = new BlockHitResult(point(wish.pos, side, spot), face, wish.pos, false);
+            BlockHitResult hit = sent(new BlockHitResult(point(wish.pos, side, spot), face, wish.pos, false));
             for (int yaw = 0; yaw < 360; yaw += wish.state.getValues().anyMatch(v -> v.property().getName().equals("rotation")) ? 15 : 90) {
                 // Nobody sees a side of a block while looking the other way.
                 double towards = Vec3.directionFromRotation(0, yaw).dot(Vec3.atLowerCornerOf(side.getUnitVec3i()));
@@ -248,7 +248,21 @@ final class Placement {
         }
         Vec3 end = eye.add(point.subtract(eye).normalize().scale(reach));
         BlockHitResult hit = player.level().clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
-        return hit.getType() == HitResult.Type.BLOCK ? hit : null;
+        return hit.getType() == HitResult.Type.BLOCK ? sent(hit) : null;
+    }
+
+    /**
+     * The click as the server gets it. The point goes over the line as three small numbers counted from the block, which
+     * is less exact than what the game works with here. A point a hair to one side of the middle of a block arrives in the
+     * middle, and a door that was to hang on the right then hangs on the left. Going by what arrives, such a point is
+     * seen to be no good and another one is taken.
+     */
+    static BlockHitResult sent(BlockHitResult hit) {
+        BlockPos on = hit.getBlockPos();
+        Vec3 at = hit.getLocation();
+        Vec3 there = new Vec3(on.getX() + (double) (float) (at.x - on.getX()), on.getY() + (double) (float) (at.y - on.getY()),
+                on.getZ() + (double) (float) (at.z - on.getZ()));
+        return new BlockHitResult(there, hit.getDirection(), on, hit.isInside());
     }
 
     private static boolean gives(LocalPlayer player, Vec3 eye, AABB body, Wish wish, BlockState there, BlockHitResult hit) {

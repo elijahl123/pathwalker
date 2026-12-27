@@ -58,18 +58,57 @@ public final class PathwalkerClient implements ClientModInitializer {
             }
         });
         ClientLifecycleEvents.CLIENT_STOPPING.register(client -> stock.leave());
-        ClientTickEvents.START_CLIENT_TICK.register(stock::tick);
-        ClientTickEvents.START_CLIENT_TICK.register(new Deaths(walker, waypoints)::tick);
+        // A mistake in any of these must not take the whole game down with it.
+        ClientTickEvents.START_CLIENT_TICK.register(client -> safely("remembering chests", client, stock::tick, null));
+        Deaths deaths = new Deaths(walker, waypoints);
+        ClientTickEvents.START_CLIENT_TICK.register(client -> safely("the death waypoint", client, deaths::tick, null));
         ClientTickEvents.START_CLIENT_TICK.register(client -> {
             long begin = System.nanoTime();
             Lag.begin();
-            walker.tick(client);
+            safely("the task", client, walker::tick, () -> walker.abort(client));
             Lag.add(System.nanoTime() - begin);
         });
-        ClientTickEvents.START_CLIENT_TICK.register(pause::tick);
-        ClientTickEvents.START_CLIENT_TICK.register(client -> Status.tick(walker));
+        ClientTickEvents.START_CLIENT_TICK.register(client -> safely("checking placed blocks", client, Refused::tick, null));
+        ClientTickEvents.START_CLIENT_TICK.register(client -> safely("pausing", client, pause::tick, null));
+        ClientTickEvents.START_CLIENT_TICK.register(client -> safely("the panel", client, c -> Status.tick(walker), null));
         Status.register(walker);
-        ClientTickEvents.START_CLIENT_TICK.register(procedure::tick);
-        ClientTickEvents.START_CLIENT_TICK.register(exposer::tick);
+        ClientTickEvents.START_CLIENT_TICK.register(client -> safely("the procedure", client, procedure::tick, () -> {
+            procedure.cancel();
+            walker.abort(client);
+        }));
+        ClientTickEvents.START_CLIENT_TICK.register(client -> safely("lighting up blocks", client, exposer::tick, exposer::clear));
+    }
+
+    /** How often each part has gone wrong, so that one that does so in every tick doesn't fill the log and the chat. */
+    private static final java.util.Map<String, Integer> TROUBLE = new java.util.HashMap<>();
+
+    /**
+     * Runs a part of the mod. When it throws, that is written down, whatever was going on is given up and the player
+     * hears about it. The game goes on.
+     *
+     * @param recover what gets the part back into a state from which it can go on, or null
+     */
+    static void safely(String what, net.minecraft.client.Minecraft client, java.util.function.Consumer<net.minecraft.client.Minecraft> part, Runnable recover) {
+        try {
+            part.accept(client);
+        } catch (RuntimeException | StackOverflowError e) {
+            int times = TROUBLE.merge(what, 1, Integer::sum);
+            if (times <= 3 || times % 1200 == 0) {
+                LOGGER.error("Something went wrong with {} ({} times so far)", what, times, e);
+            }
+            if (recover != null) {
+                try {
+                    recover.run();
+                } catch (RuntimeException | StackOverflowError second) {
+                    LOGGER.error("Could not clean up after that", second);
+                }
+            }
+            if ((times <= 3 || times % 1200 == 0) && client.player != null) {
+                String cause = e.getClass().getSimpleName() + (e.getMessage() == null ? "" : ": " + e.getMessage());
+                client.player.sendSystemMessage(net.minecraft.network.chat.Component.literal("Pathwalker ran into a mistake of its own with " + what
+                        + (recover != null ? " and stopped it. You have control." : ".") + " The log has the details (" + cause + ").")
+                        .withStyle(net.minecraft.ChatFormatting.RED));
+            }
+        }
     }
 }

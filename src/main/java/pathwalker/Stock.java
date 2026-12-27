@@ -396,8 +396,7 @@ final class Stock {
         json.add("chests", chests);
         all().add(key, json);
         try {
-            Files.createDirectories(FILE.getParent());
-            Files.writeString(FILE, all().toString());
+            SafeFile.write(FILE, all().toString());
         } catch (IOException e) {
             PathwalkerClient.LOGGER.error("Could not save {}", FILE, e);
         }

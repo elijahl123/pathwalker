@@ -7,7 +7,6 @@ import com.google.gson.reflect.TypeToken;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -71,13 +70,7 @@ final class Waypoints {
                     worlds.putAll(saved);
                 }
             } catch (IOException | JsonParseException e) {
-                Path backup = FILE.resolveSibling(FILE.getFileName() + ".broken");
-                PathwalkerClient.LOGGER.error("Could not read {}. Keeping it as {}.", FILE, backup, e);
-                try {
-                    Files.move(FILE, backup, StandardCopyOption.REPLACE_EXISTING);
-                } catch (IOException second) {
-                    PathwalkerClient.LOGGER.error("Could not keep a copy", second);
-                }
+                PathwalkerClient.LOGGER.error("Could not read {}. Keeping it as {}.", FILE, SafeFile.setAside(FILE), e);
             }
         }
         return new Waypoints(worlds);
@@ -161,8 +154,7 @@ final class Waypoints {
     private void save() {
         protecting = null;
         try {
-            Files.createDirectories(FILE.getParent());
-            Files.writeString(FILE, GSON.toJson(worlds));
+            SafeFile.write(FILE, GSON.toJson(worlds));
         } catch (IOException e) {
             PathwalkerClient.LOGGER.error("Could not save {}", FILE, e);
         }

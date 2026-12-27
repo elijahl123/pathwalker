@@ -62,7 +62,7 @@ final class Builds {
                     ? GSON.fromJson(Files.readString(FILE), new TypeToken<TreeMap<String, Extras>>() { }.getType()) : null;
             return all == null ? new TreeMap<>() : all;
         } catch (IOException | JsonParseException e) {
-            PathwalkerClient.LOGGER.warn("Could not read {}", FILE, e);
+            PathwalkerClient.LOGGER.warn("Could not read {}. Keeping it as {}.", FILE, SafeFile.setAside(FILE), e);
             return new TreeMap<>();
         }
     }
@@ -85,8 +85,7 @@ final class Builds {
             all.put(key(client, building), extras);
         }
         try {
-            Files.createDirectories(FILE.getParent());
-            Files.writeString(FILE, GSON.toJson(all));
+            SafeFile.write(FILE, GSON.toJson(all));
         } catch (IOException e) {
             PathwalkerClient.LOGGER.error("Could not save {}", FILE, e);
         }

@@ -2,7 +2,7 @@
   "required": true,
   "package": "pathwalker.mixin",
   "compatibilityLevel": "JAVA_25",
-  "client": ["FishingHookAccessor", "MultiPlayerGameModeAccessor"],
+  "client": ["ClientPacketListenerMixin", "FishingHookAccessor", "MultiPlayerGameModeAccessor", "MultiPlayerGameModeMixin"],
   "injectors": {
     "defaultRequire": 1
   }

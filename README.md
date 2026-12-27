@@ -10,7 +10,7 @@ and up. It also rides horses, rows boats and flies far trips with an elytra.
 1. Use Fabric Loader 0.20.1 or newer for Minecraft 26.4.1.
 2. Put Fabric API for 26.4.1 (built against 0.170.1+26.4.1) in your `mods` folder:
    https://modrinth.com/mod/fabric-api/versions
-3. Put `pathwalker-mc26.4.1-1.43.0.jar` in the same folder and start the Fabric profile.
+3. Put `pathwalker-mc26.4.1-1.44.0.jar` in the same folder and start the Fabric profile.
 
 The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Application Support/minecraft` on macOS.
 
@@ -251,6 +251,20 @@ during `/hunt`, on peaceful difficulty and in creative mode.
 
 It checks the next 10 steps all the time. When lava or fire has got there, or the floor is gone, it stops and looks for
 another way.
+
+When a blow or a slip puts you in lava, in fire, on magma or in powder snow, it gets you out first: it swims or climbs to
+the nearest safe block within 12 blocks, or digs the snow away, and then goes on with what it was doing. It does not go
+looking for water to put you out.
+
+During `/hunt` and `/fish` it fights back against whatever has hurt you, also when that stands farther away than it
+looks for monsters, such as a skeleton.
+
+## When something goes wrong inside the mod
+
+A mistake of the mod's own stops the task instead of the game. A red line in chat says so, you have control, and
+`logs/latest.log` has the details. A settings file that can't be read is kept as `pathwalker.json.broken` and never
+overwritten. On a server that is slow to answer, it asks the server what you really carry before it believes that
+materials are gone or that a placed block took an item.
 
 ## When you die
 

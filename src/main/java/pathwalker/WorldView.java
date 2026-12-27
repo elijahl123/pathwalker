@@ -250,6 +250,13 @@ final class WorldView implements CellSource {
         if (state.getFluidState().is(FluidTags.LAVA)) {
             return Cell.LAVA;
         }
+        if (state.is(Blocks.POWDER_SNOW)) {
+            // Nothing to stand on or to get through, but quick to clear away. Whoever falls into it has to dig as well.
+            float hardness = state.getDestroySpeed(level, pos);
+            boolean breakable = canBreak && hardness >= 0 && !keep.test(state);
+            return new Cell(false, 0, false, false, false, false, false, true, breakable ? tools.breakTicks(state, hardness) : Cell.NEVER,
+                    breakCost * (wearCost ? tools.wear(state) : 1), 1, false);
+        }
         boolean danger = isDanger(state);
         VoxelShape shape = state.getCollisionShape(level, pos);
         if (!danger && state.getBlock() instanceof DoorBlock door && door.type().canOpenByHand()

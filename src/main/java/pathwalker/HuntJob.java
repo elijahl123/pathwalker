@@ -82,6 +82,7 @@ class HuntJob implements Job {
     private final Set<LivingEntity> hurt = new HashSet<>();
     /** Mobs that attacked the player, which are fought whatever their kind. */
     private final Set<Mob> foes = new HashSet<>();
+    private int hurtBefore;
     private final Spiral spiral = new Spiral();
     private BlockPos start;
     private Trip trip = Trip.NONE;
@@ -260,6 +261,12 @@ class HuntJob implements Job {
             // Those that were out of reach may have moved.
             rejected.clear();
         }
+        if (player.hurtTime > hurtBefore) {
+            // On a trip the walker tells of a blow. While standing, as when fishing or waiting, nobody did, so that a
+            // skeleton could shoot from farther away than monsters are looked for until the player was nearly dead.
+            provoke(player);
+        }
+        hurtBefore = player.hurtTime;
         count(client);
         boolean enough = isEnough(player) || ended != null;
         foes.removeIf(mob -> !mob.isAlive() || mob.isRemoved() || mob.distanceTo(player) > SAFE);

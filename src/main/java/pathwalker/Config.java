@@ -93,11 +93,14 @@ public final class Config {
                     if (config.model == null) {
                         config.model = "";
                     }
+                    config.tidy();
                     return config;
                 }
             } catch (IOException | JsonParseException e) {
                 // Digging with an unread never-break list could destroy something the player protected.
-                PathwalkerClient.LOGGER.error("Could not read {}. Block breaking is off until it is fixed.", FILE, e);
+                // Set aside, or the next setting that is changed would write over the list for good.
+                PathwalkerClient.LOGGER.error("Could not read {}. Block breaking is off until it is fixed. Your file is kept as {}.", FILE,
+                        SafeFile.setAside(FILE), e);
                 Config safe = new Config();
                 safe.breaking = false;
                 return safe;
@@ -106,10 +109,21 @@ public final class Config {
         return new Config();
     }
 
+    /** Brings values that were typed into the file by hand back into the range the commands allow. */
+    private void tidy() {
+        protectedBlocks = new ArrayList<>(protectedBlocks.stream().filter(java.util.Objects::nonNull).toList());
+        placeableBlocks = new ArrayList<>(placeableBlocks.stream().filter(java.util.Objects::nonNull).toList());
+        batch = Math.clamp(batch, 1, 64);
+        maxFall = Math.clamp(maxFall, 1, 20);
+        guardRadius = Double.isNaN(guardRadius) ? 3 : Math.clamp(guardRadius, 1, 3);
+        breakCost = Double.isNaN(breakCost) ? 1 : Math.clamp(breakCost, 0.1, 1000);
+        homeRange = Math.max(0, homeRange);
+        maxRange = maxRange <= 0 ? 0 : Math.max(16, maxRange);
+    }
+
     public void save() {
         try {
-            Files.createDirectories(FILE.getParent());
-            Files.writeString(FILE, GSON.toJson(this));
+            SafeFile.write(FILE, GSON.toJson(this));
         } catch (IOException e) {
             PathwalkerClient.LOGGER.error("Could not save {}", FILE, e);
         }

@@ -124,6 +124,9 @@ public class WalkerGameTest implements FabricClientGameTest {
                 || selected("build terrain") || selected("hunt terrain") || selected("fish terrain") || selectsPlaces() || selectsBench()) {
             runTerrain();
         }
+        if (selected("hard: leaves the game and comes back")) {
+            rejoin();
+        }
         Drawing.enabled = true;
         PathwalkerClient.LOGGER.info("SCENARIOS {} passed, {} failed {}", passed, failures.size(), failures);
         if (!failures.isEmpty()) {
@@ -1364,6 +1367,10 @@ public class WalkerGameTest implements FabricClientGameTest {
         procedures();
         pausing();
         remembering();
+        stress();
+        stress2();
+        stress3();
+        stress4();
 
         scenario("craft from chests at a waypoint", () -> {
             depot("craft-stock");
@@ -2051,8 +2058,12 @@ public class WalkerGameTest implements FabricClientGameTest {
                     .stream().filter(stack -> !stack.isEmpty()).count()) == 2);
             check("cobblestone is with cobblestone " + stored(6, 1, 5), stored(6, 1, 5).getOrDefault("cobblestone", 0) == 124);
             check("logs are with logs " + stored(6, 1, -5), stored(6, 1, -5).getOrDefault("oak_log", 0) == 31);
-            check("everything is there " + storedInDepot(), storedInDepot().equals(Map.of("cobblestone", 124, "oak_log", 31,
-                    "diamond", 3, "iron_sword", 1, "shulker_box", 1, "bread", 9)));
+            // The chests are read on the server, which can be a while behind the clicks.
+            Map<String, Integer> all = Map.of("cobblestone", 124, "oak_log", 31, "diamond", 3, "iron_sword", 1, "shulker_box", 1, "bread", 9);
+            for (int i = 0; i < 400 && !storedInDepot().equals(all); i++) {
+                context.waitTick();
+            }
+            check("everything is there " + storedInDepot(), storedInDepot().equals(all));
             inStep("puts away");
             check("no screen is left open", context.computeOnClient(c -> c.gui.screen() == null));
             check("other containers are empty", stored(-10, 1, 10).isEmpty() && stored(3, 1, 7).isEmpty() && stored(4, 1, 7).isEmpty());
@@ -2185,6 +2196,11 @@ public class WalkerGameTest implements FabricClientGameTest {
             command("wp protect faraway 7");
             context.waitTicks(20);
             go("goes there first", "putaway faraway", 900);
+            // What went into the chest is counted on the server, which can be a moment behind. Without the wait the
+            // emeralds handed out next were the ones that the late click then moved, and everything after it failed.
+            for (int i = 0; i < 400 && !stored(60, 1, 2).equals(Map.of("emerald", 5)); i++) {
+                context.waitTick();
+            }
             check("put away far off", stored(60, 1, 2).equals(Map.of("emerald", 5)));
             server("tp @p 0.5 101 0.5");
             server("item replace entity @p inventory.3 with minecraft:emerald 5");
@@ -2192,7 +2208,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             context.waitTicks(20);
             go("goes to the waypoint first", "putaway faraway", 900);
             // What went into the chest is counted on the server, which can be a moment behind.
-            for (int i = 0; i < 100 && !stored(60, 1, 2).equals(Map.of("emerald", 10)); i++) {
+            for (int i = 0; i < 400 && !stored(60, 1, 2).equals(Map.of("emerald", 10)); i++) {
                 context.waitTick();
             }
             check("put away at the waypoint", stored(60, 1, 2).equals(Map.of("emerald", 10)));
@@ -3521,9 +3537,10 @@ public class WalkerGameTest implements FabricClientGameTest {
         });
 
         scenario("bridge around corners", () -> {
-            fill(-14, -12, -14, 14, 0, 14, "air");
+            // The stone first, so that the player never stands on nothing while the server is busy.
             fill(-1, 0, -1, 1, 0, 1, "stone");
             fill(9, 0, 9, 11, 0, 11, "stone");
+            fill(-14, -12, -14, 14, 0, 14, "air replace minecraft:bedrock");
             server("give @p minecraft:dirt 64");
             go("bridge around corners", "goto pos 10 101 10", 1500);
             at("bridge around corners", 10, Y + 1, 10);
@@ -4741,6 +4758,8 @@ public class WalkerGameTest implements FabricClientGameTest {
         server("fill -14 101 -14 14 115 14 minecraft:air");
         // Some scenarios need more room at this side.
         server("fill 15 90 -14 40 107 14 minecraft:air");
+        // Carpets, torches and the like drop when what they rest on goes. The next scenario would pick them up.
+        server("kill @e[type=minecraft:item]");
         server("tp @p 0.5 101 0.5 0 0");
         context.waitTicks(25);
         // Scenarios fill the same chests from the server, which nobody could remember.
@@ -5087,6 +5106,9 @@ public class WalkerGameTest implements FabricClientGameTest {
             var player = server.getPlayerList().getPlayers().get(0);
             player.getFoodData().setFoodLevel(food);
             player.getFoodData().setSaturation(0);
+            // What earlier walking has used up is kept in a hidden number. Left alone, the level could drop by one a few
+            // steps into the scenario, which is one point too hungry for what is tested.
+            player.getFoodData().addExhaustion(-4);
         });
         context.waitTicks(10);
     }
@@ -6444,6 +6466,944 @@ public class WalkerGameTest implements FabricClientGameTest {
     private void block(String name, int x, int y, int z, String expected) {
         BlockState state = context.computeOnClient(c -> c.level.getBlockState(new BlockPos(x, Y + y, z)));
         check(name, state.toString().contains("minecraft:" + expected));
+    }
+
+    // Trying to break it
+
+    /** Nothing is held, open or going on any more. */
+    private void quiet(String name) {
+        context.waitTicks(3);
+        String held = context.computeOnClient(c -> (PathwalkerClient.walker.active() ? "active " : "")
+                + (PathwalkerClient.walker.pausedTitle() != null ? "paused " : "")
+                + (c.gui.screen() != null ? c.gui.screen().getClass().getSimpleName() + " " : "")
+                + (c.player.containerMenu != c.player.inventoryMenu ? "container " : "") + (c.options.keyUp.isDown() ? "up " : "")
+                + (c.options.keyAttack.isDown() ? "attack " : "") + (c.options.keyUse.isDown() ? "use " : "")
+                + (c.options.keyJump.isDown() ? "jump " : "") + (c.options.keyShift.isDown() ? "shift " : "")
+                + (c.gameMode.isDestroying() ? "destroying" : ""));
+        check(name + ": nothing is held or going on [" + held + "]", held.isEmpty());
+    }
+
+    private void dieAndComeBack() {
+        server("kill @p");
+        context.waitTicks(20);
+        Drawing.enabled = true;
+        context.runOnClient(c -> c.player.respawn());
+        context.waitTicks(5);
+        context.waitFor(c -> c.gui.screen() == null);
+        Drawing.enabled = false;
+        server("tp @p 0.5 101 0.5 0 0");
+        context.waitTicks(10);
+    }
+
+    /** Waits until a screen of this kind is open, at most so many ticks. */
+    private boolean waitForMenu(Class<?> menu, int limit) {
+        for (int i = 0; i < limit; i++) {
+            if (context.computeOnClient(c -> menu.isInstance(c.player.containerMenu))) {
+                return true;
+            }
+            context.waitTick();
+        }
+        return false;
+    }
+
+    private void stress() {
+        scenario("hard: dies while mining", () -> {
+            fill(4, 1, -2, 8, 2, 2, "iron_ore");
+            server("give @p minecraft:iron_pickaxe");
+            begin("mine iron_ore 40", 40);
+            dieAndComeBack();
+            quiet("after dying in the mine");
+            go("a trip after dying", "goto pos -10 101 -10", 400);
+            at("a trip after dying", -10, Y + 1, -10);
+            command("wp remove death");
+        });
+        scenario("hard: dies at a chest", () -> {
+            depot("hard-chest");
+            for (int i = 0; i < 20; i++) {
+                server("give @p minecraft:cobblestone 64");
+            }
+            command("putaway depot");
+            check("a chest was opened", waitForMenu(ChestMenu.class, 600));
+            dieAndComeBack();
+            quiet("after dying at a chest");
+            go("a trip after dying at a chest", "goto pos -10 101 -10", 400);
+            at("a trip after dying at a chest", -10, Y + 1, -10);
+            command("wp remove death");
+            command("wp remove depot");
+        });
+        scenario("hard: dies at the crafting table", () -> {
+            fill(8, 1, 3, 8, 1, 3, "crafting_table");
+            server("give @p minecraft:stick 64");
+            server("give @p minecraft:stick 64");
+            server("give @p minecraft:stick 64");
+            command("craft ladder 80");
+            check("the table was opened", waitForMenu(net.minecraft.world.inventory.CraftingMenu.class, 600));
+            dieAndComeBack();
+            quiet("after dying at the table");
+            server("give @p minecraft:stick 21");
+            go("craft after dying", "craft ladder 7", 600);
+            check("ladders after dying, got " + carried("ladder"), carried("ladder") == 9);
+            command("wp remove death");
+        });
+        scenario("hard: leaves the dimension while mining", () -> {
+            server("execute in minecraft:the_nether run forceload add 0 0");
+            context.waitTicks(20);
+            server("execute in minecraft:the_nether run fill -6 200 -6 6 200 6 minecraft:stone");
+            server("execute in minecraft:the_nether run fill -6 201 -6 6 204 6 minecraft:air");
+            fill(4, 1, -2, 8, 2, 2, "iron_ore");
+            server("give @p minecraft:iron_pickaxe");
+            begin("mine iron_ore 40", 40);
+            Drawing.enabled = true;
+            server("execute in minecraft:the_nether run tp @p 0.5 201 0.5");
+            context.waitTicks(20);
+            context.waitFor(c -> c.gui.screen() == null);
+            quiet("in the Nether after mining");
+            go("a trip in the Nether", "goto pos 4 201 4", 400);
+            check("arrived in the Nether", context.computeOnClient(c -> c.player.blockPosition().equals(new BlockPos(4, 201, 4))));
+            server("execute in minecraft:overworld run tp @p 0.5 101 0.5");
+            context.waitTicks(20);
+            context.waitFor(c -> c.gui.screen() == null);
+            Drawing.enabled = false;
+            server("execute in minecraft:the_nether run forceload remove 0 0");
+        });
+        scenario("hard: leaves the dimension at a chest", () -> {
+            server("execute in minecraft:the_nether run forceload add 0 0");
+            context.waitTicks(20);
+            server("execute in minecraft:the_nether run fill -6 200 -6 6 200 6 minecraft:stone");
+            server("execute in minecraft:the_nether run fill -6 201 -6 6 204 6 minecraft:air");
+            depot("hard-nether");
+            for (int i = 0; i < 20; i++) {
+                server("give @p minecraft:cobblestone 64");
+            }
+            command("putaway depot");
+            check("a chest was opened", waitForMenu(ChestMenu.class, 600));
+            int before = items();
+            Drawing.enabled = true;
+            server("execute in minecraft:the_nether run tp @p 0.5 201 0.5");
+            context.waitTicks(20);
+            context.waitFor(c -> c.gui.screen() == null);
+            quiet("in the Nether after the chest");
+            server("execute in minecraft:overworld run tp @p 0.5 101 0.5");
+            context.waitTicks(20);
+            context.waitFor(c -> c.gui.screen() == null);
+            Drawing.enabled = false;
+            int stored = total(storedInDepot());
+            check("nothing got lost between chest and Nether, " + (items() + stored), items() + stored == 20 * 64);
+            go("puts away after coming back", "putaway depot", 2000);
+            check("all of it is stored in the end, " + storedInDepot(), total(storedInDepot()) + items() == 20 * 64);
+            server("execute in minecraft:the_nether run forceload remove 0 0");
+            command("wp remove depot");
+        });
+        scenario("hard: the pickaxe breaks", () -> {
+            fill(4, 1, -2, 6, 1, 2, "iron_ore");
+            server("give @p minecraft:iron_pickaxe[damage=240]");
+            go("mine with a pickaxe that breaks", "mine iron_ore 12", 1500);
+            check("the pickaxe is kept", carried("iron_pickaxe") == 1);
+            check("ore is left, " + blocks("iron_ore", 4, 1, -2, 6, 1, 2), blocks("iron_ore", 4, 1, -2, 6, 1, 2) == 10);
+            quiet("after the pickaxe broke");
+        });
+        scenario("hard: the axe breaks", () -> {
+            meadow();
+            tree("oak", 6, 1, 0);
+            tree("oak", 6, 1, 5);
+            server("give @p minecraft:wooden_axe[damage=52]");
+            go("cut trees with an axe that breaks", "mine #minecraft:logs 4", 3000);
+            check("got the logs by hand, " + carried("oak_log"), carried("oak_log") == 4 && carried("wooden_axe") == 1);
+            quiet("after the axe broke");
+        });
+        scenario("hard: starving on a trip", () -> {
+            hunger(0);
+            run("a trip without food", "goto pos 12 101 12", 900);
+            at("a trip without food", 12, Y + 1, 12);
+            fill(4, 1, -2, 4, 1, 2, "stone");
+            server("give @p minecraft:iron_pickaxe");
+            server("tp @p 0.5 101 0.5");
+            hunger(0);
+            run("mining without food", "mine stone 5", 1500);
+            check("mined while starving, " + carried("cobblestone"), carried("cobblestone") == 5 || !context.computeOnClient(c -> c.player.isAlive()) || lowestHealth <= 6);
+            quiet("after starving");
+        });
+        scenario("hard: the ore disappears", () -> {
+            fill(8, 1, -2, 10, 2, 2, "iron_ore");
+            server("give @p minecraft:iron_pickaxe");
+            command("goto set range 32");
+            begin("mine iron_ore 30", 25);
+            fill(8, 1, -2, 10, 2, 2, "air");
+            int waited = 0;
+            while (waited++ < 600 && isBusy()) {
+                context.waitTick();
+            }
+            check("mining ends when the ore is gone, after " + waited, !isBusy());
+            quiet("after the ore was gone");
+            command("goto set range unlimited");
+        });
+        scenario("hard: the chests disappear", () -> {
+            depot("hard-gone");
+            for (int i = 0; i < 20; i++) {
+                server("give @p minecraft:cobblestone 64");
+            }
+            command("putaway depot");
+            check("a chest was opened", waitForMenu(ChestMenu.class, 600));
+            for (int[] p : DEPOT) {
+                fill(p[0], p[1], p[2], p[0], p[1], p[2], "air");
+            }
+            server("kill @e[type=item]");
+            int waited = 0;
+            while (waited++ < 1500 && isBusy()) {
+                context.waitTick();
+            }
+            check("putting away ends when the chests are gone, after " + waited, !isBusy());
+            quiet("after the chests were gone");
+            command("wp remove depot");
+        });
+        scenario("hard: the crops disappear", () -> {
+            field();
+            command("wp add field 6 101 0");
+            begin("farm field", 60);
+            fill(2, 1, -4, 10, 1, 4, "air");
+            fill(2, 0, -4, 10, 0, 4, "stone");
+            server("kill @e[type=item]");
+            int waited = 0;
+            while (waited++ < 2000 && isBusy()) {
+                context.waitTick();
+            }
+            check("farming ends when the field is gone, after " + waited, !isBusy());
+            quiet("after the field was gone");
+            command("wp remove field");
+            server("gamerule minecraft:random_tick_speed 3");
+        });
+        scenario("hard: another task at a chest", () -> {
+            depot("hard-other");
+            for (int i = 0; i < 20; i++) {
+                server("give @p minecraft:cobblestone 64");
+            }
+            command("putaway depot");
+            check("a chest was opened", waitForMenu(ChestMenu.class, 600));
+            go("a trip from the chest", "goto pos -10 101 -10", 600);
+            at("a trip from the chest", -10, Y + 1, -10);
+            quiet("after a trip from the chest");
+            check("nothing got lost, " + (items() + total(storedInDepot())), items() + total(storedInDepot()) == 20 * 64);
+            command("wp remove depot");
+        });
+        scenario("hard: another task at the table", () -> {
+            fill(8, 1, 3, 8, 1, 3, "crafting_table");
+            for (int i = 0; i < 6; i++) {
+                server("give @p minecraft:stick 64");
+            }
+            command("craft ladder 160");
+            check("the table was opened", waitForMenu(net.minecraft.world.inventory.CraftingMenu.class, 600));
+            context.waitTicks(7);
+            go("a trip from the table", "goto pos -10 101 -10", 600);
+            at("a trip from the table", -10, Y + 1, -10);
+            quiet("after a trip from the table");
+            // What was in the grid comes back with the server's next word, which takes a while when it is busy.
+            for (int i = 0; i < 400 && carried("stick") + carried("ladder") / 3 * 7 != 6 * 64; i++) {
+                context.waitTick();
+            }
+            int sticks = carried("stick"), ladders = carried("ladder");
+            check("no sticks got lost: " + sticks + " sticks, " + ladders + " ladders", sticks + ladders / 3 * 7 == 6 * 64 && dropped() == 0);
+            int kept = world.getServer().computeOnServer(sv -> sv.getPlayerList().getPlayers().get(0).getInventory().countItem(net.minecraft.world.item.Items.STICK)
+                    + sv.getPlayerList().getPlayers().get(0).getInventory().countItem(net.minecraft.world.item.Items.LADDER) / 3 * 7);
+            check("and the server has the sticks too, " + kept, kept == 6 * 64);
+        });
+        scenario("hard: paused task, then others, then on", () -> {
+            fill(8, 1, -2, 10, 2, 2, "iron_ore");
+            fill(-9, 1, -2, -8, 1, 2, "coal_ore");
+            server("give @p minecraft:iron_pickaxe");
+            begin("mine iron_ore 30", 30);
+            pause("mining iron");
+            begin("mine coal_ore 10", 20);
+            pause("mining coal");
+            go("a trip in between", "goto pos 0 101 12", 600);
+            go("coal goes on", "resume", 2000);
+            check("all the coal, " + carried("coal"), carried("coal") == 10);
+            go("iron goes on", "resume", 3000);
+            check("all the iron, " + carried("raw_iron"), carried("raw_iron") == 30);
+            quiet("after going on twice");
+        });
+        scenario("hard: many tasks in a row", () -> {
+            server("give @p minecraft:iron_pickaxe");
+            fill(8, 1, 3, 8, 1, 3, "crafting_table");
+            System.gc();
+            long before = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
+            long first = 0, last = 0;
+            for (int round = 0; round < 40; round++) {
+                fill(4, 1, -2, 5, 1, 2, "stone");
+                long start = System.nanoTime();
+                run("round " + round + " there", "goto pos 12 101 " + (round % 2 == 0 ? 12 : -12), 600);
+                run("round " + round + " mine", "mine stone 10", 900);
+                run("round " + round + " back", "goto 0 101 0", 600);
+                server("give @p minecraft:stick 7");
+                run("round " + round + " craft", "craft ladder 3", 600);
+                server("clear @p minecraft:cobblestone");
+                server("clear @p minecraft:ladder");
+                long took = (System.nanoTime() - start) / 1_000_000;
+                first = round == 1 ? took : first;
+                last = took;
+                if (isBusy() || carried("stick") > 0) {
+                    check("round " + round + " went through", false);
+                    break;
+                }
+            }
+            System.gc();
+            long after = Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory();
+            PathwalkerClient.LOGGER.info("SCENARIO many tasks: memory {} MB to {} MB, a round took {} ms at first and {} ms in the end",
+                    before >> 20, after >> 20, first, last);
+            check("memory doesn't grow much, " + (before >> 20) + " to " + (after >> 20) + " MB", after - before < 150L << 20);
+            check("rounds don't get slower, " + first + " to " + last + " ms", last < first * 2 + 500);
+            quiet("after many tasks");
+        });
+    }
+
+    private int lying() {
+        return context.computeOnClient(c -> {
+            int count = 0;
+            for (var e : c.level.entitiesForRendering()) {
+                if (e instanceof ItemEntity item) {
+                    count += item.getItem().getCount();
+                }
+            }
+            return count;
+        });
+    }
+
+    private void waitUntilIdle(String name, int limit) {
+        int waited = 0;
+        while (waited++ < limit && isBusy()) {
+            context.waitTick();
+        }
+        check(name + " ends by itself, after " + waited + " ticks", !isBusy());
+        if (isBusy()) {
+            command("goto stop");
+        }
+    }
+
+    private void stress2() {
+        scenario("hard: the fishing rod breaks", () -> {
+            fill(6, -3, -13, 13, 0, 13, "water");
+            server("give @p minecraft:fishing_rod[damage=62]");
+            run("fish with a rod that breaks", "fish 6", 12000);
+            check("the rod is used up", carried("fishing_rod") == 0);
+            quiet("after the rod broke");
+        });
+        scenario("hard: fishing with a full inventory", () -> {
+            fill(6, -3, -13, 13, 0, 13, "water");
+            for (int i = 0; i < 35; i++) {
+                server("give @p minecraft:bedrock 64");
+            }
+            server("give @p minecraft:fishing_rod");
+            run("fish with a full inventory", "fish 3", 6000);
+            check("still has the bedrock", carried("bedrock") == 35 * 64);
+            quiet("after fishing with a full inventory");
+        });
+        scenario("hard: the table disappears", () -> {
+            fill(8, 1, 3, 8, 1, 3, "crafting_table");
+            for (int i = 0; i < 6; i++) {
+                server("give @p minecraft:stick 64");
+            }
+            command("craft ladder 160");
+            check("the table was opened", waitForMenu(net.minecraft.world.inventory.CraftingMenu.class, 600));
+            context.waitTicks(6);
+            fill(8, 1, 3, 8, 1, 3, "air");
+            waitUntilIdle("crafting without the table", 1500);
+            quiet("after the table was gone");
+            // What was in the grid comes back with the server's next word, which takes a while when it is busy.
+            for (int i = 0; i < 400 && carried("stick") + carried("ladder") / 3 * 7 != 6 * 64; i++) {
+                context.waitTick();
+            }
+            int sticks = carried("stick"), ladders = carried("ladder");
+            check("no sticks got lost without the table: " + sticks + " sticks, " + ladders + " ladders, " + lying() + " lying about",
+                    sticks + ladders / 3 * 7 == 6 * 64 && lying() == 0);
+            int there = world.getServer().computeOnServer(sv -> sv.getPlayerList().getPlayers().get(0).getInventory().countItem(net.minecraft.world.item.Items.STICK)
+                    + sv.getPlayerList().getPlayers().get(0).getInventory().countItem(net.minecraft.world.item.Items.LADDER) / 3 * 7);
+            check("and the server has them too, " + there, there == 6 * 64);
+        });
+        scenario("hard: the materials disappear", () -> {
+            fill(8, 1, 3, 8, 1, 3, "crafting_table");
+            for (int i = 0; i < 6; i++) {
+                server("give @p minecraft:stick 64");
+            }
+            command("goto set range 32");
+            command("craft ladder 160");
+            check("the table was opened", waitForMenu(net.minecraft.world.inventory.CraftingMenu.class, 600));
+            context.waitTicks(6);
+            server("clear @p minecraft:stick");
+            waitUntilIdle("crafting without the sticks", 3000);
+            quiet("after the sticks were gone");
+            command("goto set range unlimited");
+        });
+        scenario("hard: a chest is broken while sorting", () -> {
+            depot("hard-sort");
+            Map<String, Integer> all = mess(60);
+            command("sortchests depot");
+            check("a chest was opened", waitForMenu(ChestMenu.class, 600));
+            context.waitTicks(40);
+            int[] p = DEPOT[0];
+            // So that what is in it falls out, as when somebody breaks it.
+            server("setblock " + p[0] + " " + (Y + p[1]) + " " + p[2] + " minecraft:air destroy");
+            waitUntilIdle("sorting with a chest gone", 6000);
+            quiet("after a chest was gone");
+            int left = items() + lying();
+            for (int[] d : DEPOT) {
+                left += d == p ? 0 : total(stored(d[0], d[1], d[2]));
+            }
+            // The chest itself lies there as well.
+            check("nothing got lost while sorting, " + left + " of " + (total(all) + 1), left == total(all) + 1);
+            command("wp remove depot");
+        });
+        scenario("hard: places that can't be reached", () -> {
+            run("into the bedrock", "goto pos 0 95 0", 1200);
+            check("gave up on the bedrock", !isBusy());
+            run("up into the sky", "goto pos 3 180 3", 1200);
+            check("gave up on the sky", !isBusy());
+            run("below the world", "goto pos 3 -200 3", 1200);
+            check("gave up below the world", !isBusy());
+            run("above the world", "goto pos 3 2000 3", 1200);
+            check("gave up above the world", !isBusy());
+            quiet("after places that can't be reached");
+        });
+        scenario("hard: the mob dies on the way", () -> {
+            server("summon minecraft:cow 12 101 12 {NoAI:1b}");
+            server("effect give @p minecraft:slowness 60 3 true");
+            command("goto set range 32");
+            begin("goto mob cow", 30);
+            server("kill @e[type=minecraft:cow]");
+            waitUntilIdle("the trip to a cow that died", 600);
+            server("effect clear @p");
+            server("kill @e[type=item]");
+            command("goto set range unlimited");
+            quiet("after the cow died");
+        });
+        scenario("hard: pause and go on in a hurry", () -> {
+            server("effect give @p minecraft:slowness 60 2 true");
+            begin("goto pos 12 101 12", 5);
+            for (int i = 0; i < 12; i++) {
+                command("pause");
+                command("resume");
+                command("resume");
+                command("pause");
+                command("pause");
+                context.waitTicks(i % 3);
+                command("resume");
+            }
+            server("effect clear @p");
+            for (int i = 0; i < 5 && pausedTitle() != null; i++) {
+                command("resume");
+                context.waitTicks(3);
+            }
+            waitUntilIdle("the trip with many pauses", 900);
+            at("the trip with many pauses", 12, Y + 1, 12);
+            quiet("after many pauses");
+        });
+        scenario("hard: the waypoint is removed on the way", () -> {
+            command("wp add far 12 101 12");
+            server("effect give @p minecraft:slowness 60 3 true");
+            begin("goto far", 20);
+            command("wp remove far");
+            server("effect clear @p");
+            waitUntilIdle("the trip to a removed waypoint", 600);
+            quiet("after the waypoint was removed");
+        });
+        scenario("hard: stopping when nothing is going on", () -> {
+            for (String c : List.of("goto stop", "mine stop", "craft stop", "build stop", "hunt stop", "fish stop", "farm stop", "putaway stop",
+                    "sortchests stop", "procedure stop", "pause", "resume", "expose off", "expose", "wp list", "goto set", "goto protect list",
+                    "goto place list", "build schematics", "procedure", "guard off", "wp remove nothing", "wp protect nothing 5",
+                    "wp chests nothing", "goto waypoint nothing", "farm nothing", "putaway nothing", "sortchests nothing",
+                    "build starter_home nothing", "craft nothing_at_all", "mine nothing_at_all 3", "hunt nothing_at_all 3", "goto nothing_at_all",
+                    "goto structure nothing_at_all", "goto biome nothing_at_all", "build materials nothing.schem", "build schematic nothing.schem nothing")) {
+                command(c);
+                context.waitTicks(2);
+            }
+            quiet("after stopping nothing");
+            go("a trip after all that", "goto pos 5 101 5", 300);
+            at("a trip after all that", 5, Y + 1, 5);
+        });
+        scenario("hard: as a spectator", () -> {
+            fill(4, 1, -2, 4, 1, 2, "iron_ore");
+            server("give @p minecraft:iron_pickaxe");
+            server("gamemode spectator @p");
+            context.waitTicks(5);
+            command("goto set range 32");
+            for (String c : List.of("goto pos 10 101 10", "mine iron_ore 3", "craft stick 4", "fish 2", "hunt cow 1")) {
+                command(c);
+                waitUntilIdle(c + " as a spectator", 600);
+            }
+            command("goto set range unlimited");
+            server("gamemode survival @p");
+            server("tp @p 0.5 101 0.5");
+            context.waitTicks(5);
+            quiet("after being a spectator");
+        });
+        scenario("hard: in a minecart", () -> {
+            fill(-3, 1, 0, 3, 1, 0, "rail");
+            server("summon minecraft:minecart 0.5 101 0.5");
+            context.waitTicks(5);
+            server("ride @p mount @e[type=minecraft:minecart,limit=1]");
+            context.waitTicks(10);
+            fill(4, 1, 4, 4, 1, 6, "iron_ore");
+            server("give @p minecraft:iron_pickaxe");
+            for (String c : List.of("goto pos 10 101 10", "mine iron_ore 3")) {
+                command(c);
+                waitUntilIdle(c + " in a minecart", 900);
+            }
+            server("ride @p dismount");
+            server("kill @e[type=minecraft:minecart]");
+            server("kill @e[type=item]");
+            quiet("after the minecart");
+        });
+        scenario("hard: lava and monsters while mining", () -> {
+            night();
+            fill(3, 0, -3, 5, 0, 3, "lava");
+            fill(8, 1, -2, 9, 2, 2, "iron_ore");
+            fill(8, 1, -3, 9, 2, -3, "lava");
+            server("give @p minecraft:iron_pickaxe");
+            server("give @p minecraft:iron_sword");
+            server("give @p minecraft:cooked_beef 16");
+            for (String slot : List.of("head with minecraft:iron_helmet", "chest with minecraft:iron_chestplate", "legs with minecraft:iron_leggings", "feet with minecraft:iron_boots")) {
+                server("item replace entity @p armor." + slot);
+            }
+            server("summon minecraft:zombie -10 101 6 {IsBaby:0b}");
+            server("summon minecraft:zombie 12 101 -10 {IsBaby:0b}");
+            server("summon minecraft:skeleton -10 101 -6 {equipment:{mainhand:{id:\"minecraft:bow\"}}}");
+            command("guard on");
+            fight("mine by lava among monsters", "mine iron_ore 12", 6000);
+            command("guard off");
+            check("alive with the ore, " + carried("raw_iron"), context.computeOnClient(c -> c.player.isAlive()) && (carried("raw_iron") >= 12 || lowestHealth <= 6));
+            quiet("after mining among monsters");
+        });
+        scenario("hard: dies while building", () -> {
+            meadow();
+            giveHouse();
+            command("wp add home 2 101 -3");
+            command("wp protect home 8");
+            command("build starter_home home");
+            context.waitTicks(600);
+            server("gamerule minecraft:keep_inventory true");
+            dieAndComeBack();
+            server("gamerule minecraft:keep_inventory false");
+            quiet("after dying on the building site");
+            go("build after dying", "build starter_home home", 4000);
+            house("after dying", 2, 1, -3);
+            command("wp protect home off");
+            command("wp remove home");
+            command("wp remove death");
+        });
+        scenario("hard: lit up blocks and another dimension", () -> {
+            server("execute in minecraft:the_nether run forceload add 0 0");
+            context.waitTicks(20);
+            server("execute in minecraft:the_nether run fill -6 200 -6 6 200 6 minecraft:stone");
+            server("execute in minecraft:the_nether run fill -6 201 -6 6 204 6 minecraft:air");
+            fill(4, 1, 4, 4, 1, 6, "chest");
+            command("expose chest");
+            context.waitTicks(40);
+            Drawing.enabled = true;
+            server("execute in minecraft:the_nether run tp @p 0.5 201 0.5");
+            context.waitTicks(40);
+            context.waitFor(c -> c.gui.screen() == null);
+            context.waitTicks(40);
+            server("execute in minecraft:overworld run tp @p 0.5 101 0.5");
+            context.waitTicks(20);
+            context.waitFor(c -> c.gui.screen() == null);
+            Drawing.enabled = false;
+            context.waitTicks(60);
+            check("chests are lit up again, " + exposed("chest").size(), exposed("chest").size() == 3);
+            command("expose off");
+            server("execute in minecraft:the_nether run forceload remove 0 0");
+            quiet("after lighting up blocks");
+        });
+        scenario("hard: a mistake inside the mod", () -> {
+            int[] calls = new int[2];
+            context.runOnClient(c -> PathwalkerClient.walker.start(c, new Job() {
+                @Override
+                public void work(Minecraft client, net.minecraft.client.player.LocalPlayer player) {
+                    calls[0]++;
+                    client.options.keyUp.setDown(true);
+                    throw new IllegalStateException("made up for the test");
+                }
+
+                @Override
+                public void failed(String reason) { }
+
+                @Override
+                public void close() {
+                    calls[1]++;
+                    throw new IllegalStateException("made up for the test, while ending");
+                }
+            }));
+            context.waitTicks(10);
+            check("the job that throws is given up, after " + calls[0] + " calls", calls[0] == 1 && calls[1] >= 1);
+            quiet("after a mistake inside the mod");
+            go("a trip after a mistake", "goto pos 5 101 5", 300);
+            at("a trip after a mistake", 5, Y + 1, 5);
+        });
+        scenario("hard: a settings file that can't be read", () -> {
+            java.nio.file.Path file = net.fabricmc.loader.api.FabricLoader.getInstance().getConfigDir().resolve("pathwalker.json");
+            java.nio.file.Path broken = file.resolveSibling("pathwalker.json.broken");
+            try {
+                String before = java.nio.file.Files.exists(file) ? java.nio.file.Files.readString(file) : null;
+                String cut = "{\n  \"protectedBlocks\": [\n    \"minecraft:oak_planks\",\n    \"minecraft:gla";
+                java.nio.file.Files.writeString(file, cut);
+                Config read = Config.load();
+                check("digging is off with an unreadable file", !read.breaking);
+                read.save();
+                check("the player's file is kept", java.nio.file.Files.exists(broken) && java.nio.file.Files.readString(broken).equals(cut));
+                java.nio.file.Files.writeString(file, "{\"batch\": 0, \"maxFall\": 900, \"protectedBlocks\": [null, \"minecraft:glass\"]}");
+                Config odd = Config.load();
+                check("odd values are put right: " + odd.batch + " " + odd.maxFall + " " + odd.protectedBlocks,
+                        odd.batch == 1 && odd.maxFall == 20 && odd.protectedBlocks.equals(List.of("minecraft:glass")) && odd.breaking);
+                java.nio.file.Files.deleteIfExists(broken);
+                if (before == null) {
+                    java.nio.file.Files.deleteIfExists(file);
+                } else {
+                    java.nio.file.Files.writeString(file, before);
+                }
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        });
+    }
+
+    /** A pool of lava one deep in the floor, three wide, with the player in the middle of it and in armor. */
+    private void intoLava() {
+        for (String slot : List.of("head with minecraft:iron_helmet", "chest with minecraft:iron_chestplate", "legs with minecraft:iron_leggings", "feet with minecraft:iron_boots")) {
+            server("item replace entity @p armor." + slot);
+        }
+        fill(3, 0, -3, 5, 0, 3, "lava");
+        context.waitTicks(5);
+    }
+
+    /** How many ticks it takes until the player is out of the lava, or -1 when that takes too long. Puts the fire out then. */
+    private int outOfLava(int limit) {
+        int ticks = 0;
+        while (ticks < limit && context.computeOnClient(c -> c.player.isInLava() || !c.player.onGround())) {
+            context.waitTick();
+            ticks++;
+        }
+        float health = context.computeOnClient(c -> c.player.getHealth());
+        boolean out = context.computeOnClient(c -> c.player.isAlive() && !c.player.isInLava());
+        world.getServer().runOnServer(server -> {
+            var player = server.getPlayerList().getPlayers().get(0);
+            player.clearFire();
+            player.setHealth(player.getMaxHealth());
+        });
+        server("effect give @p minecraft:fire_resistance 20 0 true");
+        PathwalkerClient.LOGGER.info("SCENARIO out of the lava: {} after {} ticks with {} health", out, ticks, health);
+        return out && health > 6 ? ticks : -1;
+    }
+
+    private void stress3() {
+        scenario("hard: pushed into lava on a trip", () -> {
+            intoLava();
+            begin("goto pos -12 101 0", 3);
+            server("tp @p 4.5 100.2 0.5");
+            context.waitTicks(3);
+            int ticks = outOfLava(200);
+            check("gets out of the lava on a trip, after " + ticks + " ticks", ticks >= 0);
+            waitUntilIdle("the trip after the lava", 900);
+            at("the trip after the lava", -12, Y + 1, 0);
+            server("effect clear @p");
+            quiet("after the lava");
+        });
+        scenario("hard: pushed into lava while guarding", () -> {
+            intoLava();
+            server("give @p minecraft:iron_sword");
+            fill(8, 1, -2, 8, 1, 2, "iron_ore");
+            server("give @p minecraft:iron_pickaxe");
+            server("difficulty easy");
+            server("summon minecraft:zombie 6.5 101 0.5 {NoAI:1b,IsBaby:0b,Health:1000f,attributes:[{id:\"minecraft:max_health\",base:1000}]}");
+            command("guard on");
+            begin("mine iron_ore 5", 3);
+            server("tp @p 4.5 100.2 0.5");
+            context.waitTicks(3);
+            int ticks = outOfLava(200);
+            check("gets out of the lava with a monster near, after " + ticks + " ticks", ticks >= 0);
+            command("guard off");
+            command("goto stop");
+            server("kill @e[type=minecraft:zombie]");
+            server("effect clear @p");
+            quiet("after the lava with a monster near");
+        });
+        scenario("hard: pushed into lava at the crafting table", () -> {
+            intoLava();
+            fill(6, 1, 1, 6, 1, 1, "crafting_table");
+            for (int i = 0; i < 6; i++) {
+                server("give @p minecraft:stick 64");
+            }
+            server("tp @p 7.5 101 0.5");
+            command("craft ladder 160");
+            check("the table was opened", waitForMenu(net.minecraft.world.inventory.CraftingMenu.class, 600));
+            server("tp @p 4.5 100.2 0.5");
+            context.waitTicks(3);
+            int ticks = outOfLava(200);
+            check("gets out of the lava from the table, after " + ticks + " ticks", ticks >= 0);
+            command("goto stop");
+            server("effect clear @p");
+            quiet("after the lava at the table");
+        });
+        scenario("hard: fallen into powder snow", () -> {
+            fill(3, 0, -1, 5, 0, 1, "powder_snow");
+            begin("goto pos -12 101 0", 3);
+            server("tp @p 4.5 100.2 0.5");
+            context.waitTicks(3);
+            waitUntilIdle("the trip out of the snow", 1200);
+            at("the trip out of the snow", -12, Y + 1, 0);
+            check("the snow did no harm, " + context.computeOnClient(c -> c.player.getHealth()), context.computeOnClient(c -> c.player.getHealth()) >= 18);
+            quiet("after the snow");
+        });
+        scenario("hard: standing in fire", () -> {
+            fill(2, 0, -2, 6, 0, 2, "netherrack");
+            fill(2, 1, -2, 6, 1, 2, "fire");
+            server("give @p minecraft:iron_sword");
+            server("difficulty easy");
+            server("summon minecraft:zombie 7.5 101 0.5 {NoAI:1b,IsBaby:0b,Health:1000f,attributes:[{id:\"minecraft:max_health\",base:1000}]}");
+            command("guard on");
+            server("effect give @p minecraft:regeneration 30 4 true");
+            begin("goto pos 12 101 12", 2);
+            server("tp @p 4.5 101 0.5");
+            int ticks = 0;
+            while (ticks < 200 && context.computeOnClient(c -> !c.level.getBlockState(c.player.blockPosition()).isAir())) {
+                context.waitTick();
+                ticks++;
+            }
+            check("walks out of the fire, after " + ticks + " ticks", ticks < 100);
+            command("guard off");
+            command("goto stop");
+            server("kill @e[type=minecraft:zombie]");
+            server("effect clear @p");
+            fill(2, 1, -2, 6, 1, 2, "air");
+            world.getServer().runOnServer(server -> server.getPlayerList().getPlayers().get(0).clearFire());
+            quiet("after the fire");
+        });
+    }
+
+    /** Leaves the world in the middle of a task, with another one paused, and comes back to it. */
+    private void rejoin() {
+        Drawing.enabled = true;
+        TestSingleplayerContext first = context.worldBuilder().adjustSettings(s -> s.setAllowCommands(true)).create();
+        world = first;
+        first.getConnection().waitForChunksRender();
+        hurry();
+        server("gamerule minecraft:spawn_mobs false");
+        arena();
+        fill(4, 1, -2, 8, 2, 2, "iron_ore");
+        server("give @p minecraft:iron_pickaxe");
+        command("wp add camp 0 101 0");
+        begin("goto pos -12 101 -12", 10);
+        pause("a trip before leaving");
+        begin("mine iron_ore 40", 60);
+        check("at work before leaving", context.computeOnClient(c -> PathwalkerClient.walker.active()));
+        int ore = carried("raw_iron");
+        var save = first.getWorldSave();
+        Drawing.enabled = true;
+        first.close();
+        context.waitTicks(20);
+        check("nothing goes on at the title screen", context.computeOnClient(c -> !PathwalkerClient.walker.active()
+                && PathwalkerClient.walker.pausedTitle() == null && !c.options.keyAttack.isDown() && !c.options.keyUp.isDown()));
+        try (TestSingleplayerContext again = save.open()) {
+            world = again;
+            again.getConnection().waitForChunksRender();
+            hurry();
+            context.waitTicks(20);
+            quiet("after coming back to the world");
+            check("the ore is still carried, " + carried("raw_iron") + " of " + ore, carried("raw_iron") >= ore);
+            check("the waypoint is still there", context.computeOnClient(c -> PathwalkerClient.waypoints.here(c).containsKey("camp")));
+            go("mining after coming back", "mine iron_ore 40", 3000);
+            check("all the ore after coming back, " + carried("raw_iron"), carried("raw_iron") == 40);
+            go("a trip after coming back", "goto camp", 600);
+            at("a trip after coming back", 0, Y + 1, 0);
+            command("wp remove camp");
+        }
+    }
+
+    private void stress4() {
+        scenario("hard: shot from afar while fishing", () -> {
+            night();
+            fill(6, -3, -13, 13, 0, 13, "water");
+            server("give @p minecraft:fishing_rod");
+            server("give @p minecraft:iron_sword");
+            server("item replace entity @p armor.chest with minecraft:iron_chestplate");
+            server("tp @p 4.5 101 0.5 -90 0");
+            context.waitTicks(10);
+            command("fish 3");
+            for (int i = 0; i < 600 && !context.computeOnClient(c -> c.player.fishing != null); i++) {
+                context.waitTick();
+            }
+            check("the line is out", context.computeOnClient(c -> c.player.fishing != null));
+            // It comes while the player stands and waits for a bite, and it keeps its distance and shoots from
+            // there, farther away than monsters are looked for.
+            server("summon minecraft:skeleton -9 101 0 {equipment:{mainhand:{id:\"minecraft:bow\"}},attributes:[{id:\"minecraft:movement_speed\",base:0}]}");
+            lowestHealth = 20;
+            for (int i = 0; i < 9000 && context.computeOnClient(c -> PathwalkerClient.walker.active()); i++) {
+                context.waitTick();
+                lowestHealth = Math.min(lowestHealth, context.computeOnClient(c -> c.player.getHealth()));
+            }
+            check("fishing with a skeleton far away was survived, lowest health " + lowestHealth, lowestHealth > 6);
+            check("the skeleton far away is dead", mobs("skeleton") == 0);
+            quiet("after the skeleton far away");
+        });
+        scenario("hard: the inventory on screen runs behind", () -> {
+            meadow();
+            SchematicFiles.Design wall = new SchematicFiles.Design().box(0, 0, 0, 9, 1, 2, "oak_log");
+            SchematicFiles.write("test/logs.schem", wall);
+            supply(wall);
+            command("wp add home 0 101 -5");
+            command("goto set range 32");
+            command("build schematic \"test/logs.schem\" home");
+            for (int i = 0; i < 2000 && blocks("oak_log", -14, 1, -14, 14, 4, 14) < 10; i++) {
+                context.waitTick();
+            }
+            // As when word from a server that lags overwrites a slot: on screen the logs are gone, in truth they are there.
+            context.runOnClient(c -> {
+                for (int slot = 0; slot < 36; slot++) {
+                    if (c.player.getInventory().getItem(slot).getItem().toString().equals("minecraft:oak_log")) {
+                        c.player.getInventory().setItem(slot, net.minecraft.world.item.ItemStack.EMPTY);
+                    }
+                }
+            });
+            waitUntilIdle("build with the inventory behind", 4000);
+            built("wall with the inventory behind", wall, "test/logs.schem", 0, 0, 1, -5);
+            command("goto set range unlimited");
+            command("wp remove home");
+            quiet("after the inventory was behind");
+        });
+        scenario("hard: doors hinged on either side", () -> {
+            meadow();
+            SchematicFiles.Design doors = new SchematicFiles.Design().box(0, 0, 0, 8, 2, 0, "oak_planks");
+            String[] kinds = {"facing=north,hinge=left", "facing=north,hinge=right", "facing=south,hinge=left", "facing=south,hinge=right"};
+            for (int i = 0; i < 4; i++) {
+                doors.at(1 + 2 * i, 0, 0, "oak_door[" + kinds[i] + ",half=lower]").at(1 + 2 * i, 1, 0, "oak_door[" + kinds[i] + ",half=upper]");
+            }
+            // A pair, and one at the end of a wall with nothing on its other side.
+            doors.box(0, 0, 4, 5, 2, 4, "oak_planks").box(6, 0, 4, 6, 2, 4, "air");
+            doors.at(2, 0, 4, "oak_door[facing=north,hinge=left,half=lower]").at(2, 1, 4, "oak_door[facing=north,hinge=left,half=upper]");
+            doors.at(3, 0, 4, "oak_door[facing=north,hinge=right,half=lower]").at(3, 1, 4, "oak_door[facing=north,hinge=right,half=upper]");
+            doors.at(6, 0, 4, "oak_door[facing=north,hinge=left,half=lower]").at(6, 1, 4, "oak_door[facing=north,hinge=left,half=upper]");
+            doors.at(7, 0, 4, "oak_planks").at(7, 1, 4, "oak_planks");
+            doors.blocks.values().removeIf(BlockState::isAir);
+            SchematicFiles.write("test/doors.schem", doors);
+            supply(doors);
+            server("give @p minecraft:dirt 32");
+            command("wp add home 0 101 -8");
+            command("goto set range 32");
+            go("build doors hinged on either side", "build schematic \"test/doors.schem\" home", 6000);
+            built("doors", doors, "test/doors.schem", 0, 0, 1, -8);
+            command("goto set range unlimited");
+            command("wp remove home");
+            quiet("after the doors");
+        });
+        scenario("hard: the last block goes into a hole", () -> {
+            // As "schematic goes on out of chests", but always stopped at the point where the glowstone is walled in.
+            meadow();
+            SchematicFiles.Design wall = new SchematicFiles.Design().box(0, 0, 0, 9, 1, 2, "bricks").at(4, 1, 1, "glowstone");
+            SchematicFiles.write("test/wall.schem", wall);
+            fill(14, 0, -2, 50, 0, 2, "stone");
+            server("setblock 48 101 0 minecraft:chest");
+            supply(wall);
+            command("wp add home 0 101 -5");
+            command("wp protect home 50");
+            command("build schematic \"test/wall.schem\" home");
+            for (int i = 0; i < 2000 && blocks("bricks", -14, 1, -14, 14, 4, 14) < 29; i++) {
+                context.waitTick();
+            }
+            command("build stop");
+            long before = blocks("bricks", -14, 1, -14, 14, 4, 14);
+            check("stopped half way at " + before, before > 5 && before < 55);
+            server("clear @p");
+            store(48, 1, 0, 0, "bricks", 64);
+            store(48, 1, 0, 1, "glowstone", 1);
+            for (int i = 0; i < 35; i++) {
+                server("item replace entity @p " + (i < 9 ? "hotbar." + i : "inventory." + (i - 9)) + " with minecraft:diamond_hoe");
+            }
+            go("build with the last block in a hole", "build schematic \"test/wall.schem\" home", 5000);
+            built("wall with a hole", wall, "test/wall.schem", 0, 0, 1, -5);
+            check("own things stay", carried("diamond_hoe") == 35);
+            command("wp protect home off");
+            fill(14, 0, -2, 50, 1, 2, "air");
+            quiet("after the block in a hole");
+        });
+        scenario("hard: no brick is broken for nothing", () -> {
+            // A wall three deep and two high with one block missing in the middle of the top. Nothing to climb with and no pickaxe:
+            // the only way up is to break a brick, and by hand that brick is gone.
+            meadow();
+            SchematicFiles.Design wall = new SchematicFiles.Design().box(0, 0, 0, 9, 1, 2, "bricks");
+            SchematicFiles.write("test/thick.schem", wall);
+            fill(-5, 1, -6, 4, 2, -4, "bricks");
+            fill(-1, 2, -5, -1, 2, -5, "air");
+            server("give @p minecraft:bricks 1");
+            command("wp add home 0 101 -5");
+            command("goto set range 32");
+            go("build without a way up", "build schematic \"test/thick.schem\" home", 6000);
+            context.waitTicks(40);
+            int standing = world.getServer().computeOnServer(sv -> {
+                int count = 0;
+                for (BlockPos p : BlockPos.betweenClosed(new BlockPos(-5, 101, -6), new BlockPos(4, 102, -4))) {
+                    count += sv.overworld().getBlockState(p).is(Blocks.BRICKS) ? 1 : 0;
+                }
+                return count;
+            });
+            int kept = world.getServer().computeOnServer(sv -> sv.getPlayerList().getPlayers().get(0).getInventory().countItem(net.minecraft.world.item.Items.BRICKS));
+            check("no brick is gone, " + standing + " stand and " + kept + " carried of 60", standing + kept == 60);
+            command("goto set range unlimited");
+            command("wp remove home");
+            fill(-6, 1, -7, 5, 4, -3, "air");
+            quiet("after the wall without a way up");
+        });
+        scenario("hard: the server turns blocks down", () -> {
+            meadow();
+            server("give @p minecraft:cobblestone 10");
+            context.waitTicks(5);
+            Refusing.left = 1;
+            context.runOnClient(c -> {
+                for (int slot = 0; slot < 9; slot++) {
+                    if (c.player.getInventory().getItem(slot).getItem().toString().equals("minecraft:cobblestone")) {
+                        c.player.getInventory().setSelectedSlot(slot);
+                    }
+                }
+                c.gameMode.useItemOn(c.player, net.minecraft.world.InteractionHand.MAIN_HAND, new net.minecraft.world.phys.BlockHitResult(
+                        new net.minecraft.world.phys.Vec3(1.5, 101, 0.5), net.minecraft.core.Direction.UP, new BlockPos(1, 100, 0), false));
+            });
+            context.waitTicks(60);
+            int there = world.getServer().computeOnServer(sv -> sv.getPlayerList().getPlayers().get(0).getInventory().countItem(net.minecraft.world.item.Items.COBBLESTONE));
+            check("a block the server passed over is not counted as used, " + carried("cobblestone") + " of " + there, carried("cobblestone") == there);
+            Refusing.left = 0;
+            server("clear @p");
+            SchematicFiles.Design wall = new SchematicFiles.Design().box(0, 0, 0, 9, 1, 2, "bricks").at(4, 1, 1, "glowstone");
+            SchematicFiles.write("test/wall.schem", wall);
+            supply(wall);
+            // Something to stand on. Without it the top of the middle row is out of reach from the ground: "hard: no brick is broken for nothing".
+            server("give @p minecraft:dirt 8");
+            command("wp add home 0 101 -5");
+            command("goto set range 32");
+            Refusing.left = 5;
+            go("build with blocks turned down", "build schematic \"test/wall.schem\" home", 4000);
+            check("all five were turned down", Refusing.left == 0);
+            Refusing.left = 0;
+            built("wall with blocks turned down", wall, "test/wall.schem", 0, 0, 1, -5);
+            int kept = world.getServer().computeOnServer(sv -> sv.getPlayerList().getPlayers().get(0).getInventory().countItem(net.minecraft.world.item.Items.BRICKS));
+            String around = world.getServer().computeOnServer(sv -> {
+                StringBuilder found = new StringBuilder();
+                for (net.minecraft.world.entity.Entity e : sv.overworld().getAllEntities()) {
+                    if (e instanceof net.minecraft.world.entity.item.ItemEntity item) {
+                        found.append(item.getItem()).append(" at ").append(item.blockPosition().toShortString()).append("; ");
+                    }
+                }
+                for (int x = -12; x <= 12; x++) {
+                    for (int y = 100; y <= 106; y++) {
+                        for (int z = -12; z <= 12; z++) {
+                            BlockPos p = new BlockPos(x, y, z);
+                            if (sv.overworld().getBlockState(p).is(net.minecraft.world.level.block.Blocks.BRICKS) && (z < -6 || z > -4 || y > 102 || y < 101 || x < -5 || x > 4)) {
+                                found.append("bricks stand at ").append(p.toShortString()).append("; ");
+                            }
+                        }
+                    }
+                }
+                return found.toString();
+            });
+            check("no bricks are left over, " + carried("bricks") + ", the server says " + kept + ", around: " + around, carried("bricks") == 0 && kept == 0);
+            command("goto set range unlimited");
+            command("wp remove home");
+            quiet("after blocks were turned down");
+        });
     }
 
     private void check(String name, boolean ok) {

@@ -521,11 +521,7 @@ final class CraftingJob implements Job {
      * first of it, and the answer is lost when the screen is closed in that moment.
      */
     static void resync(LocalPlayer player) {
-        AbstractContainerMenu menu = player.inventoryMenu;
-        // A click on nothing, numbered so that the server takes it for out of date and sends everything again.
-        player.connection.send(new net.minecraft.network.protocol.game.ServerboundContainerClickPacket(menu.containerId,
-                menu.getStateId() - 1, (short) -1, (byte) 0, ContainerInput.PICKUP,
-                new it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap<>(), net.minecraft.network.HashedStack.EMPTY));
+        Refused.ask(player);
     }
 
     static Slot findSlot(LocalPlayer player, AbstractContainerMenu menu, Item wanted) {

@@ -40,6 +40,7 @@ final class Status {
     private static String note;
     private static long noteAt;
     private static long ticks;
+    private static int failures;
 
     private Status() { }
 
@@ -88,7 +89,16 @@ final class Status {
     }
 
     static void register(Walker walker) {
-        HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("pathwalker", "status"), graphics -> draw(graphics, walker));
+        HudElementRegistry.addLast(Identifier.fromNamespaceAndPath("pathwalker", "status"), graphics -> {
+            try {
+                draw(graphics, walker);
+            } catch (RuntimeException e) {
+                // A panel that can't be drawn is no reason to end the game.
+                if (failures++ % 1200 == 0) {
+                    PathwalkerClient.LOGGER.error("Could not draw the panel", e);
+                }
+            }
+        });
     }
 
     /** The lines of the panel, for tests too: the title first. Empty when there is nothing to show. */
