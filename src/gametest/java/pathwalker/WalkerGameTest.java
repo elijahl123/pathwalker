@@ -5462,6 +5462,11 @@ public class WalkerGameTest implements FabricClientGameTest {
 
     /** Checks that nothing is placed or taken away at the same place again and again. */
     private void repeats(String name, String command, int limit) {
+        repeats(name, command, limit, 4);
+    }
+
+    /** @param most how often the same place may change */
+    private void repeats(String name, String command, int limit, int most) {
         Map<BlockPos, BlockState> last = new HashMap<>();
         Map<BlockPos, Integer> changes = new HashMap<>();
         watch = () -> context.runOnClient(c -> BlockPos.betweenClosed(-14, Y + 1, -14, 14, Y + 16, 14).forEach(p -> {
@@ -5472,9 +5477,22 @@ public class WalkerGameTest implements FabricClientGameTest {
         }));
         go(name, command, limit);
         watch = null;
-        List<String> often = changes.entrySet().stream().filter(e -> e.getValue() > 4).map(e -> e.getKey().toShortString() + " " + e.getValue() + " times").toList();
+        List<String> often = changes.entrySet().stream().filter(e -> e.getValue() > most).map(e -> e.getKey().toShortString() + " " + e.getValue() + " times").toList();
         PathwalkerClient.LOGGER.info("SCENARIO {} changes at {} places", changes.values().stream().mapToInt(n -> n).sum(), changes.size());
         check("nothing is done over and over: " + often, often.isEmpty());
+    }
+
+    /** Checks that a build ends by itself without taking its own blocks out again and again, and says how much of it stands. */
+    private void keeps(String name, String command, SchematicFiles.Design design, int limit, int most) {
+        int left = context.computeOnClient(c -> c.player.getInventory().countItem(net.minecraft.world.item.Items.OAK_PLANKS));
+        long before = blocks("oak_planks", -14, 1, -14, 14, 16, 14);
+        repeats(name, command, limit, most);
+        context.waitTicks(40);
+        long there = blocks("oak_planks", -14, 1, -14, 14, 16, 14);
+        long planned = design.blocks.values().stream().filter(b -> b.is(Blocks.OAK_PLANKS)).count();
+        int carried = context.computeOnClient(c -> c.player.getInventory().countItem(net.minecraft.world.item.Items.OAK_PLANKS));
+        PathwalkerClient.LOGGER.info("SCENARIO {}: {} of {} stand, {} carried, health {}", name, there, planned, carried, lowestHealth);
+        check(name + " loses nothing, " + there + " stand and " + carried + " carried", there + carried == before + left);
     }
 
     /** Checks that only blocks that were lined up are broken, and notes the size of each batch when it begins. */
@@ -7347,6 +7365,69 @@ public class WalkerGameTest implements FabricClientGameTest {
             command("wp remove home");
             fill(-6, 1, -7, 5, 4, -3, "air");
             quiet("after the wall without a way up");
+        });
+        scenario("hard: planks are not dug out to climb", () -> {
+            // As above, but of a block that can be picked up again. It used to be broken, put back, broken again and so on.
+            fill(-14, -2, -14, 14, 0, 14, "stone");
+            SchematicFiles.Design wall = new SchematicFiles.Design().box(0, 0, 0, 9, 1, 2, "oak_planks");
+            SchematicFiles.write("test/planks.schem", wall);
+            fill(-5, 1, -6, 4, 2, -4, "oak_planks");
+            fill(-1, 2, -5, -1, 2, -5, "air");
+            server("give @p minecraft:oak_planks 1");
+            command("wp add home 0 101 -5");
+            command("goto set range 32");
+            keeps("planks with a hole", "build schematic \"test/planks.schem\" home", wall, 4000, 4);
+            command("goto set range unlimited");
+            command("wp remove home");
+        });
+        scenario("hard: rooms on top of each other", () -> {
+            meadow();
+            SchematicFiles.Design rooms = new SchematicFiles.Design().box(0, 0, 0, 6, 8, 6, "oak_planks").box(1, 1, 1, 5, 3, 5, "air").box(1, 5, 1, 5, 7, 5, "air")
+                    .at(3, 5, 3, "crafting_table").at(3, 7, 3, "lantern[hanging=true]");
+            rooms.blocks.values().removeIf(BlockState::isAir);
+            SchematicFiles.write("test/rooms.schem", rooms);
+            supply(rooms);
+            server("give @p minecraft:dirt 64");
+            command("wp add home 0 101 -5");
+            keeps("rooms", "build schematic \"test/rooms.schem\" home", rooms, 15000, 4);
+            command("wp remove home");
+        });
+        scenario("hard: a garden and high walls", () -> {
+            // The garden takes all the dirt at first. It used to give up on dirt to climb on for good because of that, dug its way
+            // up through the walls instead and put them back again and again.
+            meadow();
+            SchematicFiles.Design house = new SchematicFiles.Design().box(0, 0, 0, 6, 0, 6, "grass_block").box(0, 1, 0, 6, 8, 6, "oak_planks").box(1, 1, 1, 5, 8, 5, "air")
+                    .box(1, 5, 1, 5, 5, 5, "oak_planks").at(3, 1, 0, "air").at(3, 2, 0, "air");
+            house.blocks.values().removeIf(BlockState::isAir);
+            SchematicFiles.write("test/garden.schem", house);
+            server("give @p minecraft:oak_planks " + house.blocks.values().stream().filter(b -> b.is(Blocks.OAK_PLANKS)).count());
+            server("give @p minecraft:iron_shovel");
+            fill(16, -2, -8, 30, 0, 8, "dirt");
+            command("wp add home 0 101 0");
+            command("goto set range 40");
+            keeps("a garden and high walls", "build schematic \"test/garden.schem\" home", house, 15000, 8);
+            built("garden and walls", house, "test/garden.schem", 0, 0, 1, 0);
+            command("goto set range unlimited");
+            command("wp remove home");
+        });
+        scenario("hard: no block goes where the player would stand", () -> {
+            // The player is far away, which is when the game itself doesn't notice.
+            fill(-14, 0, -14, 14, 0, 14, "stone");
+            server("give @p minecraft:stone 1");
+            server("tp @p -12.5 101 0.5");
+            context.waitTicks(10);
+            boolean[] found = context.computeOnClient(c -> {
+                boolean[] results = new boolean[2];
+                for (int i = 0; i < 2; i++) {
+                    net.minecraft.world.phys.Vec3 feet = new net.minecraft.world.phys.Vec3(12.5 - i, 101, 0.5);
+                    results[i] = Placement.find(c.player, feet.add(0, c.player.getEyeHeight(net.minecraft.world.entity.Pose.STANDING), 0), 0.35,
+                            c.player.getDimensions(net.minecraft.world.entity.Pose.STANDING).makeBoundingBox(feet),
+                            new Placement.Wish(new BlockPos(12, 101, 0), Blocks.STONE.defaultBlockState(), new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.STONE), false), false) != null;
+                }
+                return results;
+            });
+            check("not from the place itself", !found[0]);
+            check("but from beside it", found[1]);
         });
         scenario("hard: the server turns blocks down", () -> {
             meadow();

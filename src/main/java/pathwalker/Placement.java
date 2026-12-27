@@ -30,6 +30,8 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.BooleanOp;
+import net.minecraft.world.phys.shapes.Shapes;
 
 /** Finds the click that puts a block down the way it is planned, by asking the game what each click would give. */
 final class Placement {
@@ -74,7 +76,11 @@ final class Placement {
                     || !context.getClickedPos().equals(pos)) {
                 return null;
             }
-            return (BlockState) PLACEMENT_STATE.invoke(item, context);
+            BlockState next = (BlockState) PLACEMENT_STATE.invoke(item, context);
+            // The game looks for the player only near where they are now, not where they would be. Without this, it would
+            // seem possible to place a block from the very spot that it goes to.
+            return next != null && Shapes.joinIsNotEmpty(next.getCollisionShape(player.level(), pos).move(pos), Shapes.create(body), BooleanOp.AND)
+                    ? null : next;
         } catch (IllegalAccessException | InvocationTargetException e) {
             PathwalkerClient.LOGGER.warn("Can't tell how {} would be placed", stack, e);
             return null;

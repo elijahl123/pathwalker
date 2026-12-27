@@ -100,6 +100,14 @@ final class SchematicJob implements Job, Zone {
     /** Trips in a row that led to nothing. */
     private static final int MAX_TROUBLE = 40;
     private static final int STUCK = 4;
+    /** How often to go to the same place while nothing gets done. */
+    private static final int MAX_VISITS = 3;
+    /** How often it may take away as many of the blocks it stood on as the building is high without fewer being left. Getting to the last few can take as many new ones every time. */
+    private static final int MAX_IN_VAIN = 2;
+    /** And at how many places it has to have done so twice, since a high building takes many blocks to climb on. */
+    private static final int MAX_AGAIN = 6;
+    /** Trips in a row after which there was no less left to do. */
+    private static final int MAX_FRUITLESS = 80;
     private static final int MAX_IDLE = 100;
     private static final int MAX_DESCENTS = 6;
     private static final int MAX_CLEANUP = 80;
@@ -119,6 +127,8 @@ final class SchematicJob implements Job, Zone {
     private static final int MAX_SCAFFOLD = 64;
     private static final int HELPER_SEARCH = 4096;
     private static final int RETRY_AFTER = 12;
+    /** How often that is doubled at most for something that keeps failing. */
+    private static final int MAX_DELAY = 6;
     /** Chests may take a moment to show after a long trip. */
     private static final int LOOK_TICKS = 10;
     private static final int SAFE_FALL = 3;
@@ -221,6 +231,10 @@ final class SchematicJob implements Job, Zone {
     private Map<Item, Integer> atStart = Map.of();
     private Item scaffolding;
     private boolean noScaffolding;
+    /** At what progress to look for some again, when the building itself still took all the dirt or there was no room for it. */
+    private int climbingFrom;
+    /** What could not be found to climb on. */
+    private final Set<Item> noClimbing = new HashSet<>();
     private boolean noChests;
     private boolean chestsPlanned;
     private int chestsToPlace;
@@ -271,9 +285,16 @@ final class SchematicJob implements Job, Zone {
     private boolean breakingIn;
     private boolean brokeIn;
     private final Set<Refusal> refusals = new HashSet<>();
+    /** How often it went to each place, or could not get there, since there was last less left to do than ever before. */
+    private final Map<BlockPos, Integer> visits = new HashMap<>();
+    private boolean arrived;
+    private int leastLeft = Integer.MAX_VALUE;
+    /** Trips since then. */
+    private int fruitless;
     private final Map<BlockPos, Integer> tries = new HashMap<>();
     /** What could not be done, and at what progress to try it again. */
     private final Map<BlockPos, Integer> later = new HashMap<>();
+    private final Map<BlockPos, Integer> putOffs = new HashMap<>();
     private int progress;
     private int progressAtRetry = -1;
     private int progressAtTake = -1;
@@ -298,6 +319,9 @@ final class SchematicJob implements Job, Zone {
     /** Those in the way of the building, although not where it stands. */
     private final Set<BlockPos> leaves = new HashSet<>();
     private int cleanups;
+    private boolean cleaning;
+    /** Blocks it stood on that it leaves where they are, since getting one always left another one behind. */
+    private final Set<BlockPos> givenUp = new HashSet<>();
     /** How often each block to stand on was taken away in the end, since the way to one can take another. */
     private final Map<BlockPos, Integer> removals = new HashMap<>();
     /** Doors, gates and trapdoors that are open in the plan. They are placed closed and opened at the end. */
@@ -308,10 +332,20 @@ final class SchematicJob implements Job, Zone {
     private boolean sweptLast;
     /** The fewest blocks of its own that were left at any time while cleaning up. */
     private int fewest = Integer.MAX_VALUE;
+    /** How many it took away since then. */
+    private int inVain;
     /** Whether the way may have led through blocks of the building since the last look at what is missing. */
     private boolean brokeThrough;
+    /** The blocks of the building that went for that. */
+    private final Set<BlockPos> through = new LinkedHashSet<>();
+    /** What the player was on the way to do. It is done before those are put back, or getting there was for nothing. */
+    private List<Task> errand = List.of();
+    /** How much was left to build when it last went through the building. Only when there is less may it do so again. */
+    private int leftAtThrough = Integer.MAX_VALUE;
     private int repairs;
     private int descents;
+    /** How often it didn't get down. */
+    private int heldUp;
     /** Whether to stand only where the player can get down from again. */
     private boolean grounded;
     /** Whether blocks high up may also be taken away from where there is only a bridge back. */
@@ -569,6 +603,9 @@ final class SchematicJob implements Job, Zone {
         if (blueprint.fills(p) && !scaffold.containsKey(p) && !wrong.contains(p) && !p.equals(digging)) {
             // A part of the building goes to get through. It is put back when the player is where they were going.
             brokeThrough = true;
+            if (through.add(p.immutable())) {
+                PathwalkerClient.LOGGER.info("Digs through the building at {}, stage {}, layer {}, {} left", p.toShortString(), stage, layer, left());
+            }
         }
     }
 
@@ -631,6 +668,10 @@ final class SchematicJob implements Job, Zone {
         return scaffold.containsKey(p) && Scaffold.isSolid(level.getBlockState(p).getBlock());
     }
 
+    private boolean isLeftover(Level level, BlockPos p) {
+        return isScaffold(level, p) && !givenUp.contains(p);
+    }
+
     @Override
     public void planned(Pos end) {
         if (part != null) {
@@ -645,6 +686,10 @@ final class SchematicJob implements Job, Zone {
 
     @Override
     public int reserved(Item item) {
+        if (item == Items.DIRT && need.containsKey(item) && !(waiting && kept.contains(item))) {
+            // What is more than the ground of the building takes is for climbing.
+            return Math.max(need.get(item), part != null ? part.reserved(item) : 0);
+        }
         return need.containsKey(item) || waiting && kept.contains(item) ? Integer.MAX_VALUE : part != null ? part.reserved(item) : 0;
     }
 
@@ -695,8 +740,12 @@ final class SchematicJob implements Job, Zone {
                 // Then with blocks to climb on.
                 sparingFrom = progress + RETRY_AFTER;
             } else {
-                heading.forEach(s -> badStands.add(s.feet));
+                heading.forEach(s -> {
+                    badStands.add(s.feet);
+                    visits.merge(s.feet, 1, Integer::sum);
+                });
                 unreachable++;
+                heldUp += stage == Stage.COME_DOWN ? 1 : 0;
             }
             heading = List.of();
         } else {
@@ -866,7 +915,9 @@ final class SchematicJob implements Job, Zone {
             depot.look(() -> true);
             return;
         }
-        if (!player.getAbilities().instabuild && !prepare(client, player)) {
+        // What it dug out on the way here lies around, so nothing has to be gathered for that.
+        boolean open = brokeThrough && stage.ordinal() < Stage.COME_DOWN.ordinal();
+        if (!open && !player.getAbilities().instabuild && !prepare(client, player)) {
             return;
         }
         why(walker.active() ? "walk" : "build");
@@ -1786,7 +1837,8 @@ final class SchematicJob implements Job, Zone {
     /** Whether there are blocks to climb on. Goes to get some if there are not. */
     private boolean hasScaffolding(Minecraft client, LocalPlayer player) {
         int goal = scaffoldGoal(player);
-        if (noScaffolding || !config.placing || goal == 0 || missing.isEmpty()) {
+        boolean soilLeft = need.getOrDefault(Items.DIRT, 0) > carried(player, Items.DIRT);
+        if (noScaffolding || progress < climbingFrom || !config.placing || goal == 0 || missing.isEmpty()) {
             return true;
         }
         int count = Scaffold.count(player, config, this::reserved);
@@ -1795,18 +1847,42 @@ final class SchematicJob implements Job, Zone {
         }
         Sources sources = new Sources(player, config, waypoints, unavailable.keySet(), this::isAway);
         List<Predicate<BlockState>> placeable = config.placeableBlocks.stream().map(BlockMatcher::matcher).toList();
-        scaffolding = SCAFFOLDING.stream().filter(i -> !need.containsKey(i) && sources.isReady(i) && sources.cost(i) < Double.POSITIVE_INFINITY
+        scaffolding = SCAFFOLDING.stream().filter(i -> !noClimbing.contains(i) && (!need.containsKey(i) || i == Items.DIRT && !soilLeft) && sources.isReady(i) && sources.cost(i) < Double.POSITIVE_INFINITY
                 && placeable.stream().anyMatch(m -> m.test(((BlockItem) i).getBlock().defaultBlockState())))
                 .min(Comparator.comparingDouble(sources::cost)).orElse(null);
-        if (scaffolding == null || isCrammed(player) && freeSlots(player) == 0) {
-            noScaffolding = true;
+        if (scaffolding == null) {
+            // Once the ground is laid, dirt is good for climbing.
+            noScaffolding = !soilLeft || noClimbing.contains(Items.DIRT);
+            climbingFrom = progress + RETRY_AFTER;
+            return true;
+        }
+        if (freeSlots(player) == 0 && !CraftingJob.carried(player).containsKey(scaffolding)) {
+            if (progress != progressAtRoom) {
+                progressAtRoom = progress;
+                climbingFrom = progress + 1;
+                if (unreachable > 0 && makeRoom(client, player)) {
+                    // It is needed now.
+                    climbingFrom = progress;
+                    return false;
+                }
+            }
             return true;
         }
         Status.step(client, "Getting " + (goal - count) + " " + Recipes.name(scaffolding) + " to climb on");
         part = sources.gather(walker, config, waypoints, scaffolding, CraftingJob.carried(player).getOrDefault(scaffolding, 0) + goal - count,
                 this::isAway, reason -> {
             finishPart();
-            noScaffolding = reason != null;
+            if (reason != null) {
+                if (freeSlots(player) == 0) {
+                    // There will be room when more has been built.
+                    climbingFrom = progress + RETRY_AFTER;
+                } else {
+                    // Then something else, if there is anything.
+                    noClimbing.add(scaffolding);
+                }
+                PathwalkerClient.LOGGER.info("Can't get {} to climb on. {}", scaffolding, reason);
+                scaffolding = null;
+            }
         });
         return false;
     }
@@ -2044,6 +2120,11 @@ final class SchematicJob implements Job, Zone {
         }
         Status.step(client, "Placing blocks");
         Status.progress(client, "Built " + (total - left()) + " of " + total + " blocks");
+        if (fruitless > MAX_FRUITLESS && stage.ordinal() < Stage.COME_DOWN.ordinal()) {
+            PathwalkerClient.LOGGER.info("Nothing gets done at {}: stage {}, layer {}, {} left, was at {}", player.position(), stage, layer, left(), visits);
+            trouble = MAX_TROUBLE + 1;
+            fruitless = 0;
+        }
         if (trouble > MAX_TROUBLE) {
             if (Lag.DEBUG) {
                 System.out.println("BENCH TROUBLE " + stage + " layer " + layer + " at " + player.blockPosition().toShortString() + " left " + left());
@@ -2058,12 +2139,21 @@ final class SchematicJob implements Job, Zone {
             return;
         }
         if (brokeThrough && !relaxed || brokeThrough && stage.ordinal() < Stage.COME_DOWN.ordinal()) {
-            repair(player);
+            if (stage.ordinal() >= Stage.COME_DOWN.ordinal() || !finishErrand(client, player)) {
+                repair(player);
+            }
             return;
         }
         if (stage.ordinal() < Stage.COME_DOWN.ordinal()) {
-            relaxed = unreachable >= STUCK;
-            desperate = unreachable >= 2 * STUCK;
+            // Putting back what it took out counts as progress, so without looking at what is left it could go on like that for ever.
+            boolean through = unreachable >= STUCK && left() < leftAtThrough;
+            boolean anything = through && unreachable >= 2 * STUCK;
+            if (through && !relaxed || anything && !desperate) {
+                // There may be a way now to where there was none.
+                visits.clear();
+            }
+            relaxed = through;
+            desperate = anything;
         }
         if (raising != null) {
             raise(client, player);
@@ -2115,12 +2205,29 @@ final class SchematicJob implements Job, Zone {
         }
     }
 
+    /** Does what can be done of that for which it dug through the building. False when nothing is left of it. */
+    private boolean finishErrand(Minecraft client, LocalPlayer player) {
+        Level level = player.level();
+        errand = errand.stream().filter(t -> isDue(t.pos) && (t.state == null ? !level.getBlockState(t.pos).isAir()
+                : t.helper ? level.getBlockState(t.pos).canBeReplaced()
+                : missing.getOrDefault(t.pos.getY(), Set.of()).contains(t.pos) && isCarried(player, t.pos) && hasSupport(player, t))).toList();
+        if (!errand.isEmpty() && tryHere(client, player, errand)) {
+            return true;
+        }
+        errand = List.of();
+        return false;
+    }
+
     /** Finds out which blocks of the building were broken on the way. They are picked up and go back in. */
     private void repair(LocalPlayer player) {
         brokeThrough = false;
-        Set<BlockPos> before = missing.values().stream().flatMap(Set::stream).collect(Collectors.toSet());
+        errand = List.of();
         refresh(player);
-        List<BlockPos> broken = missing.values().stream().flatMap(Set::stream).filter(p -> !before.contains(p)).toList();
+        List<BlockPos> broken = through.stream().filter(p -> missing.getOrDefault(p.getY(), Set.of()).contains(p)).toList();
+        through.clear();
+        if (stage.ordinal() < Stage.COME_DOWN.ordinal()) {
+            leftAtThrough = left() - broken.size();
+        }
         if (broken.isEmpty()) {
             return;
         }
@@ -2149,8 +2256,9 @@ final class SchematicJob implements Job, Zone {
         if (ground.isEmpty()) {
             return false;
         }
-        relaxed = descents % 2 == 0;
-        desperate = descents > 2;
+        // Through the building only when there was no other way down, since each block of it that goes has to be put back.
+        relaxed = heldUp % 2 == 1;
+        desperate = heldUp > 2;
         grounded = descents > 1;
         heading = List.of(here(player));
         sparing = false;
@@ -2166,8 +2274,22 @@ final class SchematicJob implements Job, Zone {
     }
 
     private void cleanUp(Minecraft client, LocalPlayer player) {
+        if (!cleaning) {
+            // From here on it is about the blocks it stood on.
+            cleaning = true;
+            leastLeft = Integer.MAX_VALUE;
+            visits.clear();
+        }
+        int most = MAX_IN_VAIN * (blueprint.high().getY() - blueprint.low().getY() + 1) + RETRY_AFTER;
+        if (inVain > most && scaffold.size() <= fewest && removals.values().stream().filter(n -> n > 1).count() >= MAX_AGAIN || inVain > 4 * most) {
+            inVain = 0;
+            // Not yet those in a closed room, which it can still break into.
+            if (givenUp.addAll(scaffold.keySet().stream().filter(p -> !isTower(p) && (brokeIn || !blueprint.encloses(p))).toList())) {
+                PathwalkerClient.LOGGER.info("Leaves {} blocks it stood on, since getting them puts up as many again", givenUp.size());
+            }
+        }
         Level level = player.level();
-        if (breakingIn && scaffold.keySet().stream().noneMatch(p -> isScaffold(level, p) && blueprint.encloses(p))) {
+        if (breakingIn && scaffold.keySet().stream().noneMatch(p -> isLeftover(level, p) && blueprint.encloses(p))) {
             // Everything is out of the closed room. What was opened to get in goes back in from the outside.
             breakingIn = false;
             relaxed = false;
@@ -2181,16 +2303,17 @@ final class SchematicJob implements Job, Zone {
             attempt(client, player, shut, () -> opened = true);
             return;
         }
-        List<Task> tasks = scaffold.keySet().stream().filter(p -> isScaffold(level, p) && isDue(p) && removals.getOrDefault(p, 0) < MAX_REMOVALS)
+        List<Task> tasks = scaffold.keySet().stream().filter(p -> isLeftover(level, p) && isDue(p) && removals.getOrDefault(p, 0) < MAX_REMOVALS)
                 // First those that nothing else rests on, since the others are the way down.
                 .sorted(Comparator.comparing((BlockPos p) -> !level.getBlockState(p.below()).isAir())
                         .thenComparingInt(p -> -p.getY()).thenComparingDouble(p -> p.distSqr(player.blockPosition()))).map(Task::dig).toList();
         if (!tasks.isEmpty() && ++cleanups <= MAX_CLEANUP + 3 * total) {
             attempt(client, player, tasks, () -> { });
-        } else if (!daring && tasks.isEmpty() && scaffold.keySet().stream().anyMatch(p -> isScaffold(level, p) && !isTower(p))) {
+        } else if (!daring && tasks.isEmpty() && scaffold.keySet().stream().anyMatch(p -> isLeftover(level, p) && !isTower(p))) {
             daring = true;
             later.clear();
             badStands.clear();
+            visits.clear();
         } else if (comeDown(client, player)) {
             stage = Stage.COME_DOWN;
         } else {
@@ -2205,11 +2328,12 @@ final class SchematicJob implements Job, Zone {
                     later.remove(tower);
                     refusals.clear();
                     badStands.clear();
+                    visits.clear();
                 }
             }
             if (tower != null && ++cleanups <= MAX_CLEANUP + 3 * total) {
                 topple(client, player, tower);
-            } else if (!brokeIn && config.breaking && scaffold.keySet().stream().anyMatch(p -> isScaffold(level, p) && blueprint.encloses(p))) {
+            } else if (!brokeIn && config.breaking && scaffold.keySet().stream().anyMatch(p -> isLeftover(level, p) && blueprint.encloses(p))) {
                 // What is left stands in a room without a way in. As a player would, it takes out a block or two of the
                 // building, gets them, and puts back what it took out.
                 brokeIn = true;
@@ -2217,23 +2341,27 @@ final class SchematicJob implements Job, Zone {
                 relaxed = true;
                 cleanups = 0;
                 descents = 0;
+                heldUp = 0;
                 removals.clear();
                 later.clear();
                 refusals.clear();
                 badStands.clear();
-            } else if (!sweptLast && scaffold.keySet().stream().anyMatch(p -> isScaffold(level, p))) {
+                visits.clear();
+            } else if (!sweptLast && scaffold.keySet().stream().anyMatch(p -> isLeftover(level, p))) {
                 // One more go at everything from where it ended up, which is often the ground right beside them.
                 sweptLast = true;
                 removals.clear();
                 later.clear();
                 refusals.clear();
                 badStands.clear();
+                visits.clear();
             } else if (!shut.isEmpty() && !openedLast) {
                 // Once more from the ground, for those that what it stood on was in the way of.
                 openedLast = true;
                 opened = false;
                 refusals.clear();
                 badStands.clear();
+                visits.clear();
             } else {
                 finish(client, player);
             }
@@ -2358,7 +2486,8 @@ final class SchematicJob implements Job, Zone {
     }
 
     private void putOff(BlockPos p) {
-        later.put(p, progress + RETRY_AFTER);
+        // Longer every time. Otherwise it would come back to the same few places all through the building.
+        later.put(p, progress + (RETRY_AFTER << Math.min(putOffs.merge(p, 1, Integer::sum) - 1, MAX_DELAY)));
     }
 
     private Item material(LocalPlayer player, BlockPos p) {
@@ -2512,6 +2641,10 @@ final class SchematicJob implements Job, Zone {
     /** False when nothing can be done from here. */
     private boolean tryHere(Minecraft client, LocalPlayer player, List<Task> tasks) {
         Stand here = here(player);
+        if (!heading.isEmpty() && !arrived) {
+            arrived = true;
+            visits.merge(here.feet, 1, Integer::sum);
+        }
         for (Task task : tasks) {
             if (task.pos.distToCenterSqr(player.position()) < (REACH + 1) * (REACH + 1) && canDo(player, here, task, true)) {
                 heading = List.of();
@@ -2638,9 +2771,12 @@ final class SchematicJob implements Job, Zone {
             if (scaffold.remove(digging) != null) {
                 if (stage == Stage.CLEAN_UP) {
                     removals.merge(digging, 1, Integer::sum);
+                    // Columns of scaffolding come down as a whole.
+                    inVain += tower ? 0 : 1;
                     if (scaffold.size() < fewest) {
                         // Fewer are left than ever before, so standing here again was worth it and no going in circles.
                         fewest = scaffold.size();
+                        inVain = 0;
                         removals.clear();
                     }
                 }
@@ -2763,6 +2899,13 @@ final class SchematicJob implements Job, Zone {
 
     private void progressed() {
         progress++;
+        int left = left() + wrong.size() + (stage == Stage.CLEAN_UP ? scaffold.size() : 0);
+        if (left < leastLeft) {
+            // Only this counts. Something that is taken out and put back can go on for ever.
+            leastLeft = left;
+            visits.clear();
+            fruitless = 0;
+        }
         badStands.clear();
         refusals.clear();
         tries.clear();
@@ -2946,6 +3089,9 @@ final class SchematicJob implements Job, Zone {
                 trouble++;
                 centering = 0;
                 heading = found;
+                errand = tasks;
+                arrived = false;
+                fruitless++;
                 idle = 0;
                 sparing = !floating && stage.ordinal() < Stage.COME_DOWN.ordinal() && progress >= sparingFrom && !bases(client.player).isEmpty();
                 walker.travel(client, new Target.Perch("a place to build from", goal(found)));
@@ -2986,7 +3132,7 @@ final class SchematicJob implements Job, Zone {
             for (BlockPos p : BlockPos.betweenClosed(task.pos.offset(-4, -5, -4), task.pos.offset(4, 4, 4))) {
                 Cell floor = view.now(p.getX(), p.getY() - 1, p.getZ());
                 boolean solid = (!floor.passable() || floor.climbable()) && floor.top() > 0 && !floor.danger();
-                if (badStands.contains(p) || !isFree(view, p) || !isFree(view, p.above())
+                if (badStands.contains(p) || visits.getOrDefault(p, 0) >= MAX_VISITS || !isFree(view, p) || !isFree(view, p.above())
                         || solid == floating || floating && !view.canPlace(p.getX(), p.getY() - 1, p.getZ())) {
                     continue;
                 }

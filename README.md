@@ -10,7 +10,7 @@ and up. It also rides horses, rows boats and flies far trips with an elytra.
 1. Use Fabric Loader 0.20.1 or newer for Minecraft 26.4.1.
 2. Put Fabric API for 26.4.1 (built against 0.170.1+26.4.1) in your `mods` folder:
    https://modrinth.com/mod/fabric-api/versions
-3. Put `pathwalker-mc26.4.1-1.44.0.jar` in the same folder and start the Fabric profile.
+3. Put `pathwalker-mc26.4.1-1.44.1.jar` in the same folder and start the Fabric profile.
 
 The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Application Support/minecraft` on macOS.
 
@@ -633,6 +633,8 @@ work: open such a file in WorldEdit and save it again. A name with a folder or a
    the end. The chests stay. Doors, gates and trapdoors that are open in the schematic are opened once everything
    stands, and stay open when it walks through them later. If a block it stood on ends up in a room without a way in,
    it takes out a block of the building, gets it, and puts the block back from outside.
+   If there is no other way to a spot, it may go through the building once and put those blocks back. It does that again only
+   when more has been built since. Something it can't get done after many tries it leaves out, and tells you at the end.
 
 In a world of your own it waits half as long between two blocks as the game does when you hold the button. With
 `/goto set breakpause true`, and always on servers and in worlds opened to others, it keeps the game's wait.
