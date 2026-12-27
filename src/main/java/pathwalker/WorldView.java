@@ -20,6 +20,7 @@ import net.minecraft.world.level.block.CrossCollisionBlock;
 import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.Fallable;
 import net.minecraft.world.level.block.FarmlandBlock;
+import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.level.block.LiquidBlockContainer;
 import net.minecraft.world.level.block.TrapDoorBlock;
@@ -27,6 +28,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.material.FluidState;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import pathwalker.core.Cell;
+import pathwalker.core.Costs;
 import pathwalker.core.CellSource;
 import pathwalker.core.Pos;
 
@@ -60,6 +62,7 @@ final class WorldView implements CellSource {
     private java.util.Set<Pos> shunned = java.util.Set.of();
     private static final double SHUNNED = 40;
     private boolean flowing;
+    private boolean vinesGiveWay;
 
     /**
      * @param areas  waypoints around which nothing may be broken
@@ -87,6 +90,12 @@ final class WorldView implements CellSource {
      */
     WorldView shunning(java.util.Set<Pos> places) {
         shunned = places;
+        return this;
+    }
+
+    /** Takes vines for nothing to climb on, because the tree that they hang from is being cut. */
+    WorldView withoutVines(boolean vinesGiveWay) {
+        this.vinesGiveWay = vinesGiveWay;
         return this;
     }
 
@@ -267,6 +276,9 @@ final class WorldView implements CellSource {
             return state.getFluidState().is(FluidTags.WATER) ? Cell.WATER : Cell.SCAFFOLDING;
         }
         if (state.is(BlockTags.CLIMBABLE)) {
+            if (vinesGiveWay && state.is(Blocks.VINE)) {
+                return Cell.AIR;
+            }
             return Cell.LADDER;
         }
         boolean trapdoor = state.getBlock() instanceof TrapDoorBlock;
@@ -292,6 +304,10 @@ final class WorldView implements CellSource {
 
     /** How many times as long it takes to walk over a block. */
     private double drag(BlockState state) {
+        if (Target.Block.isGrownLeaf(state) && state.getValueOrElse(LeavesBlock.DISTANCE, 1) == LeavesBlock.DECAY_DISTANCE) {
+            // The tree is gone, so this may be gone at any moment as well.
+            return Costs.WITHERING;
+        }
         double speed = state.getBlock().getSpeedFactor();
         return 1 + (DRAG - 1) * (1 - speed) / (1 - 0.4) * slowness;
     }

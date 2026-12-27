@@ -3,6 +3,7 @@ package pathwalker;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Predicate;
@@ -11,10 +12,12 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.AABB;
@@ -157,7 +160,11 @@ interface Target {
         private final int range;
         /** Whether to break them on the way as well, since there are plenty. */
         private boolean plenty;
+        private Predicate<BlockState> spared = state -> false;
+        private boolean fromAbove;
         private final Set<Pos> unreachable = new HashSet<>();
+        /** Those of them that there was no way to, the nearest first. */
+        private final Set<Pos> skipped = new LinkedHashSet<>();
         /** Matches outside the loaded area. */
         private final List<Pos> far = new ArrayList<>();
         private List<Pos> found = List.of();
@@ -189,13 +196,39 @@ interface Target {
             return name;
         }
 
+        /** Whether they can be broken from the edge next to them as well, since they are in the open. */
+        void breakFromAbove() {
+            fromAbove = true;
+        }
+
+        /** Gives those that there was no way to another chance. The one that was the nearest, or null when there are none. */
+        Pos reconsider() {
+            if (skipped.isEmpty()) {
+                return null;
+            }
+            Pos first = skipped.iterator().next();
+            unreachable.removeAll(skipped);
+            skipped.clear();
+            skips = 0;
+            return first;
+        }
+
         /** Whether the way may lead through them instead of around them. */
         void breakOnTheWay(boolean plenty) {
             this.plenty = plenty;
         }
 
+        /** What the way never leads through, whatever else it may break. */
+        void spare(Predicate<BlockState> spared) {
+            this.spared = spared;
+        }
+
+        boolean breaksOnTheWay() {
+            return plenty;
+        }
+
         public Predicate<BlockState> keep() {
-            return plenty ? state -> false : matcher;
+            return plenty ? spared : matcher.or(spared);
         }
 
         public Goal locate(LocalPlayer player) {
@@ -285,21 +318,30 @@ interface Target {
 
         /** Where to stand to break any one of these. */
         Goal touching(LocalPlayer player, List<Pos> blocks, Set<Pos> avoid) {
-            return new Goal.Touching(blocks, blocks.stream().map(p -> depth(player, p)).toList(), avoid);
+            return new Goal.Touching(blocks, blocks.stream().map(p -> depth(player, p)).toList(), avoid,
+                    fromAbove);
         }
 
-        /** How far below a block the feet may be to break it, when there is only air or more of the same in between. */
+        /**
+         * How far below a block the feet may be to break it, when there is only air, leaves or more of the same in between.
+         * Leaves are cleared out of the way from where the player stands.
+         */
         private int depth(LocalPlayer player, Pos p) {
             int depth = Goal.Touching.DEPTH;
             LevelChunk chunk = player.level().getChunkSource().getChunkNow(p.x() >> 4, p.z() >> 4);
             while (chunk != null && depth < MAX_DEPTH) {
                 BlockState state = chunk.getBlockState(new BlockPos(p.x(), p.y() + 1 - depth, p.z()));
-                if (!state.isAir() && !matcher.test(state)) {
+                if (!state.isAir() && !matcher.test(state) && !isGrownLeaf(state)) {
                     break;
                 }
                 depth++;
             }
             return depth;
+        }
+
+        /** Whether these are leaves of a tree and not some that a player has put there. */
+        static boolean isGrownLeaf(BlockState state) {
+            return state.is(BlockTags.LEAVES) && !state.getValueOrElse(LeavesBlock.PERSISTENT, false);
         }
 
         /** Has the rest of the group approached from elsewhere. False when this place was left out already. */
@@ -375,7 +417,7 @@ interface Target {
             if (++skips > MAX_SKIPS) {
                 return false;
             }
-            unreachable.addAll(found);
+            found.stream().filter(unreachable::add).forEach(skipped::add);
             return true;
         }
 
@@ -385,6 +427,7 @@ interface Target {
 
         /** Leaves this block out from now on. */
         void reject(Pos p) {
+            skipped.remove(p);
             unreachable.add(p);
         }
 
@@ -594,6 +637,7 @@ interface Target {
         private static final int MOST = 16;
         private final List<ItemEntity> items;
         private final Predicate<ItemEntity> stubborn;
+        private final Predicate<BlockState> spared;
         /** The blocks, or null for only the items. */
         private final Block blocks;
         /** The item that the way leads to, and where it was. Null when it leads to a block. */
@@ -603,10 +647,12 @@ interface Target {
         /**
          * @param items    the nearest first
          * @param stubborn those to stand right on rather than next to
+         * @param spared   what the way never leads through
          */
-        Gather(List<ItemEntity> items, Predicate<ItemEntity> stubborn, Block blocks) {
+        Gather(List<ItemEntity> items, Predicate<ItemEntity> stubborn, Predicate<BlockState> spared, Block blocks) {
             this.items = List.copyOf(items.subList(0, Math.min(MOST, items.size())));
             this.stubborn = stubborn;
+            this.spared = spared;
             this.blocks = blocks;
         }
 
@@ -636,7 +682,7 @@ interface Target {
         }
 
         public Predicate<BlockState> keep() {
-            return blocks == null ? state -> false : blocks.keep();
+            return blocks == null ? spared : blocks.keep();
         }
 
         public String name() {

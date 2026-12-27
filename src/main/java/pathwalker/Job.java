@@ -55,6 +55,11 @@ interface Job {
         return null;
     }
 
+    /** Whether a tree is being cut, so that what hangs from it may be gone at any moment. */
+    default boolean isFelling() {
+        return false;
+    }
+
     /** Called when a block was placed on the way to walk on it. */
     default void placed(BlockPos pos) { }
 

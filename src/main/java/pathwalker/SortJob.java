@@ -13,7 +13,7 @@ import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Inventory;
-import net.minecraft.world.inventory.ChestMenu;
+import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.item.ItemStack;
 import pathwalker.Chests.Chest;
 import pathwalker.core.ChestPlan;
@@ -27,7 +27,8 @@ final class SortJob extends ChestJob {
     private static final int NONE = -1;
     /** The order of the game's own list of items, in which similar ones are close together. */
     private static final Comparator<Kind> ORDER = Comparator
-            .comparingInt((Kind kind) -> BuiltInRegistries.ITEM.getId(kind.stack.getItem()))
+            .comparingInt((Kind kind) -> BuiltInRegistries.ITEM.getId(kind.place))
+            .thenComparingInt(kind -> BuiltInRegistries.ITEM.getId(kind.stack.getItem()))
             .thenComparing(kind -> kind.stack.getComponentsPatch().toString())
             .thenComparingInt(Kind::hashCode);
 
@@ -58,7 +59,7 @@ final class SortJob extends ChestJob {
                 return;
             }
             if (usable.isEmpty()) {
-                walker.stop(client, "I can't get to or open any of the chests and barrels around " + name + ".");
+                walker.stop(client, "I can't get to or open any of the chests around " + name + ".");
                 return;
             }
             plan(usable);
@@ -101,11 +102,12 @@ final class SortJob extends ChestJob {
 
     /** Something was added to the chests in the meantime, so what is left goes wherever there is room. */
     private void makeRoom(Minecraft client, LocalPlayer player, List<Chest> usable) {
-        current = nearest(player, usable.stream().filter(chest -> known.get(chest).stream().anyMatch(ItemStack::isEmpty)).toList());
+        Kind kind = cargo.keySet().iterator().next();
+        current = nearest(player, usable.stream().filter(chest -> takes(chest, kind.stack) && known.get(chest).stream().anyMatch(ItemStack::isEmpty)).toList());
         if (current == null) {
             walker.stop(client, "There is no room left in the chests.");
         } else {
-            plan.get(current).merge(cargo.keySet().iterator().next(), 1, Integer::sum);
+            plan.get(current).merge(kind, 1, Integer::sum);
         }
     }
 
@@ -118,17 +120,21 @@ final class SortJob extends ChestJob {
         Map<Kind, Integer> total = new TreeMap<>(ORDER);
         inOrder.forEach(chest -> count(known.get(chest)).forEach((kind, count) -> total.merge(kind, count, Integer::sum)));
         cargo.forEach((kind, count) -> total.merge(kind, count, Integer::sum));
-        List<List<ChestPlan.Need<Kind>>> groups = new ArrayList<>();
+        List<List<ChestPlan.Need<Kind>>> groups = new ArrayList<>(), boxes = new ArrayList<>();
+        // A shulker box that was put down doesn't take others, so where there is one, those have to find a place first.
+        boolean picky = usable.stream().anyMatch(chest -> chest.isBox(Minecraft.getInstance().level));
         Kind last = null;
         for (var entry : total.entrySet()) {
             Kind kind = entry.getKey();
-            if (last == null || !last.stack.is(kind.stack.getItem())) {
-                groups.add(new ArrayList<>());
+            var where = picky && !kind.stack.getItem().canFitInsideContainerItems() ? boxes : groups;
+            if (where.isEmpty() || last == null || last.place != kind.place) {
+                where.add(new ArrayList<>());
             }
-            groups.getLast().add(new ChestPlan.Need<>(kind, Math.ceilDiv(entry.getValue(), kind.most())));
+            where.getLast().add(new ChestPlan.Need<>(kind, Math.ceilDiv(entry.getValue(), kind.most())));
             last = kind;
         }
-        var slots = ChestPlan.divide(inOrder.stream().map(Chest::size).toList(), groups);
+        var slots = ChestPlan.divide(inOrder.stream().map(Chest::size).toList(), inOrder.stream().map(chest -> !chest.isBox(Minecraft.getInstance().level)).toList(),
+                boxes, groups);
         plan = new HashMap<>();
         for (int i = 0; i < inOrder.size(); i++) {
             plan.put(inOrder.get(i), slots.get(i));
@@ -170,7 +176,7 @@ final class SortJob extends ChestJob {
     }
 
     @Override
-    void tend(Minecraft client, LocalPlayer player, ChestMenu menu) {
+    void tend(Minecraft client, LocalPlayer player, AbstractContainerMenu menu) {
         List<ItemStack> contents = contents(menu);
         if (!menu.getCarried().isEmpty()) {
             putDown(client, player, menu);
@@ -188,7 +194,7 @@ final class SortJob extends ChestJob {
         }
         if (plan != null && (deliver(client, player, menu, contents) || take(client, player, menu, contents))) {
             changed = true;
-            Status.progress(client, "Sorting the chests and barrels around " + name);
+            Status.progress(client, "Sorting the chests around " + name);
             return;
         }
         if (plan != null && isFinal(contents)) {
@@ -208,14 +214,14 @@ final class SortJob extends ChestJob {
     }
 
     /** Something is still held by the mouse, so it goes to the first empty slot. */
-    private void putDown(Minecraft client, LocalPlayer player, ChestMenu menu) {
+    private void putDown(Minecraft client, LocalPlayer player, AbstractContainerMenu menu) {
         menu.slots.stream().filter(slot -> !slot.hasItem()).findFirst().ifPresentOrElse(
                 slot -> pickUp(client, player, menu, slot.index),
                 () -> walker.stop(client, "Stopped: there is no room to put things down."));
     }
 
     /** Puts two stacks together that are not full. */
-    private static boolean merge(Minecraft client, LocalPlayer player, ChestMenu menu, List<ItemStack> contents) {
+    private static boolean merge(Minecraft client, LocalPlayer player, AbstractContainerMenu menu, List<ItemStack> contents) {
         for (int i = 0; i < contents.size(); i++) {
             ItemStack stack = contents.get(i);
             if (stack.isEmpty() || stack.getCount() >= stack.getMaxStackSize()) {
@@ -236,7 +242,7 @@ final class SortJob extends ChestJob {
     }
 
     /** Puts something in that belongs in this chest, in exchange for something else when it is full. */
-    private boolean deliver(Minecraft client, LocalPlayer player, ChestMenu menu, List<ItemStack> contents) {
+    private boolean deliver(Minecraft client, LocalPlayer player, AbstractContainerMenu menu, List<ItemStack> contents) {
         for (Kind kind : cargo.keySet()) {
             int slot = cargoSlot(player, kind);
             if (slot == NONE || !wants(current, contents, kind)) {
@@ -262,7 +268,7 @@ final class SortJob extends ChestJob {
     }
 
     /** Takes out something that belongs in another chest. */
-    private boolean take(Minecraft client, LocalPlayer player, ChestMenu menu, List<ItemStack> contents) {
+    private boolean take(Minecraft client, LocalPlayer player, AbstractContainerMenu menu, List<ItemStack> contents) {
         List<Integer> surplus = surplus(current, contents);
         int slot = freeSlot(player);
         if (surplus.isEmpty() || slot == NONE) {
@@ -343,7 +349,7 @@ final class SortJob extends ChestJob {
     }
 
     /** Puts what is being carried into the open chest, so that the player isn't left with it. */
-    private void putBack(Minecraft client, LocalPlayer player, ChestMenu menu) {
+    private void putBack(Minecraft client, LocalPlayer player, AbstractContainerMenu menu) {
         for (Kind kind : List.copyOf(cargo.keySet())) {
             for (int slot = cargoSlot(player, kind); slot != NONE; slot = cargoSlot(player, kind)) {
                 int before = player.getInventory().getItem(slot).getCount();
@@ -364,7 +370,7 @@ final class SortJob extends ChestJob {
 
     @Override
     public boolean pause(Minecraft client, LocalPlayer player) {
-        ChestMenu menu = menu(player);
+        AbstractContainerMenu menu = menu(player);
         if (menu != null) {
             if (!menu.getCarried().isEmpty()) {
                 return false;
@@ -396,7 +402,7 @@ final class SortJob extends ChestJob {
     public void close() {
         Minecraft client = Minecraft.getInstance();
         LocalPlayer player = client.player;
-        ChestMenu menu = player == null ? null : menu(player);
+        AbstractContainerMenu menu = player == null ? null : menu(player);
         if (menu != null) {
             putBack(client, player, menu);
         }

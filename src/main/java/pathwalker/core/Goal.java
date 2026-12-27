@@ -278,13 +278,14 @@ public interface Goal {
      *
      * @param depths how far below each of them the feet may be, when there is nothing in between
      * @param avoid  places that turned out to be no good
+     * @param over   whether the edge next to one, a block higher, is good as well, for what is out in the open
      */
-    record Touching(List<Pos> targets, List<Integer> depths, Set<Pos> avoid) implements Goal {
+    record Touching(List<Pos> targets, List<Integer> depths, Set<Pos> avoid, boolean over) implements Goal {
         /** Without looking for free space, the head has to touch it. */
         public static final int DEPTH = 2;
 
         public Touching(List<Pos> targets) {
-            this(targets, Collections.nCopies(targets.size(), DEPTH), Set.of());
+            this(targets, Collections.nCopies(targets.size(), DEPTH), Set.of(), false);
         }
 
         public Touching {
@@ -308,7 +309,7 @@ public interface Goal {
                 Pos t = targets.get(i);
                 int side = Math.abs(t.x() - x) + Math.abs(t.z() - z);
                 int dy = t.y() - y;
-                if (side == 0 && dy >= -1 && dy <= depths.get(i) || side == 1 && (dy == 0 || dy == 1)) {
+                if (side == 0 && dy >= -1 && dy <= depths.get(i) || side == 1 && (dy == 0 || dy == 1 || over && dy == -1)) {
                     return true;
                 }
             }

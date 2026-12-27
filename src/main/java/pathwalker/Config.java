@@ -35,6 +35,8 @@ public final class Config {
     public boolean boat = true;
     /** Fly most of a long way when the player carries an elytra and firework rockets. */
     public boolean elytra = true;
+    /** Put down shulker boxes that the player carries, to take things out of them or to fill them. */
+    public boolean shulkers = true;
     /** Eat safe food from the inventory when hungry or badly hurt. */
     public boolean eating = true;
     /** For /mine, count the items in the inventory instead of the blocks that are broken. */
@@ -61,6 +63,8 @@ public final class Config {
     public boolean breakPause = false;
     /** Light up dark places while mining. */
     public boolean torches = true;
+    /** Whether /mine cuts down the rest of a tree when it already has enough. */
+    public boolean wholeTrees = true;
     /** How many blocks to line up at a time while mining. A tree always counts as one. */
     public int batch = 16;
     /** Hit hostile mobs that come within this many blocks, also while the player is in control. */

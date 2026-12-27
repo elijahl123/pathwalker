@@ -26,7 +26,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.world.inventory.ChestMenu;
+import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ChunkPos;
@@ -38,7 +38,7 @@ import net.minecraft.world.level.chunk.LevelChunk;
 import pathwalker.Chests.Chest;
 
 /**
- * Remembers what is around the waypoints with a protected area: which chests and barrels there are and what was in them when they
+ * Remembers what is around the waypoints with a protected area: which chests, barrels and shulker boxes there are and what was in them when they
  * were last closed, by the player or the mod, and where the crafting tables and furnaces are. Kept for every world in
  * config/pathwalker-stock.json.
  *
@@ -59,6 +59,8 @@ final class Stock {
     private static final class Place {
         /** With null for those that nobody has looked into. */
         private final Map<Chest, Seen> chests = new LinkedHashMap<>();
+        /** Which of them are shulker boxes. */
+        private final Set<BlockPos> boxes = new HashSet<>();
         private final Set<BlockPos> tables = new HashSet<>();
         private final Set<BlockPos> furnaces = new HashSet<>();
     }
@@ -76,7 +78,7 @@ final class Stock {
     private BlockPos clicked;
     private int sinceClick;
     private Chest open;
-    private ChestMenu menu;
+    private AbstractContainerMenu menu;
 
     Stock(Waypoints waypoints) {
         this.waypoints = waypoints;
@@ -139,12 +141,16 @@ final class Stock {
         if (clicked != null && ++sinceClick > OPEN_TICKS) {
             clicked = null;
         }
-        if (menu == null && clicked != null && player.containerMenu instanceof ChestMenu now && now.getStateId() != 0) {
+        if (menu == null && clicked != null && Chests.isMenu(player.containerMenu) && player.containerMenu.getStateId() != 0) {
+            AbstractContainerMenu now = player.containerMenu;
             BlockPos pos = clicked;
             clicked = null;
             if (Chests.isStorage(client.level.getBlockState(pos)) && waypoints.protecting(client).stream().anyMatch(w -> isIn(w, pos))) {
                 Chest chest = Chests.at(client.level, pos);
                 if (ChestJob.size(now) == chest.size()) {
+                    if (chest.isBox(client.level)) {
+                        place.boxes.add(pos);
+                    }
                     open = chest;
                     menu = now;
                 }
@@ -209,7 +215,7 @@ final class Stock {
             return;
         }
         Set<Chest> chests = new HashSet<>();
-        Set<BlockPos> tables = new HashSet<>(), furnaces = new HashSet<>();
+        Set<BlockPos> tables = new HashSet<>(), furnaces = new HashSet<>(), boxes = new HashSet<>();
         BlockScan.scan(chunk, state -> state.is(Blocks.CRAFTING_TABLE) || state.is(Blocks.FURNACE) || Chests.isStorage(state), p -> {
             BlockPos pos = new BlockPos(p.x(), p.y(), p.z());
             if (areas.stream().anyMatch(area -> isIn(area, pos))) {
@@ -220,10 +226,13 @@ final class Stock {
                     furnaces.add(pos);
                 } else if (Chests.isWhole(level, pos)) {
                     chests.add(Chests.at(level, pos));
+                    if (Boxes.isBox(state)) {
+                        boxes.add(pos);
+                    }
                 }
             }
         });
-        changed |= renew(place.tables, tables, x, z) | renew(place.furnaces, furnaces, x, z);
+        changed |= renew(place.tables, tables, x, z) | renew(place.furnaces, furnaces, x, z) | renew(place.boxes, boxes, x, z);
         changed |= place.chests.keySet().removeIf(chest -> chest.halves().stream().anyMatch(p -> isIn(p, x, z))
                 && chest.halves().stream().allMatch(p -> level.getChunkSource().getChunkNow(p.getX() >> 4, p.getZ() >> 4) != null)
                 && !chests.contains(chest));
@@ -257,15 +266,25 @@ final class Stock {
         return place.chests.keySet().stream().filter(chest -> chest.halves().stream().anyMatch(p -> isIn(area, p))).toList();
     }
 
-    /** How many of them nobody has looked into. */
-    int unseen(Minecraft client, Waypoints.Waypoint area) {
-        return (int) chests(client, area).stream().filter(chest -> place.chests.get(chest) == null).count();
+    /** Those that are no shulker boxes. */
+    List<Chest> withoutBoxes(List<Chest> chests) {
+        return chests.stream().filter(chest -> !place.boxes.contains(chest.halves().get(0))).toList();
     }
 
-    /** What was in all of them, as far as it is known. */
+    /** How many of these nobody has looked into. */
+    int unseen(List<Chest> chests) {
+        return (int) chests.stream().filter(chest -> place.chests.get(chest) == null).count();
+    }
+
+    /** What was in all chests around a waypoint, as far as it is known. */
     Map<Item, Integer> items(Minecraft client, Waypoints.Waypoint area) {
+        return items(chests(client, area));
+    }
+
+    /** What was in these, as far as it is known. Not what is in boxes that lie in them. */
+    Map<Item, Integer> items(List<Chest> chests) {
         Map<Item, Integer> items = new LinkedHashMap<>();
-        chests(client, area).stream().map(place.chests::get).filter(seen -> seen != null).flatMap(seen -> seen.slots.stream())
+        chests.stream().map(place.chests::get).filter(seen -> seen != null).flatMap(seen -> seen.slots.stream())
                 .filter(CraftingJob::isPlain).forEach(stack -> items.merge(stack.getItem(), stack.getCount(), Integer::sum));
         return items;
     }
@@ -300,6 +319,7 @@ final class Stock {
     /** Forgets everything about an area. What can be seen of it is found again, but not what is in the chests. */
     void forget(Minecraft client, Waypoints.Waypoint area) {
         chests(client, area).forEach(place.chests::remove);
+        place.boxes.removeIf(p -> isIn(area, p));
         place.tables.removeIf(p -> isIn(area, p));
         place.furnaces.removeIf(p -> isIn(area, p));
         changed = true;
@@ -339,6 +359,9 @@ final class Stock {
         try {
             json.getAsJsonArray("tables").forEach(p -> place.tables.add(position(p)));
             json.getAsJsonArray("furnaces").forEach(p -> place.furnaces.add(position(p)));
+            if (json.has("boxes")) {
+                json.getAsJsonArray("boxes").forEach(p -> place.boxes.add(position(p)));
+            }
             for (JsonElement element : json.getAsJsonArray("chests")) {
                 JsonObject chest = element.getAsJsonObject();
                 List<BlockPos> halves = new ArrayList<>();
@@ -370,6 +393,7 @@ final class Stock {
         JsonObject json = new JsonObject();
         json.add("tables", positions(place.tables));
         json.add("furnaces", positions(place.furnaces));
+        json.add("boxes", positions(place.boxes));
         JsonArray chests = new JsonArray();
         place.chests.forEach((chest, seen) -> {
             JsonObject one = new JsonObject();

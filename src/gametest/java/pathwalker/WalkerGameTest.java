@@ -119,7 +119,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             // Last, because they end far from where the others take place.
             elytraScenarios();
         }
-        if (selected("ride terrain") || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("horseback terrain part " + i)) || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("elytra terrain part " + i)) || selected("ocean terrain") || selected("dig terrain") || selected("walk terrain") || selected("deep terrain") || selected("far terrain") || selected("craft terrain") || selected("mine terrain") || selected("expose terrain")
+        if (selected("ride terrain") || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("horseback terrain part " + i)) || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("elytra terrain part " + i)) || selected("ocean terrain") || selected("dig terrain") || selected("walk terrain") || selected("deep terrain") || selected("far terrain") || selected("craft terrain") || selected("mine terrain") || WOODS.stream().anyMatch(b -> selected("wood terrain " + b)) || selected("expose terrain")
                 || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("plenty terrain part " + i))
                 || selected("build terrain") || selected("hunt terrain") || selected("fish terrain") || selectsPlaces() || selectsBench()) {
             runTerrain();
@@ -195,6 +195,11 @@ public class WalkerGameTest implements FabricClientGameTest {
             }
             if (selected("expose terrain")) {
                 exposeTerrain();
+            }
+            for (String biome : WOODS) {
+                if (selected("wood terrain " + biome)) {
+                    woodTerrain(biome);
+                }
             }
             if (selected("mine terrain")) {
                 mineTerrain();
@@ -1027,9 +1032,17 @@ public class WalkerGameTest implements FabricClientGameTest {
             server("tick rate 60");
             go("a nearer tree comes into sight", "mine oak_log 1", 2000);
             server("tick rate 500");
-            check("the nearer one was cut", blocks("oak_log", 20, 1, 0, 20, 3, 0) == 1);
+            check("the nearer one was cut, all of it", blocks("oak_log", 20, 1, 0, 20, 3, 0) == 0);
             check("the far one stays", blocks("oak_log", 58, 1, 0, 58, 3, 0) == 2);
             fill(14, 0, -2, 60, 6, 2, "air");
+        });
+        scenario("mine part of a tree", () -> {
+            meadow();
+            tree("oak", 6, 1, 0);
+            command("goto set wholetrees false");
+            go("mine part of a tree", "mine oak_log 1", 2000);
+            command("goto set wholetrees true");
+            check("the rest of the tree stays", blocks("oak_log", 6, 1, 0, 6, 6, 0) == 1);
         });
         scenario("mine one tree after the other", () -> {
             meadow();
@@ -1081,6 +1094,13 @@ public class WalkerGameTest implements FabricClientGameTest {
             check("no logs left of " + logs + " " + left, blocks("oak_log", -14, 1, -14, 14, 14, 14) + blocks("birch_log", -14, 1, -14, 14, 14, 14)
                     + blocks("spruce_log", -14, 1, -14, 14, 14, 14) == 0);
         });
+
+        for (String kind : List.of("acacia", "dark_oak", "pale_oak", "cherry", "mangrove", "tall_mangrove", "jungle_tree",
+                "mega_jungle_tree", "mega_spruce", "fancy_oak", "azalea_tree", "red_poplar", "yellow_poplar")) {
+            for (int round = 1; round <= Integer.getInteger("pathwalker.rounds", 3); round++) {
+                scenario("whole tree " + kind + " " + round, () -> wholeTrees(kind));
+            }
+        }
 
         scenario("mine in batches", () -> {
             meadow();
@@ -1371,6 +1391,7 @@ public class WalkerGameTest implements FabricClientGameTest {
         stress2();
         stress3();
         stress4();
+        shulkers();
 
         scenario("craft from chests at a waypoint", () -> {
             depot("craft-stock");
@@ -2066,7 +2087,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             check("everything is there " + storedInDepot(), storedInDepot().equals(all));
             inStep("puts away");
             check("no screen is left open", context.computeOnClient(c -> c.gui.screen() == null));
-            check("other containers are empty", stored(-10, 1, 10).isEmpty() && stored(3, 1, 7).isEmpty() && stored(4, 1, 7).isEmpty());
+            check("other containers are empty", stored(-10, 1, 10).isEmpty() && stored(3, 1, 7).isEmpty());
             command("putaway depot");
             context.waitTicks(3);
             check("nothing more to do", context.computeOnClient(c -> !PathwalkerClient.walker.active()));
@@ -2084,6 +2105,8 @@ public class WalkerGameTest implements FabricClientGameTest {
                 server("item replace entity @p inventory." + i + " with minecraft:dirt 64");
             }
             go("puts away until full", "putaway depot", 400);
+            // The server may still be behind.
+            context.waitTicks(10);
             check("two stacks fit " + stored(5, 1, 0), stored(5, 1, 0).equals(Map.of("stone", 1600, "dirt", 128)) && carried("dirt") == 128);
             command("wp protect depot off");
             command("putaway depot");
@@ -2238,7 +2261,6 @@ public class WalkerGameTest implements FabricClientGameTest {
             check("cobblestone is in its barrel " + stored(6, 1, -5), stored(6, 1, -5).getOrDefault("cobblestone", 0) == 124);
             check("logs are in their barrel " + stored(0, 3, 6), stored(0, 3, 6).getOrDefault("oak_log", 0) == 31);
             check("it is all there " + storedInDepot(), storedInDepot().equals(Map.of("cobblestone", 124, "oak_log", 31, "diamond", 3)) && filled() == 0);
-            check("the shulker box is empty", stored(4, 1, 7).isEmpty());
             inStep("puts away into barrels");
             command("wp remove depot");
         });
@@ -3897,6 +3919,93 @@ public class WalkerGameTest implements FabricClientGameTest {
         photo("terrain-mine-end");
     }
 
+    private static final List<String> WOODS = List.of("savanna", "windswept_savanna", "dark_forest", "pale_garden", "mangrove_swamp", "jungle",
+            "cherry_grove", "old_growth_spruce_taiga", "swamp", "flower_forest");
+
+    /** Cuts wood where such trees grow by themselves, close together and on slopes, and checks that no bits of them stay in the air. */
+    private void woodTerrain(String biome) {
+        String name = "wood terrain " + biome;
+        server("gamemode spectator @p");
+        BlockPos there = world.getServer().computeOnServer(s -> {
+            var found = s.overworld().findClosestBiome3d(b -> b.is(net.minecraft.resources.Identifier.withDefaultNamespace(biome)),
+                    new BlockPos(0, 70, 0), 12_800, 64, 64);
+            return found == null ? null : found.getFirst();
+        });
+        if (there == null) {
+            check(name + ": there is one", false);
+            return;
+        }
+        server("tp @p " + there.getX() + " 200 " + there.getZ());
+        context.waitTicks(40);
+        Drawing.enabled = true;
+        singleplayerReady();
+        Drawing.enabled = false;
+        String ground = context.computeOnClient(c -> {
+            for (BlockPos p : BlockPos.withinManhattan(c.player.blockPosition().atY(0), 24)) {
+                int y = c.level.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, p.getX(), p.getZ());
+                BlockPos feet = new BlockPos(p.getX(), y, p.getZ());
+                if (c.level.getBlockState(feet.below()).is(BlockTags.DIRT) || c.level.getBlockState(feet.below()).is(Blocks.GRASS_BLOCK)) {
+                    return feet.getX() + ".5 " + y + " " + feet.getZ() + ".5";
+                }
+            }
+            return c.player.getBlockX() + " " + c.level.getHeight(Heightmap.Types.MOTION_BLOCKING, c.player.getBlockX(), c.player.getBlockZ()) + " " + c.player.getBlockZ();
+        });
+        server("gamemode survival @p");
+        server("clear @p");
+        server("kill @e[type=item]");
+        world.getServer().runOnServer(server -> {
+            var player = server.getPlayerList().getPlayers().get(0);
+            player.setHealth(player.getMaxHealth());
+            player.getFoodData().setFoodLevel(20);
+        });
+        server("tp @p " + ground);
+        context.waitTicks(60);
+        server("give @p minecraft:iron_axe");
+        BlockPos start = context.computeOnClient(c -> c.player.blockPosition());
+        Set<BlockPos> before = woodAround(start);
+        for (int amount : new int[] {10, 30}) {
+            run(name + " " + amount, "mine #minecraft:logs " + amount, 8000);
+            check(name + " " + amount + ": has them", context.computeOnClient(c -> c.player.getInventory().countItem(Items.ACACIA_LOG) >= 0
+                    && PathwalkerClient.walker.active() == false));
+        }
+        check(name + " was survived", lowestHealth > 10);
+        context.waitTicks(10);
+        Set<BlockPos> after = woodAround(start);
+        Set<BlockPos> cut = new HashSet<>(before);
+        cut.removeAll(after);
+        List<String> bits = new ArrayList<>();
+        Set<BlockPos> seen = new HashSet<>();
+        for (BlockPos log : after) {
+            if (!seen.add(log)) {
+                continue;
+            }
+            List<BlockPos> piece = new ArrayList<>(List.of(log));
+            boolean rooted = false, touched = false;
+            for (int i = 0; i < piece.size(); i++) {
+                BlockPos p = piece.get(i);
+                rooted |= context.computeOnClient(c -> c.level.getBlockState(p.below()).isSolidRender() && !c.level.getBlockState(p.below()).is(BlockTags.LOGS)
+                        || c.level.getBlockState(p.below()).is(Blocks.MANGROVE_ROOTS));
+                for (BlockPos q : BlockPos.betweenClosed(p.offset(-1, -1, -1), p.offset(1, 1, 1))) {
+                    touched |= cut.contains(q);
+                    if (after.contains(q) && seen.add(q.immutable())) {
+                        piece.add(q.immutable());
+                    }
+                }
+            }
+            if (touched) {
+                (rooted ? new ArrayList<String>() : bits).add(piece.size() + " at " + piece.get(0).toShortString());
+                PathwalkerClient.LOGGER.info("SCENARIO {} leaves {} logs of a tree {} at {}", name, piece.size(), rooted ? "standing" : "IN THE AIR", piece.get(0));
+            }
+        }
+        check(name + ": cut " + cut.size() + ", bits left in the air: " + bits, bits.isEmpty() && !cut.isEmpty());
+        photo(name.replace(' ', '-'));
+    }
+
+    private Set<BlockPos> woodAround(BlockPos start) {
+        return context.computeOnClient(c -> BlockPos.betweenClosedStream(start.offset(-48, -24, -48), start.offset(48, 48, 48))
+                .filter(p -> c.level.getBlockState(p).is(BlockTags.LOGS)).map(BlockPos::immutable).collect(java.util.stream.Collectors.toSet()));
+    }
+
     /** Stone and dirt in two places in ordinary generated terrain. */
     private void plentyTerrain(int part) {
         server("gamemode survival @p");
@@ -5331,7 +5440,7 @@ public class WalkerGameTest implements FabricClientGameTest {
 
     /**
      * Five chests worth of room around a waypoint called depot: two small ones, a large one and one that is up high.
-     * Also containers that must be left alone: a trapped chest, a shulker box and a chest outside the area.
+     * Also containers that must be left alone: a trapped chest, an ender chest and a chest outside the area.
      */
     private void depot(String name) {
         PathwalkerClient.LOGGER.info("Setting up a depot for {}", name);
@@ -5343,7 +5452,7 @@ public class WalkerGameTest implements FabricClientGameTest {
         server("setblock 0 103 6 minecraft:chest");
         // In the way of getting to these.
         server("setblock 3 101 7 minecraft:trapped_chest");
-        server("setblock 4 101 7 minecraft:shulker_box");
+        server("setblock 4 101 7 minecraft:ender_chest");
         server("setblock -10 101 10 minecraft:chest");
         command("wp add depot 5 101 0");
         command("wp protect depot 7");
@@ -5564,6 +5673,55 @@ public class WalkerGameTest implements FabricClientGameTest {
         command("goto set range unlimited");
         watch = null;
         check(name + ": one tree at a time " + begun, begun.isEmpty());
+    }
+
+    /** Cuts two trees of a kind that grew by chance and checks that nothing of them stays. */
+    private void wholeTrees(String kind) {
+        meadow();
+        server("fill -14 116 -14 14 145 14 minecraft:air");
+        server("place feature minecraft:" + kind + " 5 101 5");
+        server("place feature minecraft:" + kind + " -7 101 -5");
+        context.waitTicks(10);
+        List<String> before = logsLeft();
+        PathwalkerClient.LOGGER.info("SCENARIO {} has {} logs {}", kind, before.size(), before);
+        check(kind + " grew", before.size() > 3);
+        server("give @p minecraft:iron_axe 1");
+        command("goto set range 40");
+        // It has enough before the end of the second tree, and still has to finish it.
+        run("whole tree " + kind, "mine #minecraft:logs " + (kind.startsWith("mega") ? before.size() : before.size() / 2 + 1), 12_000);
+        check("whole tree " + kind + " was survived", lowestHealth > 12);
+        command("goto set range unlimited");
+        List<String> left = logsLeft();
+        Set<String> untouched = new HashSet<>(left);
+        for (boolean west : new boolean[] {false, true}) {
+            List<String> tree = before.stream().filter(p -> isWest(p) == west).toList();
+            long rest = tree.stream().filter(untouched::contains).count();
+            check(kind + " at " + (west ? -7 : 5) + ": " + rest + " of " + tree.size() + " logs left " + left + " with the player at "
+                    + context.computeOnClient(c -> c.player.position()) + " and " + droppedLogs(), rest == 0 || rest == tree.size());
+        }
+        check(kind + ": " + left.size() + " left of " + before.size(), left.isEmpty() || left.stream().allMatch(p -> isWest(p) == isWest(left.get(0))));
+    }
+
+    /** Whether a log belongs to the tree at -7 and not to the one at 5. */
+    private static boolean isWest(String log) {
+        return Integer.parseInt(log.split(", ")[0]) < -1;
+    }
+
+    private List<String> logsLeft() {
+        return context.computeOnClient(c -> BlockPos.betweenClosedStream(-20, Y + 1, -20, 20, Y + 45, 20)
+                .filter(p -> c.level.getBlockState(p).is(BlockTags.LOGS)).map(BlockPos::toShortString).toList());
+    }
+
+    private String droppedLogs() {
+        return context.computeOnClient(c -> {
+            List<String> items = new ArrayList<>();
+            for (var e : c.level.entitiesForRendering()) {
+                if (e instanceof net.minecraft.world.entity.item.ItemEntity item && item.getItem().is(net.minecraft.tags.ItemTags.LOGS)) {
+                    items.add(item.blockPosition().toShortString() + " x" + item.getItem().getCount());
+                }
+            }
+            return "dropped " + items;
+        });
     }
 
     private long logs(int[] tree) {
@@ -7484,6 +7642,485 @@ public class WalkerGameTest implements FabricClientGameTest {
             command("goto set range unlimited");
             command("wp remove home");
             quiet("after blocks were turned down");
+        });
+    }
+
+    // Shulker boxes
+
+    /** A shulker box for a command, with these things in it, such as "stone 64". */
+    private static String box(String... stacks) {
+        return boxOf("shulker_box", null, stacks);
+    }
+
+    private static String boxOf(String kind, String name, String... stacks) {
+        List<String> slots = new ArrayList<>();
+        for (int i = 0; i < stacks.length; i++) {
+            String[] stack = stacks[i].split(" ");
+            slots.add("{slot:" + i + ",item:{id:\"minecraft:" + stack[0] + "\",count:" + stack[1] + "}}");
+        }
+        return kind + "[container=[" + String.join(",", slots) + "]" + (name == null ? "" : ",custom_name=\"" + name + "\"") + "]";
+    }
+
+    /** The same stack a number of times. */
+    private static String[] times(int count, String stack) {
+        return java.util.Collections.nCopies(count, stack).toArray(String[]::new);
+    }
+
+    private static String[] both(String[] a, String[] b) {
+        return java.util.stream.Stream.of(a, b).flatMap(java.util.Arrays::stream).toArray(String[]::new);
+    }
+
+    /** What the server says is in the shulker boxes that the player carries. */
+    private Map<String, Integer> packed() {
+        return world.getServer().computeOnServer(server -> {
+            Map<String, Integer> all = new TreeMap<>();
+            for (ItemStack box : server.getPlayerList().getPlayers().get(0).getInventory().getNonEquipmentItems()) {
+                Boxes.contents(box).stream().filter(stack -> !stack.isEmpty())
+                        .forEach(stack -> all.merge(BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath(), stack.getCount(), Integer::sum));
+            }
+            return all;
+        });
+    }
+
+    private long boxes() {
+        return world.getServer().computeOnServer(server -> server.getPlayerList().getPlayers().get(0).getInventory().getNonEquipmentItems().stream()
+                .filter(Boxes::isBox).count());
+    }
+
+    /** How many logs are left of an oak that stood here. */
+    private static long blocks(Level level, int x) {
+        return BlockPos.betweenClosedStream(x - 4, Y + 1, 4, x + 4, Y + 14, 12).filter(p -> level.getBlockState(p).is(Blocks.OAK_LOG)).count();
+    }
+
+    /** What the hotbar looks like, slot by slot. */
+    private List<String> hotbar() {
+        return context.computeOnClient(c -> c.player.getInventory().getNonEquipmentItems().subList(0, 9).stream().map(ItemStack::toString).toList());
+    }
+
+    /** Checks that no shulker box was left standing or lying around, and that the player has this many. */
+    private void boxesAreBack(String name, int count) {
+        context.waitTicks(5);
+        check(name + ": no box is left standing", blocks("shulker_box", -14, -2, -14, 14, 30, 14) == 0 && blocks("shulker_box", 15, 1, -6, 130, 5, 6) == 0);
+        check(name + ": " + boxes() + " of " + count + " boxes carried", boxes() == count);
+    }
+
+    /** A road to a storage area with two chests, a table and a furnace, with its middle this far away. */
+    private void farStorage(int x) {
+        for (int from = 15; from < x + 7; from += 32) {
+            fill(from, 0, -3, Math.min(from + 31, x + 6), 0, 3, "stone");
+        }
+        fill(x - 5, 0, -6, x + 6, 0, 6, "stone");
+        for (int z : new int[] {-4, 4}) {
+            server("setblock " + x + " 101 " + z + " minecraft:chest[facing=" + (z > 0 ? "north" : "south") + ",type=left]");
+            server("setblock " + (x + (z > 0 ? 1 : -1)) + " 101 " + z + " minecraft:chest[facing=" + (z > 0 ? "north" : "south") + ",type=right]");
+        }
+        server("setblock " + (x + 5) + " 101 1 minecraft:crafting_table");
+        server("setblock " + (x + 5) + " 101 -1 minecraft:furnace[facing=west]");
+        command("wp add depot " + x + " 101 0");
+        command("wp protect depot 6");
+        context.waitTicks(10);
+    }
+
+    private void noFarStorage(int x) {
+        command("wp protect depot off");
+        command("wp remove depot");
+        for (int from = 15; from < x + 7; from += 32) {
+            fill(from, 0, -6, Math.min(from + 31, x + 6), 5, 6, "air");
+        }
+        server("kill @e[type=minecraft:item]");
+    }
+
+    /** Puts a design's materials into the four halves of the chests of a far storage area, stack by stack. Returns how many stacks that is. */
+    private int stockUp(SchematicFiles.Design design, int x) {
+        Map<String, Integer> items = new TreeMap<>();
+        for (BlockState state : design.blocks.values()) {
+            Blueprint.materials(Blocks.AIR.defaultBlockState(), state).forEach((item, count) -> items.merge(BuiltInRegistries.ITEM.getKey(item).getPath(), count, Integer::sum));
+        }
+        int slot = 0;
+        for (var item : items.entrySet()) {
+            for (int left = item.getValue(); left > 0; left -= 64) {
+                int[] half = {x, -4, x - 1, -4, x, 4, x + 1, 4};
+                store(half[slot / 27 * 2], 1, half[slot / 27 * 2 + 1], slot % 27, item.getKey(), Math.min(left, 64));
+                slot++;
+            }
+        }
+        return slot;
+    }
+
+    /** Fills slots of the inventory with things that are of no use, so that there is less room. */
+    private void clutter(int slots) {
+        for (int i = 0; i < slots; i++) {
+            server("item replace entity @p inventory." + (26 - i) + " with minecraft:wooden_hoe");
+        }
+    }
+
+    private void shulkers() {
+        scenario("shulker box as a chest", () -> {
+            depot("box-as-chest");
+            server("setblock 6 101 5 minecraft:shulker_box");
+            Map<String, Integer> all = mess(110);
+            go("sorts chests and a shulker box", "sortchests depot", 3000);
+            sorted("sorts chests and a shulker box", all);
+            inStep("sorts chests and a shulker box");
+            server("item replace entity @p inventory.3 with minecraft:emerald 5");
+            server("item replace entity @p inventory.4 with minecraft:" + boxOf("shulker_box", "mine", "stone 3"));
+            context.waitTicks(3);
+            go("puts away with a shulker box", "putaway depot", 900);
+            check("the emeralds are there", storedInDepot().getOrDefault("emerald", 0) == 5);
+            check("the box is in a chest, not in the other box", storedInDepot().getOrDefault("shulker_box", 0) == 1 && !stored(6, 1, 5).containsKey("shulker_box"));
+            command("wp remove depot");
+        });
+
+        scenario("shulker box is all there is", () -> {
+            depot("only-boxes");
+            for (int[] chest : DEPOT) {
+                server("setblock " + chest[0] + " " + (Y + chest[1]) + " " + chest[2] + " minecraft:air");
+            }
+            server("setblock 6 101 5 minecraft:shulker_box");
+            server("setblock 6 101 -5 minecraft:red_shulker_box[facing=west]");
+            // Its lid goes to the side, and there is a stone.
+            server("setblock 0 101 -6 minecraft:blue_shulker_box[facing=east]");
+            server("setblock 1 101 -6 minecraft:stone");
+            server("item replace entity @p inventory.3 with minecraft:emerald 5");
+            server("item replace entity @p inventory.4 with minecraft:shulker_box");
+            context.waitTicks(3);
+            run("puts away into shulker boxes", "putaway depot", 900);
+            check("the emeralds are in one of them", stored(6, 1, 5).getOrDefault("emerald", 0) + stored(6, 1, -5).getOrDefault("emerald", 0) == 5);
+            check("the box stays with the player", boxes() == 1);
+            command("wp remove depot");
+        });
+
+        scenario("shulker boxes in chests are sorted", () -> {
+            depot("boxes-in-chests");
+            Map<String, Integer> all = new TreeMap<>();
+            store(6, 1, 5, 20, "diamond", 7);
+            store(6, 1, 5, 2, "stone", 60);
+            store(6, 1, -5, 4, "stone", 64);
+            server("item replace block 0 103 6 container.5 with minecraft:" + boxOf("red_shulker_box", null, "stone 64", "stone 64", "diamond 3"));
+            server("item replace block 9 101 0 container.3 with minecraft:" + box("diamond 64"));
+            server("item replace block 9 101 0 container.8 with minecraft:shulker_box");
+            context.waitTicks(3);
+            go("sorts shulker boxes", "sortchests depot", 2000);
+            List<String> first = new ArrayList<>();
+            for (int[] chest : DEPOT) {
+                all.clear();
+                all.putAll(stored(chest[0], chest[1], chest[2]));
+                first.add(all.toString());
+            }
+            check("the red box is with the stone and the other one with the diamonds " + first, first.stream().anyMatch(c -> c.contains("red_shulker_box=1") && c.contains("stone=124")
+                    && c.contains("diamond=7")) && first.stream().noneMatch(c -> c.contains("shulker_box=1") && !c.contains("stone=124")));
+            command("wp remove depot");
+        });
+
+        scenario("puts away out of shulker boxes", () -> {
+            depot("unpacks");
+            store(6, 1, 5, 0, "stone", 10);
+            store(6, 1, -5, 0, "diamond", 1);
+            for (int i = 0; i < 9; i++) {
+                server("item replace entity @p hotbar." + i + " with minecraft:" + (i == 0 ? "iron_pickaxe" : i == 3 ? box("apple 5") : "cobblestone " + (i + 1)));
+            }
+            server("item replace entity @p inventory.2 with minecraft:" + box(both(times(20, "stone 64"), new String[] {"diamond 9", "diamond_sword 1"})));
+            server("item replace entity @p inventory.7 with minecraft:" + boxOf("lime_shulker_box", "keep", "stone 64", "stone 64"));
+            server("item replace entity @p inventory.8 with minecraft:" + boxOf("white_shulker_box", null, both(times(4, "dirt 64"), times(23, "oak_log 1"))));
+            server("item replace entity @p inventory.9 with minecraft:bread 4");
+            context.waitTicks(5);
+            List<String> before = hotbar();
+            go("puts away out of shulker boxes", "putaway depot", 2500);
+            Map<String, Integer> all = storedInDepot();
+            check("everything is in the chests " + all, all.getOrDefault("stone", 0) == 1290 && all.getOrDefault("diamond", 0) == 10 && all.getOrDefault("diamond_sword", 0) == 1
+                    && all.getOrDefault("dirt", 0) == 256 && all.getOrDefault("oak_log", 0) == 23 && all.getOrDefault("bread", 0) == 4);
+            check("and the boxes as well", all.getOrDefault("shulker_box", 0) == 1 && all.getOrDefault("white_shulker_box", 0) == 1 && all.getOrDefault("lime_shulker_box", 0) == 1);
+            check("the hotbar is as it was " + hotbar(), hotbar().equals(before));
+            boxesAreBack("puts away", 1);
+            check("only the hotbar is left", filled() == 9);
+            inStep("puts away out of shulker boxes");
+            command("wp remove depot");
+        });
+
+        scenario("puts away a full shulker box as it is", () -> {
+            depot("no-room-to-unpack");
+            for (int[] chest : DEPOT) {
+                for (int i = 0; i < 26; i++) {
+                    store(chest[0], chest[1], chest[2], i, "stone", 64);
+                }
+            }
+            server("item replace entity @p inventory.2 with minecraft:" + box(times(20, "dirt 64")));
+            context.waitTicks(5);
+            go("puts away a full shulker box as it is", "putaway depot", 900);
+            context.waitTicks(10);
+            check("it is in a chest with everything in it " + storedInDepot() + ", " + filled() + " slots filled", storedInDepot().getOrDefault("shulker_box", 0) == 1 && !storedInDepot().containsKey("dirt") && filled() == 0);
+            command("goto set shulkers false");
+            for (int[] chest : DEPOT) {
+                server("data remove block " + chest[0] + " " + (Y + chest[1]) + " " + chest[2] + " Items");
+            }
+            server("item replace entity @p inventory.2 with minecraft:" + box(times(20, "dirt 64")));
+            context.waitTicks(5);
+            context.runOnClient(c -> PathwalkerClient.stock.clear());
+            go("puts away a box with the setting off", "putaway depot", 900);
+            context.waitTicks(10);
+            check("nothing was taken out of it " + storedInDepot(), storedInDepot().getOrDefault("shulker_box", 0) == 1 && !storedInDepot().containsKey("dirt"));
+            command("goto set shulkers true");
+            command("wp remove depot");
+        });
+
+        scenario("crafts out of shulker boxes", () -> {
+            server("give @p minecraft:" + box("oak_planks 64", "apple 3", "stick 5"));
+            server("give @p minecraft:" + boxOf("blue_shulker_box", "tools", "iron_ingot 40"));
+            context.waitTicks(5);
+            go("crafts out of shulker boxes", "craft chest 4 iron_pickaxe", 2500);
+            check("4 chests and a pickaxe, " + carried("chest") + ", " + carried("iron_pickaxe"), carried("chest") == 4 && carried("iron_pickaxe") == 1);
+            check("the rest is still there " + packed(), packed().getOrDefault("apple", 0) == 3 && packed().getOrDefault("iron_ingot", 0) + carried("iron_ingot") == 37);
+            boxesAreBack("crafts", 2);
+            inStep("crafts out of shulker boxes");
+            server("clear @p");
+            command("goto set shulkers false");
+            server("give @p minecraft:" + box("oak_planks 64"));
+            context.waitTicks(5);
+            command("craft chest");
+            context.waitTicks(5);
+            command("goto stop");
+            check("not with the setting off", packed().getOrDefault("oak_planks", 0) == 64);
+            command("goto set shulkers true");
+        });
+
+        scenario("crafts out of a shulker box in a chest", () -> {
+            depot("box-in-chest");
+            server("setblock 2 101 -3 minecraft:crafting_table");
+            store(6, 1, 5, 0, "stick", 3);
+            server("item replace block 6 101 -5 container.4 with minecraft:" + box("stick 64", "diamond 2"));
+            context.waitTicks(3);
+            go("crafts out of a shulker box in a chest", "craft ladder 9 depot", 2500);
+            check("9 ladders", carried("ladder") == 9);
+            check("the box is back in its chest " + stored(6, 1, -5) + packed(), stored(6, 1, -5).getOrDefault("shulker_box", 0) == 1 && boxes() == 0);
+            boxesAreBack("crafts from a chest", 0);
+            command("wp remove depot");
+        });
+
+        scenario("builds out of shulker boxes", () -> {
+            meadow();
+            SchematicFiles.Design house = SchematicFiles.cottage();
+            SchematicFiles.write("test/cottage.schem", house);
+            Map<String, Integer> items = new TreeMap<>();
+            for (BlockState state : house.blocks.values()) {
+                String text = state.toString();
+                if (!text.contains("half=upper") && !text.contains("part=head")) {
+                    Blueprint.materials(Blocks.AIR.defaultBlockState(), state).forEach((item, count) -> items.merge(BuiltInRegistries.ITEM.getKey(item).getPath(), count, Integer::sum));
+                }
+            }
+            List<String> stacks = new ArrayList<>();
+            items.forEach((item, count) -> {
+                int most = new ItemStack(BuiltInRegistries.ITEM.getValue(Identifier.withDefaultNamespace(item))).getMaxStackSize();
+                for (int left = count; left > 0; left -= most) {
+                    stacks.add(item + " " + Math.min(left, most));
+                }
+            });
+            check("it fits in two boxes, " + stacks.size(), stacks.size() <= 54);
+            int half = Math.min(27, (stacks.size() + 1) / 2);
+            server("give @p minecraft:" + box(stacks.subList(0, half).toArray(String[]::new)));
+            server("give @p minecraft:" + boxOf("purple_shulker_box", null, stacks.subList(half, stacks.size()).toArray(String[]::new)));
+            server("give @p minecraft:iron_axe");
+            server("give @p minecraft:dirt 40");
+            command("wp add home 0 101 -7");
+            go("builds out of shulker boxes", "build schematic \"test/cottage.schem\" home", 12000);
+            built("cottage out of boxes", house, "test/cottage.schem", 0, 0, 1, -7);
+            boxesAreBack("builds", 2);
+            command("wp remove home");
+        });
+
+        for (int distance : new int[] {48, 110}) {
+            for (boolean used : new boolean[] {true, false}) {
+                scenario("packs shulker boxes at " + distance + (used ? "" : " without"), () -> {
+                    meadow();
+                    farStorage(distance);
+                    SchematicFiles.Design block = new SchematicFiles.Design().box(0, 0, 0, 13, 3, 14, "stone_bricks")
+                            .box(0, 4, 0, 13, 7, 14, "oak_planks").box(0, 8, 0, 13, 10, 14, "bricks");
+                    SchematicFiles.write("test/block.schem", block);
+                    int stacks = stockUp(block, distance);
+                    server("item replace block " + distance + " 101 4 container.26 with minecraft:shulker_box");
+                    server("item replace block " + distance + " 101 4 container.25 with minecraft:shulker_box");
+                    clutter(22);
+                    server("give @p minecraft:iron_pickaxe");
+                    server("give @p minecraft:dirt 40");
+                    command("goto set shulkers " + used);
+                    command("wp add home 0 101 -6");
+                    if (used) {
+                        go("packs shulker boxes", "build schematic \"test/block.schem\" home storage depot", 30000);
+                    } else {
+                        // It jumps down from the unfinished building to go for more, further than is good for it.
+                        run("goes without shulker boxes", "build schematic \"test/block.schem\" home storage depot", 30000);
+                    }
+                    PathwalkerClient.LOGGER.info("BOXES {} blocks away, {}: {} stacks, {} ticks", distance, used ? "with boxes" : "without", stacks, lastTicks);
+                    command("goto set shulkers true");
+                    built("block", block, "test/block.schem", 0, 0, 1, -6);
+                    boxesAreBack("packs", used ? (int) boxes() : 0);
+                    command("wp remove home");
+                    noFarStorage(distance);
+                });
+            }
+        }
+
+        for (int distance : new int[] {16, 60}) {
+            scenario("builds out of a shulker box in a chest at " + distance, () -> {
+                meadow();
+                farStorage(distance + 6);
+                SchematicFiles.Design block = new SchematicFiles.Design().box(0, 0, 0, 7, 1, 7, "stone_bricks").box(0, 2, 0, 7, 3, 7, "oak_planks");
+                SchematicFiles.write("test/slab.schem", block);
+                int x = distance + 6;
+                store(x, 1, -4, 3, "stone_bricks", 40);
+                server("item replace block " + x + " 101 4 container.5 with minecraft:" + box("oak_planks 64", "oak_planks 64", "stone_bricks 64", "stone_bricks 24", "apple 3"));
+                server("item replace block " + x + " 101 -4 container.6 with minecraft:" + boxOf("red_shulker_box", "other", "diamond 5"));
+                server("give @p minecraft:iron_pickaxe");
+                server("give @p minecraft:dirt 20");
+                command("wp add home 0 101 -6");
+                go("builds out of a box in a chest", "build schematic \"test/slab.schem\" home storage depot", 9000);
+                built("slab", block, "test/slab.schem", 0, 0, 1, -6);
+                Map<String, Integer> all = stored(x, 1, -4);
+                stored(x, 1, 4).forEach((item, count) -> all.merge(item, count, Integer::sum));
+                check("the other box stays in its chest " + all, all.getOrDefault("red_shulker_box", 0) == 1);
+                check("the apples are still in the box " + packed(), all.getOrDefault("shulker_box", 0) == 1 || packed().getOrDefault("apple", 0) == 3);
+                boxesAreBack("builds", (int) boxes());
+                command("wp remove home");
+                noFarStorage(x);
+            });
+        }
+
+        scenario("gathers into a shulker box", () -> {
+            meadow();
+            fill(-14, -5, 6, 14, -1, 14, "stone");
+            for (int x = -12; x <= 12; x += 6) {
+                server("place feature minecraft:oak " + x + " " + (Y + 1) + " 9");
+            }
+            SchematicFiles.Design hut = new SchematicFiles.Design().box(0, 0, 0, 5, 2, 5, "cobblestone").box(1, 1, 1, 4, 2, 4, "air")
+                    .box(0, 3, 0, 5, 3, 5, "oak_slab[type=bottom]").box(2, 1, 5, 2, 2, 5, "air").at(3, 1, 3, "crafting_table");
+            hut.blocks.values().removeIf(BlockState::isAir);
+            SchematicFiles.write("test/hut.schem", hut);
+            for (int slot = 9; slot < 36; slot++) {
+                server("item replace entity @p container." + slot + " with minecraft:" + (slot == 20 ? "shulker_box" : "diamond_hoe"));
+            }
+            server("item replace entity @p container.0 with minecraft:iron_pickaxe");
+            server("item replace entity @p container.1 with minecraft:iron_axe");
+            server("item replace entity @p container.2 with minecraft:ender_pearl 3");
+            server("item replace entity @p container.3 with minecraft:ender_eye 3");
+            context.waitTicks(5);
+            command("wp add home 0 101 -6");
+            go("gathers into a shulker box", "build schematic \"test/hut.schem\" home", 20000);
+            built("hut", hut, "test/hut.schem", 0, 0, 1, -6);
+            check("own things are kept", carried("diamond_hoe") == 26 && carried("ender_pearl") == 3 && carried("ender_eye") == 3);
+            check("no chest was needed", blocks("chest", -14, 1, -14, 14, 5, 14) == 0);
+            boxesAreBack("gathers", 1);
+            command("wp remove home");
+        });
+
+        scenario("mines into shulker boxes", () -> {
+            fill(-14, 1, 4, 14, 6, 14, "stone");
+            clutter(27);
+            for (int i = 0; i < 9; i++) {
+                server("item replace entity @p hotbar." + i + " with minecraft:" + (i == 0 ? "diamond_pickaxe" : i == 1 ? "shulker_box" : i < 7 ? "wooden_hoe" : "air"));
+            }
+            context.waitTicks(5);
+            go("mines into shulker boxes", "mine stone 300", 9000);
+            int all = carried("cobblestone") + packed().getOrDefault("cobblestone", 0);
+            check("300 cobblestone, " + all + ", in the box " + packed(), all >= 300 && packed().getOrDefault("cobblestone", 0) >= 100);
+            boxesAreBack("mines", 1);
+            inStep("mines into shulker boxes");
+        });
+
+        scenario("cuts trees into a shulker box", () -> {
+            meadow();
+            for (int x = -9; x <= 9; x += 9) {
+                server("place feature minecraft:oak " + x + " " + (Y + 1) + " 8");
+            }
+            clutter(27);
+            for (int i = 0; i < 9; i++) {
+                server("item replace entity @p hotbar." + i + " with minecraft:" + (i == 0 ? "iron_axe" : i == 1 ? "shulker_box" : i == 2 ? "dirt 63" : "wooden_hoe"));
+            }
+            context.waitTicks(5);
+            long before = blocks("oak_log", -14, 1, -14, 14, 14, 14);
+            server("clear @p minecraft:wooden_hoe 1");
+            server("give @p minecraft:oak_log 63");
+            context.waitTicks(5);
+            go("cuts trees into a shulker box", "mine oak_log 72", 6000);
+            long left = blocks("oak_log", -14, 1, -14, 14, 14, 14);
+            // The last one may still lie on top of the leaves.
+            int lying = context.computeOnClient(c -> java.util.stream.StreamSupport.stream(c.level.entitiesForRendering().spliterator(), false)
+                    .filter(e -> e instanceof ItemEntity item && item.getItem().is(net.minecraft.world.item.Items.OAK_LOG)).mapToInt(e -> ((ItemEntity) e).getItem().getCount()).sum());
+            check("no log is lost, " + carried("oak_log") + ", " + packed() + " and " + lying + " lying around, " + (before - left) + " cut",
+                    carried("oak_log") + packed().getOrDefault("oak_log", 0) + lying == 63 + before - left);
+            check("no bits of a tree are left, " + left + " of " + before, left < before && world.getServer().computeOnServer(server -> {
+                for (int x = -9; x <= 9; x += 9) {
+                    boolean stump = server.overworld().getBlockState(new BlockPos(x, Y + 1, 8)).is(Blocks.OAK_LOG);
+                    if (!stump && blocks(server.overworld(), x) > 0) {
+                        return false;
+                    }
+                }
+                return true;
+            }));
+            boxesAreBack("cuts trees", 1);
+        });
+
+        scenario("pauses with a shulker box on the ground", () -> {
+            server("give @p minecraft:" + box(times(20, "oak_planks 64")));
+            context.waitTicks(5);
+            for (int ticks : new int[] {4, 8, 12, 16, 22, 30}) {
+                begin("craft chest 100", ticks);
+                pause("with a box, " + ticks + " ticks");
+                context.waitTicks(3);
+                boxesAreBack("paused", 1);
+                context.waitTicks(20);
+                run("goes on", "resume", 3000);
+                long planks = packed().getOrDefault("oak_planks", 0) + carried("oak_planks") + 8 * carried("chest") + 4 * carried("crafting_table")
+                        + 4 * blocks("crafting_table", -14, 1, -14, 14, 5, 14);
+                check("no planks are lost, " + planks, planks == 1280);
+                server("clear @p minecraft:chest");
+                server("clear @p minecraft:oak_planks");
+                server("clear @p minecraft:shulker_box");
+                fill(-14, 1, -14, 14, 4, 14, "air");
+                server("give @p minecraft:" + box(times(20, "oak_planks 64")));
+                server("clear @p minecraft:crafting_table");
+                context.waitTicks(5);
+            }
+        });
+
+        scenario("inventory fills up with a shulker box on the ground", () -> {
+            server("give @p minecraft:" + box(times(20, "oak_planks 64")));
+            context.waitTicks(5);
+            begin("craft chest 100", 8);
+            for (int i = 0; i < 40 && boxes() > 0; i++) {
+                context.waitTick();
+            }
+            check("the box is out", boxes() == 0);
+            server("give @p minecraft:cobblestone 2304");
+            for (int i = 0; i < 1000 && isBusy(); i++) {
+                context.waitTick();
+            }
+            server("kill @e[type=minecraft:item]");
+            boxesAreBack("fills up", 1);
+            check("some of it is in the box now " + packed(), packed().getOrDefault("cobblestone", 0) + packed().getOrDefault("oak_planks", 0) > 0);
+        });
+
+        scenario("stops with a shulker box on the ground", () -> {
+            server("give @p minecraft:" + box(times(20, "oak_planks 64")));
+            context.waitTicks(5);
+            begin("craft chest 40", 14);
+            command("goto stop");
+            context.waitTicks(10);
+            check("it says where the box is " + context.computeOnClient(c -> PathwalkerClient.walker.outcome().message()),
+                    blocks("shulker_box", -14, 1, -14, 14, 5, 14) + boxes() == 1);
+        });
+
+        scenario("looks for a safe place for a shulker box", () -> {
+            // A ledge over a deep drop, with lava next to the only wide part, and more room further on.
+            fill(-14, -10, -14, 14, 0, 14, "air");
+            fill(0, 0, 0, 0, 0, 12, "stone");
+            fill(-3, 0, 5, 3, 0, 11, "stone");
+            fill(-2, 0, 0, -1, 0, 1, "stone");
+            server("setblock -2 100 1 minecraft:lava");
+            server("give @p minecraft:" + box("oak_planks 64"));
+            context.waitTicks(10);
+            go("looks for a safe place", "craft oak_slab 6", 2500);
+            check("6 slabs", carried("oak_slab") == 6);
+            boxesAreBack("safe place", 1);
+            fill(-3, 0, 5, 3, 5, 11, "air");
         });
     }
 

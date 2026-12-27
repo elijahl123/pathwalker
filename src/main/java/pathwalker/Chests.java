@@ -8,14 +8,19 @@ import java.util.Set;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.inventory.ContainerScreen;
+import net.minecraft.client.gui.screens.inventory.ShulkerBoxScreen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.monster.Shulker;
+import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ChestMenu;
+import net.minecraft.world.inventory.ShulkerBoxMenu;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.BarrelBlock;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.ShulkerBoxBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.level.chunk.LevelChunk;
@@ -24,7 +29,7 @@ import pathwalker.core.Cell;
 import pathwalker.core.Goal;
 import pathwalker.core.Pos;
 
-/** Finds the chests and barrels around a waypoint, gets the player to them and opens them. */
+/** Finds the chests, barrels and shulker boxes around a waypoint, gets the player to them and opens them. */
 final class Chests {
     /** How far above and below the waypoint to look, so that chests in a cave far below a house don't count. */
     static final int HEIGHT = 20;
@@ -38,8 +43,10 @@ final class Chests {
     private static final double CENTERED = 0.06;
     private static final int REACH = 5;
     private static final int CLOSE = 8;
+    /** How far the lid of a shulker box goes up. */
+    private static final float LID = 0.5F;
 
-    /** A chest, both halves of a large one, or a barrel. */
+    /** A chest, both halves of a large one, a barrel, or a shulker box that was put down. */
     record Chest(List<BlockPos> halves) {
         int size() {
             return halves.size() * ROWS * ROW;
@@ -56,6 +63,16 @@ final class Chests {
 
         boolean isBarrel(Level level) {
             return Chests.isBarrel(level.getBlockState(halves.get(0)));
+        }
+
+        /** Whether it is a shulker box, which doesn't take others of its kind. */
+        boolean isBox(Level level) {
+            return Boxes.isBox(level.getBlockState(halves.get(0)));
+        }
+
+        /** What to call it: "chest", "barrel" or "shulker box". */
+        String kind(Level level) {
+            return isBox(level) ? "shulker box" : isBarrel(level) ? "barrel" : "chest";
         }
     }
 
@@ -85,7 +102,7 @@ final class Chests {
         this.walker = walker;
     }
 
-    /** All chests and barrels in the protected area of a waypoint, as far as it is loaded, from the top down and row by row. */
+    /** All chests, barrels and shulker boxes in the protected area of a waypoint, as far as it is loaded, from the top down and row by row. */
     static List<Chest> find(ClientLevel level, LocalPlayer player, Waypoints.Waypoint area) {
         List<Chest> chests = new ArrayList<>();
         Set<BlockPos> seen = new HashSet<>();
@@ -119,26 +136,41 @@ final class Chests {
         return state.getBlock() instanceof BarrelBlock;
     }
 
-    /** Whether the player may keep things in it that the mod can use: a chest or a barrel. */
+    /** Whether the player may keep things in it that the mod can use: a chest, a barrel or a shulker box. */
     static boolean isStorage(BlockState state) {
-        return isChest(state) || isBarrel(state);
+        return isChest(state) || isBarrel(state) || Boxes.isBox(state);
     }
 
     /** How many there are, such as "2 chests and 1 barrel". */
     static String count(Level level, Collection<Chest> all) {
-        int barrels = (int) all.stream().filter(chest -> chest.isBarrel(level)).count(), chests = all.size() - barrels;
-        String some = barrels + (barrels == 1 ? " barrel" : " barrels");
-        return chests == 0 && barrels > 0 ? some : chests + (chests == 1 ? " chest" : " chests") + (barrels == 0 ? "" : " and " + some);
+        int barrels = (int) all.stream().filter(chest -> chest.isBarrel(level)).count();
+        int boxes = (int) all.stream().filter(chest -> chest.isBox(level)).count(), chests = all.size() - barrels - boxes;
+        List<String> parts = new ArrayList<>();
+        if (chests > 0 || all.isEmpty()) {
+            parts.add(chests + (chests == 1 ? " chest" : " chests"));
+        }
+        if (barrels > 0) {
+            parts.add(barrels + (barrels == 1 ? " barrel" : " barrels"));
+        }
+        if (boxes > 0) {
+            parts.add(boxes + (boxes == 1 ? " shulker box" : " shulker boxes"));
+        }
+        return parts.size() < 3 ? String.join(" and ", parts) : parts.get(0) + ", " + parts.get(1) + " and " + parts.get(2);
     }
 
-    /** Whether something on top keeps it shut. A barrel opens all the same. */
+    /** Whether something on top keeps it shut, or where the lid of a shulker box goes. A barrel opens all the same. */
     private static boolean isBlocked(Level level, BlockPos pos) {
-        return isChest(level.getBlockState(pos)) && ChestBlock.isChestBlockedAt(level, pos);
+        BlockState state = level.getBlockState(pos);
+        if (Boxes.isBox(state)) {
+            // The game asks the same before it opens one.
+            return !level.noCollision(Shulker.getProgressDeltaAabb(1, state.getValue(ShulkerBoxBlock.FACING), 0, LID, Vec3.atBottomCenterOf(pos)).deflate(1e-6));
+        }
+        return isChest(state) && ChestBlock.isChestBlockedAt(level, pos);
     }
 
     /** The other half of a large chest, or the block itself. */
     private static BlockPos otherHalf(BlockPos pos, BlockState state) {
-        return isBarrel(state) || state.getValue(ChestBlock.TYPE) == ChestType.SINGLE ? pos : ChestBlock.getConnectedBlockPos(pos, state);
+        return !isChest(state) || state.getValue(ChestBlock.TYPE) == ChestType.SINGLE ? pos : ChestBlock.getConnectedBlockPos(pos, state);
     }
 
     /** Whether the other half of a large chest can be seen from here too. */
@@ -160,12 +192,17 @@ final class Chests {
     }
 
     boolean isUsing(Screen screen) {
-        return (open || opening) && screen instanceof ContainerScreen;
+        return (open || opening) && (screen instanceof ContainerScreen || screen instanceof ShulkerBoxScreen);
     }
 
     /** The menu of the chest that is open, or null. */
-    ChestMenu menu(LocalPlayer player) {
-        return open && player.containerMenu instanceof ChestMenu menu ? menu : null;
+    AbstractContainerMenu menu(LocalPlayer player) {
+        return open && isMenu(player.containerMenu) ? player.containerMenu : null;
+    }
+
+    /** Whether it is the menu of a chest, a barrel or a shulker box. */
+    static boolean isMenu(AbstractContainerMenu menu) {
+        return menu instanceof ChestMenu || menu instanceof ShulkerBoxMenu;
     }
 
     void failed() {
@@ -183,7 +220,7 @@ final class Chests {
 
     void close() {
         LocalPlayer player = Minecraft.getInstance().player;
-        if (open && player != null && player.containerMenu instanceof ChestMenu) {
+        if (open && player != null && isMenu(player.containerMenu)) {
             player.closeContainer();
         }
         open = false;
@@ -202,7 +239,7 @@ final class Chests {
             badStands.clear();
             pause = PAUSE_TICKS;
         }
-        if (open && !(player.containerMenu instanceof ChestMenu)) {
+        if (open && !isMenu(player.containerMenu)) {
             close();
             return Result.CLOSED;
         }
@@ -247,12 +284,12 @@ final class Chests {
 
     private Result waitForMenu(LocalPlayer player, Chest chest) {
         // It has a number from the moment that the server has sent what is inside. Until then it looks empty.
-        if (player.containerMenu instanceof ChestMenu menu && menu.getStateId() != 0) {
+        if (isMenu(player.containerMenu) && player.containerMenu.getStateId() != 0) {
             opening = false;
             open = true;
             pause = PAUSE_TICKS;
             // Some servers show a menu of their own instead of what is in the chest.
-            return menu.getRowCount() * ROW == chest.size() ? Result.BUSY : fail();
+            return ChestJob.size(player.containerMenu) == chest.size() ? Result.BUSY : fail();
         }
         return --timer > 0 ? Result.BUSY : fail();
     }
@@ -273,7 +310,7 @@ final class Chests {
         }
         travelled = true;
         centering = 0;
-        walker.travel(client, new Target.Spot(chest.isBarrel(player.level()) ? "a barrel" : "a chest", new Goal.AnyOf(stands)));
+        walker.travel(client, new Target.Spot("a " + chest.kind(player.level()), new Goal.AnyOf(stands)));
         return Result.BUSY;
     }
 

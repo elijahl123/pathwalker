@@ -34,7 +34,7 @@ record Site(String block, BlockPos at, String name, Waypoints.Waypoint area) {
 
     /** What the player calls it. */
     String kind() {
-        return block.isEmpty() ? "block" : block.equals(STORAGE) ? "chest or barrel" : block.replaceFirst("^#?[a-z0-9_.-]+:", "").replace('_', ' ');
+        return block.isEmpty() ? "block" : block.equals(STORAGE) ? "chest, barrel or shulker box" : block.replaceFirst("^#?[a-z0-9_.-]+:", "").replace('_', ' ');
     }
 
     /** The same with where it is. */

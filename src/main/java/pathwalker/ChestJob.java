@@ -12,9 +12,11 @@ import java.util.Set;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.ChestMenu;
 import net.minecraft.world.inventory.ContainerInput;
 import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import pathwalker.Chests.Chest;
 
@@ -28,9 +30,12 @@ abstract class ChestJob implements Job {
     /** Items that go on the same stack. */
     static final class Kind {
         final ItemStack stack;
+        /** Next to what it belongs: the same item, or for a shulker box that isn't empty what there is most of in it. */
+        final Item place;
 
         Kind(ItemStack stack) {
             this.stack = stack.copy();
+            this.place = Boxes.isBox(stack) ? Boxes.mostly(stack) : stack.getItem();
         }
 
         int most() {
@@ -72,11 +77,16 @@ abstract class ChestJob implements Job {
         this.access = new Chests(walker);
     }
 
+    /** Closes the chest that is open, to do something other than going to the next one. */
+    void leave() {
+        access.close();
+    }
+
     /** Chooses {@link #current}, or ends the job. Called while no chest is being used. */
     abstract void choose(Minecraft client, LocalPlayer player);
 
     /** Does one thing in the open chest, and sets {@link #current} to null when there is nothing left to do in it. */
-    abstract void tend(Minecraft client, LocalPlayer player, ChestMenu menu);
+    abstract void tend(Minecraft client, LocalPlayer player, AbstractContainerMenu menu);
 
     @Override
     public void work(Minecraft client, LocalPlayer player) {
@@ -98,7 +108,7 @@ abstract class ChestJob implements Job {
                 closed.add(current);
                 current = null;
             }
-            case CLOSED -> walker.handOver(client, "Stopped because the chest or barrel was closed.");
+            case CLOSED -> walker.handOver(client, "Stopped because the " + word(client) + " was closed.");
         }
     }
 
@@ -113,7 +123,7 @@ abstract class ChestJob implements Job {
         }
         chests.addAll(Chests.find(client.level, player, area));
         if (chests.isEmpty()) {
-            walker.stop(client, problem != null ? problem : "There are no chests or barrels in the protected area around " + name + ".");
+            walker.stop(client, problem != null ? problem : "There are no chests, barrels or shulker boxes in the protected area around " + name + ".");
             return;
         }
         for (Chest chest : chests) {
@@ -190,8 +200,17 @@ abstract class ChestJob implements Job {
     }
 
     /** The menu of the chest that is open, or null. */
-    protected ChestMenu menu(LocalPlayer player) {
+    protected AbstractContainerMenu menu(LocalPlayer player) {
         return access.menu(player);
+    }
+
+    private String word(Minecraft client) {
+        return current == null || client.level == null ? "chest" : current.kind(client.level);
+    }
+
+    /** Whether something may go into a chest at all. A shulker box doesn't take another. */
+    protected static boolean takes(Chest chest, ItemStack stack) {
+        return stack.getItem().canFitInsideContainerItems() || !chest.isBox(Minecraft.getInstance().level);
     }
 
     protected Chest nearest(LocalPlayer player, Collection<Chest> among) {
@@ -200,31 +219,31 @@ abstract class ChestJob implements Job {
 
     /** Adds a word about the chests that were left out. */
     protected String closedNote() {
-        return closed.isEmpty() ? "" : closed.size() == 1 ? " I couldn't get to or open 1 chest or barrel."
-                : " I couldn't get to or open " + closed.size() + " chests or barrels.";
+        return closed.isEmpty() ? "" : closed.size() == 1 ? " I couldn't get to or open 1 of the chests."
+                : " I couldn't get to or open " + closed.size() + " of the chests.";
     }
 
     // Slots
 
-    static int size(ChestMenu menu) {
-        return menu.getRowCount() * 9;
+    static int size(AbstractContainerMenu menu) {
+        return menu instanceof ChestMenu chest ? chest.getRowCount() * 9 : Boxes.SLOTS;
     }
 
-    static List<ItemStack> contents(ChestMenu menu) {
+    static List<ItemStack> contents(AbstractContainerMenu menu) {
         return menu.slots.subList(0, size(menu)).stream().map(slot -> slot.getItem().copy()).toList();
     }
 
     /** The slot of the menu that shows this place in the player's inventory. */
-    static Slot slotOf(LocalPlayer player, ChestMenu menu, int inventorySlot) {
+    static Slot slotOf(LocalPlayer player, AbstractContainerMenu menu, int inventorySlot) {
         return menu.slots.stream().filter(slot -> slot.container == player.getInventory()
                 && slot.getContainerSlot() == inventorySlot).findFirst().orElseThrow();
     }
 
-    static void pickUp(Minecraft client, LocalPlayer player, ChestMenu menu, int slot) {
+    static void pickUp(Minecraft client, LocalPlayer player, AbstractContainerMenu menu, int slot) {
         CraftingJob.click(client, player, menu, slot, 0, ContainerInput.PICKUP);
     }
 
-    static void sendOver(Minecraft client, LocalPlayer player, ChestMenu menu, int slot) {
+    static void sendOver(Minecraft client, LocalPlayer player, AbstractContainerMenu menu, int slot) {
         CraftingJob.click(client, player, menu, slot, 0, ContainerInput.QUICK_MOVE);
     }
 

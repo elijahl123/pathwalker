@@ -16,8 +16,9 @@ import pathwalker.core.Goal;
 import pathwalker.core.Pos;
 
 /**
- * Crafts an item with what is in the chests around a waypoint. What isn't there either is gathered in the same way as
- * without chests. Goes back and forth when the materials don't all fit in the inventory.
+ * Crafts an item with what is in the chests around a waypoint and in the shulker boxes that the player carries. What
+ * isn't there either is gathered in the same way as without them. Goes back and forth when the materials don't all fit
+ * in the inventory.
  */
 final class StockedCraftJob implements Job {
     /** Lets the server send what is in the area. */
@@ -34,6 +35,7 @@ final class StockedCraftJob implements Job {
     private final Item item;
     private final int amount;
     private final String name;
+    /** Null to use only the shulker boxes. */
     private final Waypoints.Waypoint waypoint;
     private final Depot depot;
     private SupplyJob part;
@@ -62,7 +64,12 @@ final class StockedCraftJob implements Job {
         this.amount = amount;
         this.name = name;
         this.waypoint = waypoint;
-        this.depot = new Depot(walker);
+        this.depot = new Depot(walker, config);
+    }
+
+    /** Where it looks for materials, such as "in the chests around home". */
+    private String place() {
+        return waypoint == null ? "in your shulker boxes" : "in the chests around " + name;
     }
 
     /** What to go on with once this is crafted, for a command that asks for several things. */
@@ -159,7 +166,7 @@ final class StockedCraftJob implements Job {
         if (depot.isBusy()) {
             walker.stay(client, player);
             if (!depot.work(client, player)) {
-                walker.handOver(client, "Stopped because the chest or barrel was closed.");
+                walker.handOver(client, "Stopped because the " + depot.using() + " was closed.");
             }
             return;
         }
@@ -202,14 +209,14 @@ final class StockedCraftJob implements Job {
 
     /** Returns what was taken out and not used, since whole stacks are taken. False when that is done. */
     private boolean putBack(LocalPlayer player) {
-        if (puttingBack || taken.isEmpty() || !waypoint.protects(player.getBlockX(), player.getBlockZ())
+        if (puttingBack || waypoint == null || taken.isEmpty() && depot.borrowed(player) == 0 || !waypoint.protects(player.getBlockX(), player.getBlockZ())
                 && Math.hypot(player.getX() - waypoint.x(), player.getZ() - waypoint.z()) > CLOSE_BY) {
             return false;
         }
         puttingBack = true;
         IntPredicate spare = slot -> {
             ItemStack stack = player.getInventory().getItem(slot);
-            return CraftingJob.isPlain(stack) && taken.contains(stack.getItem()) && CraftingJob.carried(player).get(stack.getItem())
+            return depot.isBorrowed(stack) || CraftingJob.isPlain(stack) && taken.contains(stack.getItem()) && CraftingJob.carried(player).get(stack.getItem())
                     - stack.getCount() >= atStart.getOrDefault(stack.getItem(), 0);
         };
         if (!depot.canPut(player, spare)) {
@@ -225,6 +232,10 @@ final class StockedCraftJob implements Job {
 
     /** Goes to the waypoint and then sees what is in the chests, until there is enough. */
     private void look(Minecraft client, LocalPlayer player) {
+        if (waypoint == null) {
+            looked = true;
+            return;
+        }
         if (!isThere(player, waypoint)) {
             depot.addFound(PathwalkerClient.stock.chests(client, waypoint));
             if (depot.hasFound() && depot.unknown() == 0) {
@@ -276,22 +287,23 @@ final class StockedCraftJob implements Job {
         if (!checked) {
             checked = true;
             if (depot.closed() > 0) {
-                Walker.say(client, "I couldn't open " + depot.closed() + (depot.closed() == 1 ? " chest or barrel." : " chests or barrels."));
+                Walker.say(client, "I couldn't open " + depot.closed() + " of the chests.");
             }
             if (way.problem() == null && !way.gather().isEmpty()) {
-                Walker.say(client, "The chests around " + name + " don't have everything. I'll get the rest: "
+                Walker.say(client, (waypoint == null ? "Your shulker boxes don't have everything." : "The chests around " + name + " don't have everything.") + " I'll get the rest: "
                         + SupplyJob.list(way.gather()) + ".");
             }
         }
         if (way.problem() != null) {
-            stop(client, way.problem() + " It isn't in the chests around " + name + " either.");
+            stop(client, way.problem() + " It isn't " + place() + " either.");
             return;
         }
         if (player.getAbilities().instabuild && !way.gather().isEmpty()) {
             stop(client, "In creative mode I don't gather the rest.");
             return;
         }
-        int room = Math.max(1, freeSlots(player) - 1);
+        // Room for a shulker box, and to take something out of it.
+        int room = Math.max(1, freeSlots(player) - (depot.hasBoxes(player) ? 3 : 1));
         while (count > 1 && slots(way.take()) > room) {
             count = (count + 1) / 2;
             way = supply(count).withStock(player, stock);
@@ -300,7 +312,7 @@ final class StockedCraftJob implements Job {
         if (way.take().isEmpty()) {
             return;
         }
-        Status.step(client, "Taking " + SupplyJob.list(way.take()) + " out of the chests");
+        Status.step(client, "Taking " + SupplyJob.list(way.take()) + (waypoint == null ? " out of a shulker box" : " out of the chests"));
         Map<Item, Integer> carried = CraftingJob.carried(player);
         taking = new LinkedHashMap<>(way.take());
         taking.replaceAll((i, more) -> more + carried.getOrDefault(i, 0));

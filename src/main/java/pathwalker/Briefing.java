@@ -191,11 +191,13 @@ final class Briefing {
                 place.addProperty("blocks_away", Math.round(Math.hypot(waypoint.x() - player.getX(), waypoint.z() - player.getZ())));
                 place.addProperty("chests_can_be_used", waypoint.isProtecting());
                 if (waypoint.isProtecting()) {
-                    int unseen = stock.unseen(client, waypoint), known = stock.chests(client, waypoint).size();
+                    // Shulker boxes are left out, since the player was only told that the chests and barrels are sent.
+                    List<Chests.Chest> chests = stock.withoutBoxes(stock.chests(client, waypoint));
+                    int unseen = stock.unseen(chests), known = chests.size();
                     place.addProperty("chests_seen", known - unseen);
                     place.addProperty("chests_not_seen", known == 0 ? "unknown" : String.valueOf(unseen));
                     JsonObject contents = new JsonObject();
-                    stock.items(client, waypoint).entrySet().stream().sorted(Map.Entry.<Item, Integer>comparingByValue().reversed()).limit(MAX_KINDS)
+                    stock.items(chests).entrySet().stream().sorted(Map.Entry.<Item, Integer>comparingByValue().reversed()).limit(MAX_KINDS)
                             .forEach(e -> contents.addProperty(id(e.getKey()), e.getValue()));
                     place.add("in_chests", contents);
                 }

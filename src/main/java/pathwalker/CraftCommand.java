@@ -224,6 +224,10 @@ final class CraftCommand {
         if (order.waypoint != null) {
             return craftFrom(context, order, recipes, what);
         }
+        if (areBoxesOfUse(player, order, recipes)) {
+            walker.start(source.getClient(), stocked(recipes, new ArrayList<>(order.wants.entrySet()), 0, null, null));
+            return tell(source, "Crafting " + what + " with what you carry, also in your shulker boxes. Use /craft stop to take back control.");
+        }
         List<SupplyPlanner.Want<Item>> wants = order.wants.entrySet().stream().map(e -> new SupplyPlanner.Want<>(e.getKey(), e.getValue())).toList();
         SupplyJob job = new SupplyJob(walker, config, waypoints, recipes, wants).called(order.label);
         String problem = job.problem(player);
@@ -234,6 +238,16 @@ final class CraftCommand {
         walker.start(source.getClient(), job);
         return tell(source, "Crafting " + what
                 + (shopping.isEmpty() ? "" : ". I'm getting what is missing first: " + shopping) + ". Use /craft stop to take back control.");
+    }
+
+    /** Whether some of what it takes is in the shulker boxes that the player carries, and nowhere else at hand. */
+    private boolean areBoxesOfUse(LocalPlayer player, Order order, Recipes recipes) {
+        Map<Item, Integer> packed = new Depot(walker, config).packed();
+        return order.wants.entrySet().stream().anyMatch(want -> {
+            Map<Item, Integer> stock = new LinkedHashMap<>(packed);
+            stock.remove(want.getKey());
+            return !stock.isEmpty() && !new SupplyJob(walker, config, waypoints, recipes, want.getKey(), want.getValue()).withStock(player, stock).take().isEmpty();
+        });
     }
 
     /** Crafts with what is in the chests around a waypoint as well, one kind of item after another. */

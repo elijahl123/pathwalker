@@ -25,6 +25,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.HoverEvent;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
 import net.minecraft.network.protocol.game.ServerboundPunchPacket;
@@ -35,6 +36,7 @@ import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
@@ -47,6 +49,8 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import pathwalker.core.Cell;
 import pathwalker.core.Goal;
 import pathwalker.core.Leap;
@@ -74,6 +78,7 @@ final class Walker {
     private static final int CLOSE_NODES = 30_000;
     /** With fewer positions than this within reach the player is stuck. */
     private static final int ISLAND = 500;
+    private static final long ISLAND_NANOS = 20_000_000;
     /** How many blocks deeper to fall then, and how much health that takes to try. */
     private static final int DEEPER = 3;
     private static final float HEALTHY = 14;
@@ -1144,8 +1149,16 @@ final class Walker {
 
     /** Whether there are only a few places to go to, such as on top of a pillar, and a deeper fall would do little harm. */
     private boolean isStranded(LocalPlayer player) {
-        return skills.mount() == null && search.status() == Search.Status.NO_PATH && !search.sawUnloaded() && search.expanded() < ISLAND
-                && skills.maxFall() <= config.maxFall && player.getHealth() >= HEALTHY && !(target instanceof Target.Perch);
+        return skills.mount() == null && search.status() == Search.Status.NO_PATH && !search.sawUnloaded()
+                && skills.maxFall() <= config.maxFall && player.getHealth() >= HEALTHY && !(target instanceof Target.Perch)
+                && (search.expanded() < ISLAND || skills.blocks() > 0 && isIsland(player));
+    }
+
+    /** Whether there are only a few places to go to without placing blocks. With them it looks at many more in the air around. */
+    private boolean isIsland(LocalPlayer player) {
+        Skills walking = new Skills(skills.maxFall(), skills.bucket(), skills.parkour(), skills.maxSubmerged(), skills.refused(), 0, skills.boat());
+        Search around = new Search(new SearchWorld(view), startOf(player, view, skills), goal, walking, ISLAND, 1);
+        return around.advance(ISLAND_NANOS) == Search.Status.NO_PATH && !around.sawUnloaded();
     }
 
     private Skills skills(LocalPlayer player, Target target) {
@@ -1862,6 +1875,10 @@ final class Walker {
                 // Brushing against a wall at the side is no reason to jump: on a brink that would lead over the edge.
                 jump = water ? player.getY() < to.y() + 0.3 : ground && player.horizontalCollision
                         && idleTicks > (view.now(to.x(), to.y() - 1, to.z()).soft() ? FIELD_BLOCKED_TICKS : BLOCKED_TICKS);
+                if (!water && !ground && player.onClimbable()) {
+                    // From one vine to the next, or off the top of it. Letting go would mean sliding down on the way.
+                    jump = player.getY() < to.y() + 0.2;
+                }
                 careful = !water && !ground && isBrinkAhead(player);
                 if (water) {
                     if (isLow(from, to)) {
@@ -2229,7 +2246,7 @@ final class Walker {
         if (job != null && job.site() != null) {
             areas.add(job.site());
         }
-        return new WorldView(player, config, areas, job == null ? null : job.zone(), keep);
+        return new WorldView(player, config, areas, job == null ? null : job.zone(), keep).withoutVines(job != null && job.isFelling());
     }
 
     /** Whether the water is deep enough for the player's head to be under when standing on the ground. */
@@ -2367,19 +2384,63 @@ final class Walker {
                 continue;
             }
             if (hit.getBlockPos().equals(pos)) {
-                return hit;
+                if (!clearing || isHitFacing(player, eye, hit, range)) {
+                    return hit;
+                }
+                continue;
             }
-            BlockState other = level.getBlockState(hit.getBlockPos());
-            // Grass and flowers, and also carpets, rails and signs, which take only a moment.
-            float hardness = other.getDestroySpeed(level, hit.getBlockPos());
-            // Scaffolding does as well, but the player may be standing on it.
-            if (clearing && plant == null && !other.is(Blocks.SCAFFOLDING) && hardness >= 0 && hardness <= 1
-                    && (other.getCollisionShape(level, hit.getBlockPos()).isEmpty()
-                    || view.now(hit.getBlockPos().getX(), hit.getBlockPos().getY(), hit.getBlockPos().getZ()).passable()) && !view.isProtected(other, hit.getBlockPos())) {
+            // Clearing the way is only worth it when the block itself can be broken from here after that.
+            if (clearing && plant == null && isClearable(level, hit.getBlockPos(), state) && isHitFacing(player, eye, hit, range)
+                    && level.clip(new Cleared(eye, end, player, level, state)) instanceof BlockHitResult behind
+                    && behind.getType() == HitResult.Type.BLOCK && behind.getBlockPos().equals(pos)) {
                 plant = hit;
             }
         }
         return plant;
+    }
+
+    /**
+     * Grass and flowers, and also carpets, rails and signs, which take only a moment.
+     *
+     * @param behind the block to get at, since leaves are only cleared away for the wood of a tree
+     */
+    private boolean isClearable(Level level, BlockPos pos, BlockState behind) {
+        BlockState state = level.getBlockState(pos);
+        float hardness = state.getDestroySpeed(level, pos);
+        // Scaffolding does as well, but the player may be standing on it.
+        return !state.is(Blocks.SCAFFOLDING) && hardness >= 0 && hardness <= 1
+                && (state.getCollisionShape(level, pos).isEmpty() || view.now(pos.getX(), pos.getY(), pos.getZ()).passable()
+                || behind.is(BlockTags.LOGS) && Target.Block.isGrownLeaf(state))
+                && !view.isProtected(state, pos);
+    }
+
+    /**
+     * Whether the game finds the same block when the player turns to this point. It works with rounded angles, so that
+     * a point close to an edge or at the end of the reach can be missed.
+     */
+    private static boolean isHitFacing(LocalPlayer player, Vec3 eye, BlockHitResult hit, double range) {
+        float[] a = angles(eye, hit.getLocation());
+        Vec3 end = eye.add(net.minecraft.world.entity.Entity.calculateViewVector(a[1], a[0]).scale(range));
+        BlockHitResult now = player.level().clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+        return now.getType() == HitResult.Type.BLOCK && now.getBlockPos().equals(hit.getBlockPos());
+    }
+
+    /** Looks through everything that can be cleared out of the way. */
+    private final class Cleared extends ClipContext {
+        private final Level level;
+        private final BlockState behind;
+
+        Cleared(Vec3 from, Vec3 to, LocalPlayer player, Level level, BlockState behind) {
+            super(from, to, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player);
+            this.level = level;
+            this.behind = behind;
+        }
+
+        @Override
+        public VoxelShape getBlockShape(BlockState state, BlockGetter getter, BlockPos pos) {
+            VoxelShape shape = super.getBlockShape(state, getter, pos);
+            return shape.isEmpty() || isClearable(level, pos, behind) ? Shapes.empty() : shape;
+        }
     }
 
     static float[] angles(Vec3 eye, Vec3 point) {

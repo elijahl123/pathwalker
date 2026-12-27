@@ -230,7 +230,8 @@ final class Runner {
         for (int i = index + 1; i < run.last(); i++) {
             lowest = Math.min(lowest, steps.get(i).pos().y());
         }
-        if (ready && jumpWait == 0) {
+        // From right beside the end a jump leads past it, and the next one back again. Under low leaves even a short one does.
+        if (ready && jumpWait == 0 && (!stop || left > 1)) {
             Motion m = new Motion(player);
             m.tick(1, true, dx, dz);
             if (m.fly(99, 1, dx, dz, Math.max(lowest, player.getY() - Math.max(0, skills.maxFall() - JUMP_HEIGHT))) && !m.bumped()

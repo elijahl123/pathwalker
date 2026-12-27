@@ -53,6 +53,10 @@ final class Storage {
         return name;
     }
 
+    Waypoints.Waypoint place() {
+        return waypoint;
+    }
+
     /** Whether the player has been there, or could not get there. */
     boolean isDone() {
         return done;

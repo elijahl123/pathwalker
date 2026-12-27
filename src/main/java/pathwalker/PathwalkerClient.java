@@ -39,7 +39,7 @@ public final class PathwalkerClient implements ClientModInitializer {
                     HuntCommand.register(dispatcher, config, walker, waypoints);
                     FishCommand.register(dispatcher, config, walker, waypoints);
                     FarmCommand.register(dispatcher, config, walker, waypoints);
-                    ChestCommands.register(dispatcher, walker, waypoints);
+                    ChestCommands.register(dispatcher, config, walker, waypoints);
                     GuardCommand.register(dispatcher, config);
                     ExposeCommand.register(dispatcher, exposer);
                     ProcedureCommand.register(dispatcher, config, procedure);

@@ -50,6 +50,31 @@ public final class ChestPlan {
         return chests;
     }
 
+    /**
+     * The same where some things don't go into every chest. Those are given their place first.
+     *
+     * @param open  which of the chests they go into
+     * @param picky the groups of those things
+     */
+    public static <K> List<Map<K, Integer>> divide(List<Integer> sizes, List<Boolean> open, List<List<Need<K>>> picky, List<List<Need<K>>> groups) {
+        if (picky.isEmpty()) {
+            return divide(sizes, groups);
+        }
+        List<Integer> some = new ArrayList<>(), left = new ArrayList<>();
+        for (int i = 0; i < sizes.size(); i++) {
+            some.add(open.get(i) ? sizes.get(i) : 0);
+        }
+        List<Map<K, Integer>> chests = divide(some, picky);
+        for (int i = 0; i < sizes.size(); i++) {
+            left.add(sizes.get(i) - chests.get(i).values().stream().mapToInt(Integer::intValue).sum());
+        }
+        List<Map<K, Integer>> others = divide(left, groups);
+        for (int i = 0; i < sizes.size(); i++) {
+            others.get(i).forEach(chests.get(i)::put);
+        }
+        return chests;
+    }
+
     private static <K> int slots(List<Need<K>> group) {
         return group.stream().mapToInt(Need::slots).sum();
     }

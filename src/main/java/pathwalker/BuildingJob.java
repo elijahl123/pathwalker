@@ -134,7 +134,7 @@ final class BuildingJob implements Job {
         this.house = house;
         this.storage = storage;
         this.stocked = storage == null;
-        this.depot = new Depot(walker);
+        this.depot = new Depot(walker, config);
         this.pickup = new Pickup(walker);
         this.site = new Waypoints.Waypoint(waypoint.dimension(), waypoint.x(), waypoint.y(), waypoint.z(),
                 House.RADIUS, House.RADIUS);
@@ -323,7 +323,7 @@ final class BuildingJob implements Job {
         if (depot.isBusy()) {
             walker.stay(client, player);
             if (!depot.work(client, player)) {
-                stop(client, "The chest or barrel was closed.");
+                stop(client, "The " + depot.using() + " was closed.");
             }
             return;
         }
@@ -434,7 +434,7 @@ final class BuildingJob implements Job {
                     depot.addStorage(storage.chests());
                     bench = storage.workshop().tables().stream().min(Comparator.comparingDouble(p -> p.distSqr(player.blockPosition()))).orElse(null);
                     if (storage.chests().isEmpty()) {
-                        Walker.say(client, "There are no chests or barrels around " + storage.name() + ".", ChatFormatting.YELLOW);
+                        Walker.say(client, "There are no chests, barrels or shulker boxes around " + storage.name() + ".", ChatFormatting.YELLOW);
                     } else {
                         Status.step(client, "Looking for materials in the chests around " + storage.name());
                     }

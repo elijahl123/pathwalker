@@ -12,16 +12,18 @@ import net.minecraft.commands.arguments.StringArgument;
 
 /** The /putaway and /sortchests commands. */
 final class ChestCommands {
+    private final Config config;
     private final Walker walker;
     private final Waypoints waypoints;
 
-    private ChestCommands(Walker walker, Waypoints waypoints) {
+    private ChestCommands(Config config, Walker walker, Waypoints waypoints) {
+        this.config = config;
         this.walker = walker;
         this.waypoints = waypoints;
     }
 
-    static void register(CommandDispatcher<FabricClientCommandSource> dispatcher, Walker walker, Waypoints waypoints) {
-        ChestCommands commands = new ChestCommands(walker, waypoints);
+    static void register(CommandDispatcher<FabricClientCommandSource> dispatcher, Config config, Walker walker, Waypoints waypoints) {
+        ChestCommands commands = new ChestCommands(config, walker, waypoints);
         dispatcher.register(literal("putaway")
                 .then(literal("stop").executes(c -> GotoCommand.stop(c, walker)))
                 .then(WaypointCommand.name(waypoints).executes(commands::putAway)));
@@ -40,8 +42,8 @@ final class ChestCommands {
             return tell(source, "There is nothing to put away. What is in your hotbar stays with you.");
         }
         String name = StringArgument.getString(context, "name");
-        walker.start(source.getClient(), new PutAwayJob(walker, name, waypoint));
-        return tell(source, "Putting everything but your hotbar into the chests and barrels around " + name
+        walker.start(source.getClient(), new PutAwayJob(walker, config, name, waypoint));
+        return tell(source, "Putting everything but your hotbar into the chests around " + name
                 + ". Use /putaway stop to take back control.");
     }
 
@@ -52,7 +54,7 @@ final class ChestCommands {
         }
         String name = StringArgument.getString(context, "name");
         walker.start(context.getSource().getClient(), new SortJob(walker, name, waypoint));
-        return tell(context.getSource(), "Sorting the chests and barrels around " + name + ". Use /sortchests stop to take back control.");
+        return tell(context.getSource(), "Sorting the chests around " + name + ". Use /sortchests stop to take back control.");
     }
 
     /** The waypoint named in the command. Tells the player and returns null when its chests can't be used. */
@@ -82,7 +84,7 @@ final class ChestCommands {
             return null;
         }
         if (!waypoint.isProtecting()) {
-            fail(source, "There is no protected area around " + name + ", so I don't know which chests and barrels to use. Set it with /wp protect "
+            fail(source, "There is no protected area around " + name + ", so I don't know which chests to use. Set it with /wp protect "
                     + name + " 10, for example.");
             return null;
         }

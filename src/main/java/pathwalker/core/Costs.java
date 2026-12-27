@@ -27,6 +27,11 @@ public final class Costs {
     /** Jumping up and putting a block underneath. */
     public static final double PILLAR = 10;
     public static final double NEAR_DANGER = 12;
+    /** Walking over leaves that are about to decay counts as this many times as long, and more for every one of them. */
+    public static final double WITHERING = 6;
+    public static final double GIVING_WAY = 25;
+    /** The same high up, where nothing below would stop the fall. */
+    public static final double GIVING_WAY_HIGH = 100;
     /** Landing on farmland, which ruins it. Enough to go a good way round. */
     public static final double TRAMPLING = 60;
     /** Breaking a block that holds back water, which then fills the tunnel. */

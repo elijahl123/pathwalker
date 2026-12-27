@@ -70,7 +70,7 @@ final class Placer {
     }
 
     /** False for blocks where a click would do something else, such as open them. */
-    private static boolean canClick(Level level, BlockPos pos) {
+    static boolean canClick(Level level, BlockPos pos) {
         BlockState state = level.getBlockState(pos);
         return state.isCollisionShapeFullBlock(level, pos) && state.getMenuProvider(level, pos) == null
                 && !state.hasBlockEntity() && !(state.getBlock() instanceof BedBlock)

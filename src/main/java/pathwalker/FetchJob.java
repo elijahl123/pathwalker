@@ -36,7 +36,7 @@ final class FetchJob implements Job {
         this.walker = walker;
         this.name = name;
         this.waypoint = waypoint;
-        this.depot = new Depot(walker);
+        this.depot = new Depot(walker, null);
         this.item = item;
         this.count = count;
     }
@@ -83,7 +83,7 @@ final class FetchJob implements Job {
         if (depot.isBusy()) {
             walker.stay(client, player);
             if (!depot.work(client, player)) {
-                walker.handOver(client, "Stopped because the chest or barrel was closed.");
+                walker.handOver(client, "Stopped because the " + depot.using() + " was closed.");
             } else if (!depot.isBusy()) {
                 known = !depot.isSurprised();
                 taking &= known;
@@ -122,7 +122,7 @@ final class FetchJob implements Job {
         }
         List<Chests.Chest> chests = Chests.find(client.level, player, waypoint);
         if (chests.isEmpty()) {
-            walker.stop(client, "There are no chests or barrels in the protected area around " + name + ".");
+            walker.stop(client, "There are no chests, barrels or shulker boxes in the protected area around " + name + ".");
             return;
         }
         depot.addFound(chests);

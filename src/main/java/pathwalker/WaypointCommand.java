@@ -8,6 +8,7 @@ import static pathwalker.GotoCommand.tell;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import com.mojang.brigadier.context.CommandContext;
+import java.util.List;
 import java.util.Map;
 import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.minecraft.client.player.LocalPlayer;
@@ -137,9 +138,10 @@ final class WaypointCommand {
         String name = StringArgument.getString(context, "name");
         Stock stock = PathwalkerClient.stock;
         stock.refresh(source.getClient(), source.getPlayer(), area);
-        int all = stock.chests(source.getClient(), area).size(), unseen = stock.unseen(source.getClient(), area);
+        List<Chests.Chest> chests = stock.chests(source.getClient(), area);
+        int all = chests.size(), unseen = stock.unseen(chests);
         Map<Item, Integer> items = stock.items(source.getClient(), area);
-        tell(source, "Around " + name + " I know of " + all + (all == 1 ? " chest or barrel" : " chests and barrels") + (unseen == 0 ? "" : ", " + unseen + " of them not opened yet") + ", "
+        tell(source, "Around " + name + " I know of " + all + (all == 1 ? " chest, barrel or shulker box" : " chests, barrels and shulker boxes") + (unseen == 0 ? "" : ", " + unseen + " of them not opened yet") + ", "
                 + count(stock.stations(source.getClient(), area, Blocks.CRAFTING_TABLE).size(), "crafting table") + " and "
                 + count(stock.stations(source.getClient(), area, Blocks.FURNACE).size(), "furnace") + ".");
         return items.isEmpty() ? 1 : tell(source, "In the chests: " + FetchJob.most(items) + ".");

@@ -35,4 +35,15 @@ class ChestPlanTest {
     void refusesWhatDoesNotFit() {
         assertThrows(IllegalArgumentException.class, () -> ChestPlan.divide(List.of(27), List.of(group("a", 28))));
     }
+
+    @Test
+    void keepsPickyThingsOutOfSomeChests() {
+        assertEquals(List.of(Map.of("a", 27), Map.of("box", 3, "b", 10)),
+                ChestPlan.divide(List.of(27, 27), List.of(false, true), List.of(group("box", 3)), List.of(group("a", 27), group("b", 10))));
+    }
+
+    @Test
+    void refusesPickyThingsThatHaveNoPlace() {
+        assertThrows(IllegalArgumentException.class, () -> ChestPlan.divide(List.of(27, 2), List.of(false, true), List.of(group("box", 3)), List.of()));
+    }
 }

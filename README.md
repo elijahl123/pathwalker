@@ -10,7 +10,7 @@ and up. It also rides horses, rows boats and flies far trips with an elytra.
 1. Use Fabric Loader 0.20.1 or newer for Minecraft 26.4.1.
 2. Put Fabric API for 26.4.1 (built against 0.170.1+26.4.1) in your `mods` folder:
    https://modrinth.com/mod/fabric-api/versions
-3. Put `pathwalker-mc26.4.1-1.44.1.jar` in the same folder and start the Fabric profile.
+3. Put `pathwalker-mc26.4.1-1.45.0.jar` in the same folder and start the Fabric profile.
 
 The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Application Support/minecraft` on macOS.
 
@@ -91,6 +91,7 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/guard on`, `/guard off` | Hit hostile mobs that come within reach with your sword. Off by default |
 | `/guard radius 2` | How close they may come, 1 to 3 blocks. 3 is the default and as far as a player can hit |
 | `/goto set batch 8` | Line up 8 blocks at a time while mining. 1 to 64, 16 by default |
+| `/goto set wholetrees false` | `/mine` stops in the middle of a tree once you have enough |
 | `/goto set breakpause true` | Wait for a quarter of a second after each block, as the game does. Always so on servers and in worlds open to LAN |
 | `/goto set homerange 500` | Go back to a crafting table or furnace in a protected area from up to 500 blocks away rather than make a new one. 300 by default, 0 for never |
 | `/goto set breaking false` | Turn digging off completely |
@@ -107,6 +108,7 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/goto set closedoors false` | Leave doors and gates open after going through |
 | `/goto set path false` | Hide the route and the blocks lined up for mining |
 | `/goto set panel false` | Hide the panel in the corner. Steps are then said in the chat and counts shown above the hotbar |
+| `/goto set shulkers false` | Leave the shulker boxes that you carry alone, and those inside chests. See [Shulker boxes](#shulker-boxes) |
 | `/goto set maxfall 3` | Longest drop onto land, 1 to 20 blocks. Above 3 will hurt. When stuck somewhere high up with 7 hearts or more, it drops up to 3 further |
 | `/goto set range 500` | Only look for blocks and mobs within this many blocks, 16 or more |
 | `/goto set range unlimited` | No limit, which is the default |
@@ -340,12 +342,37 @@ together, and similar items come next to each other, in the order of the game's 
 chest in the empty slots of your inventory, so it needs at least one and is faster with more. Your own things are left alone.
 When you stop it halfway, it puts what it can back into the open chest and tells you what you are still carrying.
 
-They use normal and copper chests and barrels up to 20 blocks above or below the waypoint. Not trapped chests, ender chests or
-shulker boxes. Those that it can't get to without digging, and chests that can't be opened because something is on top, are left as
+They use normal and copper chests, barrels and shulker boxes that stand there, up to 20 blocks above or below the waypoint. Not
+trapped chests or ender chests. Those that it can't get to without digging, and chests that can't be opened because something is on top, are left as
 they are and counted in the message. A barrel opens with a block on top as well.
 
-Everything on this page about the chests around a waypoint goes for barrels too, also for `/craft`, `/build` and `/procedure`.
+Everything on this page about the chests around a waypoint goes for barrels and standing shulker boxes too, also for `/craft`,
+`/build` and `/procedure`.
 To keep something out of all this, put it in a trapped chest or outside the protected area.
+
+## Shulker boxes
+
+A shulker box that stands in a protected area is used like a chest. One that you carry works as extra room: the mod puts it
+down next to you, moves things in or out, breaks it and takes it along again. That takes about 5 seconds.
+
+| Command | What it does with shulker boxes |
+|---|---|
+| `/build` with a storage area | When the storage is more than 40 blocks away, it packs what it needs last into boxes there and unpacks them at the site, so it goes back and forth less. Boxes full of materials in the chests are taken as they are |
+| `/build` without one | Uses materials in the boxes you carry, and packs what it gathers into them before it makes chests |
+| `/craft` | Uses materials in the boxes you carry. With a waypoint also those in boxes inside the chests, which it brings back |
+| `/mine` | Packs what it mined into your boxes when your inventory is full, and goes on. What is in the boxes counts for the amount |
+| `/putaway` | Empties boxes into the chests if everything fits, and puts the empty box away as well. Not those in your hotbar |
+| `/sortchests` | Puts each box next to the things it holds most of. What is inside stays inside |
+
+- Only boxes without a name are packed: empty ones, and those that hold the same thing already. `/putaway` doesn't empty a box with
+  a name either. So give a box a name in an anvil to keep it as it is. Materials in it are still used for building and crafting.
+- `/build` takes a box out of the storage area only for the materials in it or to save a trip. When the building stands, you still
+  carry that box, and it says so.
+- It puts a box down only where nothing can happen to it: on solid ground, away from lava, water, hoppers and deep holes.
+- `/pause` waits until the box is back in your inventory. If you stop while one is standing there, it tells you where.
+- `/farm`, `/hunt`, `/fish` and the other commands don't use the boxes you carry. Boxes and what is in them are left out of what
+  [`/procedure`](#asking-in-plain-words) sends to ChatGPT.
+- `/goto set shulkers false` turns all of this off, except that boxes standing in a protected area still count as chests.
 
 ## Remembering your chests
 
@@ -452,11 +479,17 @@ that kind until these are done. Yellow boxes show them through walls, and the on
 with the least walking for each block, so a vein comes before a single block that is up to 8 blocks closer. It looks for the
 real way to as many as three batches in different places, so one behind a lake or thick rock comes after one that is quicker
 to get to. No batch has more blocks than you still need. `/goto set batch 8` changes the size, from 1 to 64. A tree always counts as one batch, whatever
-its size, and it goes to the nearest one.
+its size, and it goes to the nearest one. Trees that touch, as in a dark forest, are told apart by their trunks.
+
+`/mine` finishes the tree it has begun, so that no bits of it stay in the air. You can end up with more logs than you asked for.
+`/goto set wholetrees false` makes it stop as soon as you have enough. `/craft` and `/build` only take the wood they need, so they can
+leave part of a tree. It doesn't cut holes through other trees on the way to a log or to what dropped.
 
 Once it has begun a vein, it lines up the rest of it, also across corners, before anything else, unless it has enough or
 can't get to it. It may still dig through other blocks on the way, which are orange. If the top of a tree is out of reach and you carry nothing to climb
-on, it digs up some dirt nearby first.
+on, it digs up some dirt nearby first. Leaves in front of a log are cleared away. The crown of a giant jungle or spruce tree falls apart
+while you are up there: it avoids leaves and vines that are about to go, but a fall can still happen, so go there with full health.
+Logs that land more than 10 blocks up in such a crown are left there.
 
 If something much closer comes into sight on the way, it goes there instead.
 
@@ -586,7 +619,7 @@ With a waypoint at the end, such as `/craft iron_pickaxe home` or `/craft ladder
 in the protected area around that waypoint (see `/wp protect`), up to 20 blocks above and below it. If you carry everything
 already, it crafts right away. Otherwise it goes there, looks into the chests that it doesn't know yet until it has found enough, takes what it needs and
 crafts. Only what isn't there either is gathered elsewhere, if need be with a tool from the chests. If the materials don't fit in
-your inventory, it goes back for more. What is left over is put back. Barrels count as chests. Trapped chests and shulker boxes are left alone.
+your inventory, it goes back for more. What is left over is put back. Barrels and [shulker boxes](#shulker-boxes) count as chests. Trapped chests are left alone.
 
 Named, enchanted, damaged or filled items are never used up, and tools and armor are never melted down. Closing the crafting table stops it. In single player it
 knows every recipe of the world. On a server it knows the ones that come with the game.
@@ -639,7 +672,7 @@ work: open such a file in WorldEdit and save it again. A name with a folder or a
 In a world of your own it waits half as long between two blocks as the game does when you hold the button. With
 `/goto set breakpause true`, and always on servers and in worlds opened to others, it keeps the game's wait.
 
-From your own chests it only takes what the building needs. It doesn't look into trapped chests, shulker boxes or
+From your own chests it only takes what the building needs. It doesn't look into trapped chests or
 chests more than 20 blocks above or below the waypoint, and it leaves named, enchanted and worn items alone.
 
 ### Smelting

@@ -146,7 +146,7 @@ final class ContainerJob extends SiteJob {
             walker.stop(client, "A " + site.kind() + " can't be opened.");
         }
         if (chestFirst) {
-            all.sort(Comparator.comparing(p -> Chests.isBarrel(level.getBlockState(p))));
+            all.sort(Comparator.comparing((BlockPos p) -> Boxes.isBox(level.getBlockState(p))).thenComparing(p -> Chests.isBarrel(level.getBlockState(p))));
         }
         Item wanted = act == Act.REPLACE ? old : act == Act.PUT_IN ? null : item;
         if (wanted != null) {
@@ -173,8 +173,7 @@ final class ContainerJob extends SiteJob {
 
     /** What the player calls the current one. */
     private String kind() {
-        BlockState state = Minecraft.getInstance().level.getBlockState(current);
-        return !site.block().equals(Site.STORAGE) ? site.kind() : Chests.isBarrel(state) ? "barrel" : "chest";
+        return !site.block().equals(Site.STORAGE) ? site.kind() : Chests.at(Minecraft.getInstance().level, current).kind(Minecraft.getInstance().level);
     }
 
     // Working

@@ -11,28 +11,36 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.IntPredicate;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.BucketItem;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.Fallable;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
 import pathwalker.core.Batches;
 import pathwalker.core.Cell;
+import pathwalker.core.Goal;
 import pathwalker.core.Pos;
 import pathwalker.core.Search;
 
@@ -44,12 +52,15 @@ final class MiningJob implements Job {
     private static final int SETTLE_TICKS = 10;
     private static final int MAX_WASTED_TRIPS = 8;
     private static final int MAX_MISSES = 20;
+    private static final int MAX_AIRBORNE = 40;
     /** Getting back into place against a stream takes longer. */
     private static final int MAX_WET_MISSES = 100;
     /** A block that isn't broken by the time the player runs out of air this often is left. */
     private static final int MAX_GASPS = 2;
     /** How soon after a block is broken its drops are there to be seen. */
     private static final int APPEAR_TICKS = 8;
+    /** With fewer stacks than this of what is mined, the rest of what was picked up goes into the shulker box as well. */
+    private static final int WORTH_STOWING = 4;
     /** Ends mining when this many blocks in a row gave nothing that counts. */
     private static final int MAX_BARREN = 100;
 
@@ -61,14 +72,21 @@ final class MiningJob implements Job {
     private static final int SPARE_DIRT = 2;
     /** How many connected blocks to look at from one that was broken. More are found as it goes on. */
     private static final int GROUP = 64;
+    /** The same for a tree, all of which has to be known to get enough dirt for its top. */
+    private static final int TREE_GROUP = 400;
     /** The highest a log can be above the feet to be in reach from right below. */
     private static final int LOG_REACH = 5;
     /** How much dirt to get at most to climb up a tree, and how far from the player. */
-    private static final int MAX_CLIMB = 16;
+    private static final int MAX_CLIMB = 32;
     private static final int MAX_CLIMBS = 5;
     private static final int DIRT_RANGE = 12;
+    /** How many trees to climb with nothing of them in reach, and how far away they may be. */
+    private static final int MAX_OUT_OF_REACH = 4;
+    private static final int TREE_RANGE = 32;
     /** Logs from the top of a tree fall this far at most. */
     private static final int MAX_TREE = 30;
+    /** Drops that are held up by leaves higher than this above the ground stay there. Only giant trees reach that far. */
+    private static final int CROWN = 10;
 
     /** From this age on, an item that the player is next to should be picked up, and how long to wait for it at least. */
     private static final int READY_TICKS = 15;
@@ -138,9 +156,15 @@ final class MiningJob implements Job {
     private MiningJob climbing;
     /** How often dirt was fetched for this tree. */
     private int climbs;
+    /** Logs that belong to other trees which touch the one that was begun. */
+    private final Set<BlockPos> others = new HashSet<>();
     /** The lowest place where something of the group was broken, and whether there was no way to the rest of it. */
     private int base = Integer.MAX_VALUE;
     private boolean stuck;
+    /** Whether a tree was begun and isn't finished yet. */
+    private boolean felling;
+    /** How many trees there was no way to at first. */
+    private int outOfReach;
     /** Knows where blocks were broken since the last time all drops were picked up. */
     private final Pickup pickup;
     private final Torches torches = new Torches();
@@ -168,6 +192,8 @@ final class MiningJob implements Job {
     /** Whether the player has been in water while breaking this block, where that takes five times as long. */
     private boolean wet;
     private int misses;
+    /** For how long the player has been in the air instead of beginning with the next log. */
+    private int airborne;
     private int settling;
     private boolean leftBehind;
     private int wastedTrips;
@@ -178,6 +204,10 @@ final class MiningJob implements Job {
     private int most;
     /** Why mining ended before the amount was reached, or null. */
     private String ended;
+    /** Uses the shulker boxes that the player carries. */
+    private final Depot depot;
+    private Map<Item, Integer> atStart;
+    private int packedAtStart;
     private boolean announced;
     private boolean oneTree;
     private boolean homeFailed;
@@ -214,6 +244,7 @@ final class MiningJob implements Job {
                       Set<Item> items, Predicate<Pos> usable, int amount, Target home, Consumer<String> then) {
         this.walker = walker;
         this.waypoints = waypoints;
+        this.depot = new Depot(walker, config);
         this.trees = blocks.stream().anyMatch(b -> b.defaultBlockState().is(BlockTags.LOGS));
         this.pickup = new Pickup(walker, Pickup.RADIUS, trees ? MAX_TREE : 0, this::isYield);
         this.config = config;
@@ -228,6 +259,10 @@ final class MiningJob implements Job {
         // Without counting items there is no telling how many were broken on the way.
         this.plenty = items != null && blocks.stream().allMatch(Plenty::is);
         target.breakOnTheWay(plenty);
+        if (trees) {
+            target.breakFromAbove();
+            target.spare(state -> state.is(BlockTags.LOGS));
+        }
     }
 
     /** Whether this is what is mined here, and not something that lies there for another reason. */
@@ -251,6 +286,39 @@ final class MiningJob implements Job {
         return yields.isEmpty() || yields.contains(item);
     }
 
+    // Shulker boxes
+
+    /** Puts what was mined into a shulker box when the inventory is full. False when there is none with room. */
+    private boolean stow(Minecraft client, LocalPlayer player) {
+        if (then != null) {
+            // Whoever asked for this knows better what to do.
+            return false;
+        }
+        IntPredicate found = slot -> {
+            ItemStack stack = player.getInventory().getItem(slot);
+            return !stack.isEmpty() && isYield(stack.getItem());
+        };
+        IntPredicate more = slot -> {
+            ItemStack stack = player.getInventory().getItem(slot);
+            // What came along on the way fills the inventory as well. Not what the player had before, or may need.
+            return found.test(slot) || CraftingJob.isPlain(stack) && !stack.isDamageableItem() && !stack.has(DataComponents.FOOD) && !(stack.getItem() instanceof BucketItem)
+                    && stack.getItem() != Items.TORCH && CraftingJob.carried(player).get(stack.getItem()) - stack.getCount() >= atStart.getOrDefault(stack.getItem(), 0);
+        };
+        boolean few = IntStream.range(0, player.getInventory().getNonEquipmentItems().size()).filter(found).count() < WORTH_STOWING;
+        IntPredicate slots = few ? more : found;
+        if (!depot.canStow(player, slots)) {
+            return false;
+        }
+        Status.step(client, "Packing what I mined into a shulker box");
+        depot.stow(slots);
+        return true;
+    }
+
+    /** How many of the items this job has put into boxes. */
+    private int stowed() {
+        return items == null ? 0 : Math.max(0, items.stream().mapToInt(i -> depot.packed().getOrDefault(i, 0)).sum() - packedAtStart);
+    }
+
     /** Has the job end after each tree, since another kind may be closer by then. */
     MiningJob oneTree() {
         oneTree = true;
@@ -267,6 +335,10 @@ final class MiningJob implements Job {
 
     @Override
     public void failed(String reason) {
+        if (depot.isBusy()) {
+            depot.failed();
+            return;
+        }
         if (climbing != null) {
             climbing.failed(reason);
             return;
@@ -277,6 +349,8 @@ final class MiningJob implements Job {
                     PathwalkerClient.LOGGER.info("No way to {} more {}: {}", queue.size(), name, reason);
                     abandoned.addAll(queue);
                     queue.clear();
+                } else if (trees && group.isEmpty() && climbToOne()) {
+                    PathwalkerClient.LOGGER.info("No way to {} yet, trying with something to climb on", name);
                 } else if (!trees || group.isEmpty()) {
                     ended = reason;
                 } else if (!stuck) {
@@ -349,10 +423,15 @@ final class MiningJob implements Job {
     }
 
     @Override
+    public boolean isFelling() {
+        return trees && (felling || trip == Trip.DROP);
+    }
+
+    @Override
     public void digging(BlockPos pos) {
         if (climbing != null) {
             climbing.digging(pos);
-        } else if (plenty && !pos.equals(passed) && wanted(Minecraft.getInstance().level.getBlockState(pos))) {
+        } else if ((plenty || target.breaksOnTheWay()) && !pos.equals(passed) && wanted(Minecraft.getInstance().level.getBlockState(pos))) {
             passed = pos;
             pickup.add(pos);
         }
@@ -374,13 +453,26 @@ final class MiningJob implements Job {
     }
 
     @Override
+    public boolean isUsing(Screen screen) {
+        return depot.isUsing(screen);
+    }
+
+    @Override
+    public boolean worksBehindScreen() {
+        return !depot.isBusy();
+    }
+
+    @Override
     public boolean pause(Minecraft client, LocalPlayer player) {
+        if (!depot.pause()) {
+            return false;
+        }
         if (climbing != null) {
             return climbing.pause(client, player);
         }
         // What falls on top of the blocks the player has climbed on is out of reach from anywhere else.
         if (trees && digging == null && lingering++ < LINGER_TICKS && (player.tickCount < due - APPEAR_TICKS + Pickup.DROP_TICKS
-                || pickup.open(player).stream().anyMatch(item -> item.closerThan(player, NEARBY)))) {
+                || drops(player).stream().anyMatch(item -> item.closerThan(player, NEARBY)))) {
             return false;
         }
         lingering = 0;
@@ -398,6 +490,7 @@ final class MiningJob implements Job {
 
     @Override
     public void close() {
+        depot.close();
         if (climbing != null) {
             climbing.close();
         }
@@ -420,7 +513,8 @@ final class MiningJob implements Job {
 
     /** What has been done so far, such as "Mined 3 stone" or "You have 3 Cobblestone". */
     private String result() {
-        return (items == null ? "Mined " : "You have ") + progress() + (isEnough() ? " " : " of " + amount + " ") + name;
+        return (items == null ? "Mined " : "You have ") + progress() + (isEnough() ? " " : " of " + amount + " ") + name
+                + (stowed() > 0 ? ", " + stowed() + " of them in shulker boxes" : "");
     }
 
     @Override
@@ -429,11 +523,29 @@ final class MiningJob implements Job {
             climbing.work(client, player);
             return;
         }
-        carried = items == null ? 0 : carried(player, items);
+        if (atStart == null) {
+            atStart = CraftingJob.carried(player);
+            packedAtStart = items == null ? 0 : items.stream().mapToInt(i -> depot.packed().getOrDefault(i, 0)).sum();
+        }
+        if (depot.isBusy()) {
+            walker.stay(client, player);
+            if (!depot.work(client, player)) {
+                walker.handOver(client, "Stopped because the shulker box was closed.");
+            }
+            return;
+        }
+        carried = items == null ? 0 : carried(player, items) + stowed();
         if (homeFailed) {
             walker.stop(client, result() + ", but I didn't get back. " + ended);
             return;
         }
+        boolean steady = player.onGround() || player.isInWater() || player.onClimbable() || player.getAbilities().flying;
+        if (trees && digging == null && !steady && airborne++ < MAX_AIRBORNE) {
+            // What is in reach at the top of a jump is out of it again a moment later.
+            walker.stay(client, player);
+            return;
+        }
+        airborne = 0;
         Trip last = trip;
         trip = Trip.NONE;
         looked &= last == Trip.NONE;
@@ -458,11 +570,16 @@ final class MiningJob implements Job {
             walker.stay(client, player);
             return;
         }
-        boolean isFull = !isEnough() && pickup.isFull(player);
-        if (isFull && ended == null) {
+        boolean isFull = pickup.isFull(player) && (!isEnough() || isTreeLeft(player));
+        if (isFull && ended == null && stow(client, player)) {
+            return;
+        }
+        if (isFull && !isEnough() && ended == null) {
             ended = "Your inventory is full.";
         }
         int expected = items == null ? mined : carried + pickup.count(player, items);
+        // Bits of a tree that stay in the air look bad, so the rest of it is cut as well.
+        boolean finishing = expected >= amount && isFinishing(player);
         if (items != null && expected + 1 == amount && isDropDue(player)) {
             // What just broke may have given the last one.
             walker.stay(client, player);
@@ -472,8 +589,8 @@ final class MiningJob implements Job {
                 && torches.work(client, player, walker.look(player), this::wanted)) {
             return;
         }
-        if (expected < amount && ended == null) {
-            updateQueue(player, amount - expected);
+        if ((expected < amount || finishing) && ended == null) {
+            updateQueue(player, Math.max(1, amount - expected));
             BlockPos next = nextInReach(player);
             if (next != null) {
                 begin(client, player, next);
@@ -521,6 +638,19 @@ final class MiningJob implements Job {
         }
     }
 
+    /** Whether there is more to cut of the tree that was begun although the player has enough. */
+    private boolean isFinishing(LocalPlayer player) {
+        return !pickup.isFull(player) && isTreeLeft(player);
+    }
+
+    private boolean isTreeLeft(LocalPlayer player) {
+        if (!trees || !felling || then != null || !config.wholeTrees) {
+            return false;
+        }
+        group.removeIf(p -> !isOpen(player, p));
+        return !group.isEmpty();
+    }
+
     private void end(Minecraft client) {
         if (then != null) {
             then.accept(isEnough() ? null : ended);
@@ -551,6 +681,13 @@ final class MiningJob implements Job {
 
     // What was dropped
 
+    /** The items to go for. What lies in the crown of a giant tree isn't worth the climb over leaves that are about to go. */
+    private List<ItemEntity> drops(LocalPlayer player) {
+        List<ItemEntity> open = pickup.open(player);
+        return !trees ? open : open.stream().filter(item -> item.getY() - player.level().getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+                item.getBlockX(), item.getBlockZ()) <= CROWN).toList();
+    }
+
     /** Whether the drop of the block that was just broken has yet to turn up. */
     private boolean isDropDue(LocalPlayer player) {
         return player.tickCount < due && player.level().getEntitiesOfClass(ItemEntity.class, new AABB(broken).inflate(1),
@@ -573,11 +710,11 @@ final class MiningJob implements Job {
      * @param mixed whether to go to a block of the queue instead when that is nearer
      */
     private boolean collect(Minecraft client, LocalPlayer player, boolean mixed) {
-        List<ItemEntity> open = pickup.open(player);
+        List<ItemEntity> open = drops(player);
         if (open.isEmpty()) {
             return false;
         }
-        gather = new Target.Gather(open, pickup::isStubborn, mixed ? target : null);
+        gather = new Target.Gather(open, pickup::isStubborn, state -> trees && state.is(BlockTags.LOGS), mixed ? target : null);
         trip = Trip.DROP;
         walker.travel(client, gather);
         return true;
@@ -758,8 +895,9 @@ final class MiningJob implements Job {
         queue.clear();
         fresh = true;
         if (trees) {
+            Set<BlockPos> apart = new Grove(player.level(), this::wanted).others(first);
             queue.add(first);
-            queue.addAll(connected(player, first));
+            connected(player, first).stream().filter(p -> !apart.contains(p)).forEach(queue::add);
             return;
         }
         for (Pos p : Batches.around(new Pos(first.getX(), first.getY(), first.getZ()), candidates(player), size(), p -> burden(player, p))) {
@@ -781,7 +919,7 @@ final class MiningJob implements Job {
         Set<BlockPos> found = new LinkedHashSet<>();
         Deque<BlockPos> queue = new ArrayDeque<>(List.of(from));
         Set<BlockPos> seen = new HashSet<>(queue);
-        while (!queue.isEmpty() && seen.size() <= GROUP) {
+        while (!queue.isEmpty() && seen.size() <= (trees ? TREE_GROUP : GROUP)) {
             BlockPos p = queue.poll();
             for (BlockPos q : BlockPos.betweenClosed(p.offset(-1, -1, -1), p.offset(1, 1, 1))) {
                 if (!seen.contains(q) && isOpen(player, q)) {
@@ -807,7 +945,7 @@ final class MiningJob implements Job {
     /** Goes to what is next in the queue, or the rest of the tree. False when there is nothing left of it, or it has to wait. */
     private boolean goOn(Minecraft client, LocalPlayer player) {
         if (plenty) {
-            List<ItemEntity> drops = pickup.open(player);
+            List<ItemEntity> drops = drops(player);
             if (drops.isEmpty() || !mixing || drops.stream().anyMatch(item -> !item.closerThan(player, LEFT_BEHIND))) {
                 return false;
             }
@@ -818,7 +956,7 @@ final class MiningJob implements Job {
             if (queue.isEmpty()) {
                 return false;
             }
-            List<ItemEntity> drops = pickup.open(player);
+            List<ItemEntity> drops = drops(player);
             if (fresh && !pickup.isEmpty() || !drops.isEmpty() && (!mixing || drops.stream().anyMatch(item -> !item.closerThan(player, LEFT_BEHIND)))) {
                 // They would be left far behind.
                 return false;
@@ -843,6 +981,8 @@ final class MiningJob implements Job {
             climbs = 0;
             base = Integer.MAX_VALUE;
             stuck = false;
+            felling = false;
+            others.clear();
             return false;
         }
         if (getDirt(client, player)) {
@@ -854,32 +994,58 @@ final class MiningJob implements Job {
         return true;
     }
 
+    /** Turns to a tree with all its wood out of reach, for which it takes dirt. False when there is none, or not close by. */
+    private boolean climbToOne() {
+        LocalPlayer player = Minecraft.getInstance().player;
+        if (outOfReach >= MAX_OUT_OF_REACH || !config.placing || !config.breaking) {
+            return false;
+        }
+        Pos log = target.reconsider();
+        if (log == null) {
+            return false;
+        }
+        BlockPos first = new BlockPos(log.x(), log.y(), log.z());
+        if (!first.closerThan(player.blockPosition(), TREE_RANGE) || !isOpen(player, first)) {
+            return false;
+        }
+        outOfReach++;
+        group.add(first);
+        group.addAll(connected(player, first));
+        stuck = true;
+        return true;
+    }
+
     /** Fetches dirt from close by when the top of the tree is out of reach and there is nothing to climb on. */
     private boolean getDirt(Minecraft client, LocalPlayer player) {
         int top = group.stream().mapToInt(BlockPos::getY).max().orElseThrow();
-        int missing = Math.min(MAX_CLIMB, top - LOG_REACH - (stuck ? Math.min(base, player.getBlockY()) : player.getBlockY()) + (stuck ? SPARE_DIRT : 0)) - Scaffold.count(player, config, this::reserved);
+        int missing = Math.min(MAX_CLIMB, top - (stuck ? Goal.Touching.DEPTH : LOG_REACH) - (stuck ? Math.min(base, player.getBlockY()) : player.getBlockY()) + (stuck ? SPARE_DIRT : 0)) - Scaffold.count(player, config, this::reserved);
         if (missing <= 0 || climbs >= MAX_CLIMBS || !config.placing || !config.breaking || player.getAbilities().instabuild
                 || config.placeableBlocks.stream().noneMatch(n -> BlockMatcher.matcher(n).test(Blocks.DIRT.defaultBlockState()))) {
             return false;
         }
         missing += SPARE_DIRT;
         climbs++;
+        // From up in the tree the ground is further below.
         BlockPos from = player.blockPosition();
+        int ground = Math.min(base, from.getY());
         walker.stay(client, player);
         climbing = new MiningJob(walker, config, waypoints, "dirt to climb on", Set.of(Blocks.DIRT, Blocks.GRASS_BLOCK, Blocks.PODZOL),
-                Set.of(Items.DIRT), p -> isSpareDirt(player, from, p), player.getInventory().countItem(Items.DIRT) + missing, problem -> {
+                Set.of(Items.DIRT), p -> isSpareDirt(player, from, ground, p), player.getInventory().countItem(Items.DIRT) + missing, problem -> {
             climbing.close();
             climbing = null;
         });
         climbing.plenty = false;
-        climbing.target.breakOnTheWay(false);
+        // The way down may lead through what the player has climbed up on, which is dirt as well.
+        climbing.target.breakOnTheWay(true);
+        // But not through another tree, bits of which would stay.
+        climbing.target.spare(state -> state.is(BlockTags.LOGS));
         return true;
     }
 
     /** Dirt near the player that is open to the sky side and that no log stands on. */
-    private static boolean isSpareDirt(LocalPlayer player, BlockPos from, Pos p) {
+    private static boolean isSpareDirt(LocalPlayer player, BlockPos from, int ground, Pos p) {
         if (Math.abs(p.x() - from.getX()) > DIRT_RANGE || Math.abs(p.z() - from.getZ()) > DIRT_RANGE
-                || Math.abs(p.y() - from.getY()) > LOG_REACH) {
+                || p.y() < ground - LOG_REACH || p.y() > from.getY() + LOG_REACH) {
             return false;
         }
         BlockState above = player.level().getBlockState(new BlockPos(p.x(), p.y() + 1, p.z()));
@@ -893,6 +1059,11 @@ final class MiningJob implements Job {
         if (!Tools.canHarvest(player, state)) {
             ended = "You have no tool left that gets drops from it.";
             return;
+        }
+        if (group.isEmpty()) {
+            // This one begins another tree.
+            felling = false;
+            others.clear();
         }
         if (!plenty && !queue.contains(pos)) {
             lineUp(player, pos);
@@ -921,9 +1092,17 @@ final class MiningJob implements Job {
             group.remove(digging);
             base = Math.min(base, digging.getY());
             stuck = false;
+            if (trees && !felling) {
+                felling = true;
+                // From the ground there may have been no way to its top.
+                target.reconsider();
+                others.clear();
+                others.addAll(new Grove(player.level(), this::wanted).others(digging));
+                group.removeAll(others);
+            }
             if (!plenty) {
                 boolean diving = Walker.isUnderWater(player);
-                connected(player, digging).stream().filter(p -> diving || !isLeftForLater(player, p)).forEach(group::add);
+                connected(player, digging).stream().filter(p -> !others.contains(p) && (diving || !isLeftForLater(player, p))).forEach(group::add);
             }
             queue.remove(digging);
             fresh = false;
@@ -939,7 +1118,8 @@ final class MiningJob implements Job {
             wastedTrips = 0;
             target.progressed();
             Status.progress(client, (items == null ? "Mined " : "") + now + " of " + amount + " " + name
-                    + (now < amount && !queue.isEmpty() ? ", " + queue.size() + " lined up" : ""));
+                    + (now < amount && !queue.isEmpty() ? ", " + queue.size() + " lined up"
+                    : now >= amount && isFinishing(player) ? ", cutting the last " + group.size() + " of this tree" : ""));
             // Every tick counts, so on to the next one at once.
             work(client, player);
             return;
@@ -998,6 +1178,10 @@ final class MiningJob implements Job {
         if (!plenty && !queue.isEmpty()) {
             // Everything else has to wait.
             options.retainAll(new HashSet<>(queue));
+        }
+        if (trees) {
+            // What is behind leaves may come into sight by itself.
+            options.sort(Comparator.comparing(p -> !walker.canUse(player, p)));
         }
         for (BlockPos p : options) {
             if (walker.canAim(player, p) && allowed(player, p)) {

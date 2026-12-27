@@ -18,6 +18,8 @@ public class Search {
     private static final int[][] CORNERS = {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
     private static final double INF = Double.POSITIVE_INFINITY;
     private static final double MAX_JUMP = 1.2;
+    /** From how high up a fall does no harm worth a detour. */
+    private static final int HARMLESS_FALL = 5;
     private static final int MAX_LONG_FALL = 100;
     /** Widest leap in blocks, by how much lower the landing is, starting with one block higher. */
     private static final double[] REACH = {4.15, 5.01, 5.55, 5.85, 6.45};
@@ -500,7 +502,20 @@ public class Search {
                 return Costs.NEAR_DANGER;
             }
         }
-        return 0;
+        if (!isGivingWay(x, y - 1, z)) {
+            return 0;
+        }
+        for (int below = 2; below <= HARMLESS_FALL + 1; below++) {
+            if (!cell(x, y - below, z).passable() && !isGivingWay(x, y - below, z)) {
+                return Costs.GIVING_WAY;
+            }
+        }
+        return Costs.GIVING_WAY_HIGH;
+    }
+
+    /** Leaves of a tree that is gone. */
+    private boolean isGivingWay(int x, int y, int z) {
+        return cell(x, y, z).drag() >= Costs.WITHERING;
     }
 
     private boolean open(int x, int y, int z) {

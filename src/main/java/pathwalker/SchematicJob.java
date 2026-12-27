@@ -78,6 +78,8 @@ final class SchematicJob implements Job, Zone {
     private static final int STORAGE_SLOTS = 36;
     /** Slots to keep free for what is picked up along the way. */
     private static final int SPARE_SLOTS = 3;
+    /** From this many blocks between the storage area and the site on, packing shulker boxes takes less time than another trip. */
+    private static final int FAR_STORAGE = 40;
     private static final int MAX_CHESTS = 8;
     private static final int MAX_BATCH = 4 * 64;
     private static final int MAX_FAILURES = 3;
@@ -401,7 +403,8 @@ final class SchematicJob implements Job, Zone {
         this.waypoint = waypoint;
         this.command = command;
         this.storage = storage;
-        this.depot = new Depot(walker);
+        this.depot = new Depot(walker, config);
+        depot.keep(need::containsKey);
         this.pickup = new Pickup(walker);
         this.towers = new Towers(blueprint, waypoint.y(), MARGIN, scaffold.keySet());
         this.total = blueprint.plan().size();
@@ -837,7 +840,7 @@ final class SchematicJob implements Job, Zone {
             why("chest");
             walker.stay(client, player);
             if (!depot.work(client, player)) {
-                walker.handOver(client, "Stopped because the chest or barrel was closed. Use " + command + " to go on.");
+                walker.handOver(client, "Stopped because the " + depot.using() + " was closed. Use " + command + " to go on.");
             }
             // The chest may have been far from the site.
             onTheWay = false;
@@ -982,7 +985,7 @@ final class SchematicJob implements Job, Zone {
             case FOUND -> {
                 depot.addStorage(storage.chests());
                 if (storage.chests().isEmpty()) {
-                    Walker.say(client, "There are no chests or barrels around " + storage.name() + ".", ChatFormatting.YELLOW);
+                    Walker.say(client, "There are no chests, barrels or shulker boxes around " + storage.name() + ".", ChatFormatting.YELLOW);
                 } else {
                     Status.step(client, "Looking for materials in the chests around " + storage.name());
                     depot.look(() -> shortfall(player).isEmpty() && !lacksScaffolding(player, true));
@@ -1656,7 +1659,7 @@ final class SchematicJob implements Job, Zone {
 
     /** Makes chests when there is more to get than fits in the inventory. False when there is nothing to do. */
     private boolean needsChests(Minecraft client, LocalPlayer player, Map<Item, Integer> lacking) {
-        int over = slots(lacking) - (freeSlots(player) - SPARE_SLOTS) - depot.freeSlots();
+        int over = slots(lacking) - (freeSlots(player) - SPARE_SLOTS) - depot.freeSlots() - depot.boxSlots(player);
         if (chestsPlanned || over <= 0) {
             return false;
         }
@@ -1734,7 +1737,9 @@ final class SchematicJob implements Job, Zone {
     private boolean isStorable(LocalPlayer player, int slot, boolean materials) {
         ItemStack stack = player.getInventory().getItem(slot);
         Item item = stack.getItem();
-        if (!CraftingJob.isPlain(stack) || stack.isDamageableItem() || stack.has(DataComponents.FOOD) || item instanceof BucketItem
+        // Empty shulker boxes are there for the next time that something doesn't fit.
+        if (!CraftingJob.isPlain(stack) || stack.isDamageableItem() || Boxes.isBox(stack) && !need.containsKey(item) && depot.hasBoxes(player)
+                || stack.has(DataComponents.FOOD) || item instanceof BucketItem
                 || item == Items.TORCH || item == Items.SCAFFOLDING && wantsTowers() || item == scaffolding && carried(player, item) - stack.getCount() < MAX_SCAFFOLD) {
             return false;
         }
@@ -1754,6 +1759,14 @@ final class SchematicJob implements Job, Zone {
         if (!any) {
             stop(client, "Your inventory is full. Make some room in it for the materials.");
             return true;
+        }
+        if (!(isNear(player) || storage != null && storage.isNear(player)) || !depot.canPut(player, slot -> isStorable(player, slot, true))) {
+            if (depot.canStow(player, slot -> isStorable(player, slot, true))) {
+                // No need to go anywhere for that.
+                Status.step(client, "Packing materials into a shulker box");
+                depot.stow(slot -> isStorable(player, slot, true));
+                return true;
+            }
         }
         boolean room = depot.canPut(player, slot -> isStorable(player, slot, true));
         if (!isNear(player) && !(room && depot.hasStorage())) {
@@ -1813,7 +1826,8 @@ final class SchematicJob implements Job, Zone {
             }
         }
         if (wanted.equals(lastTaken) && progress == progressAtTake) {
-            if (freeSlots(player) > 0 || progress == progressAtRoom) {
+            // The first free slot is for the box that something is taken out of.
+            if (freeSlots(player) > (depot.packed().isEmpty() ? 0 : 1) || progress == progressAtRoom) {
                 return false;
             }
             // Nothing could be taken for want of room.
@@ -1823,8 +1837,31 @@ final class SchematicJob implements Job, Zone {
         }
         lastTaken = wanted;
         progressAtTake = progress;
-        depot.take(wanted);
+        if (!isStorageFar() || !depot.hasBoxes(player)) {
+            depot.take(wanted);
+            return true;
+        }
+        Map<Item, Integer> nearby = depot.nearby();
+        if (!storage.isNear(player) && wanted.entrySet().stream().anyMatch(e -> carried(player, e.getKey()) < e.getValue() && nearby.containsKey(e.getKey()))) {
+            Status.step(Minecraft.getInstance(), "Getting materials for the next blocks");
+            depot.takeNearby(wanted);
+            return true;
+        }
+        // The way is long, so everything that is still to be built with is taken along, as far as there are boxes for it.
+        Map<Item, Integer> all = new LinkedHashMap<>(wanted);
+        missing.values().forEach(row -> row.forEach(p -> Blueprint.materials(level.getBlockState(p), blueprint.plan().get(p))
+                .keySet().forEach(item -> all.put(item, need.getOrDefault(item, 0)))));
+        wanted.forEach((item, count) -> all.merge(item, count, Math::max));
+        all.replaceAll((item, count) -> count - (nearby.getOrDefault(item, 0) - depot.packed().getOrDefault(item, 0)) - coming(item));
+        all.values().removeIf(count -> count <= 0);
+        Status.step(Minecraft.getInstance(), "Packing as much as possible to take along");
+        depot.haul(wanted, all);
         return true;
+    }
+
+    /** Whether it is so far from the storage area to the site that every trip counts. */
+    private boolean isStorageFar() {
+        return storage != null && storage.isFound() && Math.hypot(storage.place().x() - waypoint.x(), storage.place().z() - waypoint.z()) > FAR_STORAGE;
     }
 
     // Blocks to stand on
@@ -2979,6 +3016,11 @@ final class SchematicJob implements Job, Zone {
         if (!depot.isEmpty()) {
             text.append(" There are materials left in the chest at ").append(depot.chests().get(0).toShortString())
                     .append(depot.chests().size() > 1 ? " and the others." : ".");
+        }
+        int boxes = depot.borrowed(player);
+        if (boxes > 0) {
+            text.append(boxes == 1 ? " You still carry a shulker box" : " You still carry " + boxes + " shulker boxes").append(" from ")
+                    .append(storage == null ? "the chests." : storage.name() + ".");
         }
         if (left > 0) {
             text.append(" Use ").append(command).append(" to go on.");
