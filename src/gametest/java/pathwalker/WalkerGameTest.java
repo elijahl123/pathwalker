@@ -6384,6 +6384,27 @@ public class WalkerGameTest implements FabricClientGameTest {
         });
 
         for (String engine : List.of(Config.BARITONE, Config.CLASSIC)) {
+            scenario("round a corner in a current, " + engine, () -> {
+                fill(2, 1, -6, 14, 8, 4, "stone");
+                fill(4, 1, 0, 11, 2, 0, "air");
+                fill(6, 1, -4, 6, 2, -1, "air");
+                // Water stops at a sign, so all of it pushes past the way out.
+                fill(6, 1, -1, 6, 1, -1, "oak_sign");
+                fill(4, 1, 0, 4, 1, 0, "water");
+                command("goto set breaking false");
+                command("goto set engine " + engine);
+                context.waitTicks(60);
+                server("tp @p 6.4 101 0.3");
+                try {
+                    go("round a corner in a current, " + engine, "goto pos 6 101 -4", 160);
+                } finally {
+                    command("goto set engine baritone");
+                    command("goto set breaking true");
+                }
+            });
+        }
+
+        for (String engine : List.of(Config.BARITONE, Config.CLASSIC)) {
             scenario("from vine to vine, " + engine, () -> {
                 fill(1, 1, -1, 12, 12, -1, "stone");
                 fill(3, 1, 0, 3, 4, 0, "vine[north=true]");

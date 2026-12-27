@@ -105,8 +105,8 @@ final class Walker {
     /** Jumping on a field ruins it, so this is only for when nothing else has helped. */
     private static final int FIELD_BLOCKED_TICKS = 30;
     private static final double GENTLE_DEPTH = 0.55;
-    /** How far beside a step up a swimmer first gets back in line with it. */
-    private static final double OUT_OF_LINE = 0.2;
+    /** From this far beside the way on, a swimmer who is held up gets back in line with it first. */
+    private static final double OUT_OF_LINE = 0.15;
     /** The game lifts a player out of water at a speed of 0.3. */
     private static final double LIFTED = 0.2;
     /** Roughly how far ahead a jump leads. */
@@ -2216,7 +2216,11 @@ final class Walker {
                     // Swim back to the line between the two steps, or a current may hold the player against a wall.
                     double dx = to.x() - from.x(), dz = to.z() - from.z();
                     double t = ((player.getX() - from.x() - 0.5) * dx + (player.getZ() - from.z() - 0.5) * dz) / Math.max(1, dx * dx + dz * dz);
-                    t = Math.clamp(t + 0.3, 0, 1);
+                    double beside = Math.hypot(from.x() + 0.5 + t * dx - player.getX(), from.z() + 0.5 + t * dz - player.getZ());
+                    // Pushing against a corner as well leaves too little strength to get back there.
+                    boolean blocked = beside > OUT_OF_LINE
+                            && !level.noCollision(player, player.getBoundingBox().move(Math.signum(dx) * 0.1, 0, Math.signum(dz) * 0.1));
+                    t = Math.clamp(blocked ? t : t + 0.3, 0, 1);
                     x = from.x() + 0.5 + t * dx;
                     z = from.z() + 0.5 + t * dz;
                 }
