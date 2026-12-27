@@ -1,8 +1,10 @@
 package pathwalker;
 
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -32,8 +34,9 @@ final class Doors {
     /** Doors, by their lower half, and gates to close once they are behind the player. */
     private final Set<BlockPos> open = new HashSet<>();
     private final Set<BlockPos> leave = new HashSet<>();
+    /** The doors that were just clicked, each with the ticks until it may be clicked again. */
+    private final Map<BlockPos, Integer> clicked = new HashMap<>();
     private ClientLevel level;
-    private int cooldown;
     private int idle;
 
     Doors(Walker walker) {
@@ -85,20 +88,21 @@ final class Doors {
             }
             level = client.level;
         }
-        cooldown = Math.max(0, cooldown - 1);
+        clicked.replaceAll((pos, ticks) -> ticks - 1);
+        clicked.values().removeIf(ticks -> ticks <= 0);
         open.removeIf(pos -> !isOpen(level.getBlockState(pos)) || pos.distToCenterSqr(player.position()) > FAR * FAR);
-        if (open.isEmpty() || steps == null || cooldown > 0 || paused || player.isUsingItem()
+        if (open.isEmpty() || steps == null || paused || player.isUsingItem()
                 || player.isSecondaryUseActive() || client.gameMode.isDestroying()) {
             return;
         }
         for (BlockPos pos : open) {
             // A door with a redstone signal, such as from a pressure plate, closes by itself.
-            if (level.getBlockState(pos).getValue(BlockStateProperties.POWERED) || touches(player, pos) || isAhead(steps, pos)) {
+            if (level.getBlockState(pos).getValue(BlockStateProperties.POWERED) || clicked.containsKey(pos) || touches(player, pos) || isAhead(steps, pos)) {
                 continue;
             }
             if (walker.click(client, player, pos) || level.getBlockState(pos.above()).getBlock() instanceof DoorBlock
                     && walker.click(client, player, pos.above())) {
-                cooldown = COOLDOWN;
+                clicked.put(pos, COOLDOWN);
                 return;
             }
         }
