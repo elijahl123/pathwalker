@@ -105,6 +105,8 @@ final class Walker {
     /** Jumping on a field ruins it, so this is only for when nothing else has helped. */
     private static final int FIELD_BLOCKED_TICKS = 30;
     private static final double GENTLE_DEPTH = 0.55;
+    /** How far beside a step up a swimmer first gets back in line with it. */
+    private static final double OUT_OF_LINE = 0.2;
     /** The game lifts a player out of water at a speed of 0.3. */
     private static final double LIFTED = 0.2;
     /** Roughly how far ahead a jump leads. */
@@ -2225,6 +2227,13 @@ final class Walker {
                 floating = gently && player.getDeltaMovement().y > LIFTED && player.getY() < to.y();
                 jump = gently ? !floating && player.getY() < to.y() - GENTLE_DEPTH : water || ground && below && distance < 1.35 && facing(player, x, z) < 25;
                 careful = ground && !below;
+                boolean east = to.x() != from.x();
+                if (water && below && east != (to.z() != from.z())
+                        && Math.abs(east ? z - player.getZ() : x - player.getX()) > OUT_OF_LINE) {
+                    // Back in line first. Pushing against the edge as well leaves too little strength against a current.
+                    x = east ? player.getX() : x;
+                    z = east ? z : player.getZ();
+                }
             }
             case LEAP -> {
                 double done = Math.hypot(player.getX() - from.x() - 0.5, player.getZ() - from.z() - 0.5);

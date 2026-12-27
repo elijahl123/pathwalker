@@ -5953,6 +5953,19 @@ public class WalkerGameTest implements FabricClientGameTest {
     // With Baritone, whichever engine is the usual one
 
     /** Checks as well that Baritone took the trips in it, and did not leave them to the other engine. */
+    /** A step up at the side of a tunnel, whose current holds the player where the ceiling is too low to jump. */
+    private void climbOutOfCurrent(String name) {
+        fill(2, 1, -6, 14, 8, 4, "stone");
+        fill(4, 1, 0, 11, 2, 0, "air");
+        fill(6, 2, -4, 6, 3, 0, "air");
+        fill(4, 1, 0, 4, 1, 0, "water");
+        command("goto set breaking false");
+        context.waitTicks(60);
+        server("tp @p 6.4 101 0.3");
+        go(name, "goto pos 6 102 -4", 160);
+        command("goto set breaking true");
+    }
+
     private void baritone(String name, Runnable body) {
         scenario("engine: " + name, () -> {
             String usual = context.computeOnClient(c -> PathwalkerClient.config.engine);
@@ -6338,6 +6351,19 @@ public class WalkerGameTest implements FabricClientGameTest {
             go("places a step against a current", "goto pos 11 103 0", 400);
             check("places a step against a current without giving up", Pilot.losses == losses);
             command("goto set breaking true");
+        });
+
+        baritone("climbs out of a current", () -> {
+            climbOutOfCurrent("climbs out of a current");
+        });
+
+        scenario("climbs out of a current with the old engine", () -> {
+            command("goto set engine classic");
+            try {
+                climbOutOfCurrent("climbs out of a current with the old engine");
+            } finally {
+                command("goto set engine baritone");
+            }
         });
 
         baritone("climbs out of a wet pit", () -> {
