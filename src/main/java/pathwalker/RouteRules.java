@@ -67,12 +67,25 @@ final class RouteRules extends CalculationContext {
 
     @Override
     public double breakCostMultiplierAt(int x, int y, int z, BlockState current) {
+        if (isLoose(x, y - 1, z)) {
+            // Baritone looks at what is above and beside a block, but not at the floor that comes down with it.
+            return ActionCosts.COST_INF;
+        }
         Cell cell = cell(x, y, z);
         if (cell.breakTicks() != Cell.NEVER) {
             return cell.effort();
         }
         // What the player could just walk through, such as grass, isn't known as breakable here.
         return cell.passable() && !cell.danger() && (isLive() ? view : steady).mayClear(current, new BlockPos(x, y, z)) ? 1 : ActionCosts.COST_INF;
+    }
+
+    /** Whether this is sand or gravel over a hole, which stays up only until a block next to it changes. */
+    private boolean isLoose(int x, int y, int z) {
+        int down = y;
+        while (cell(x, down, z).falling()) {
+            down--;
+        }
+        return down < y && cell(x, down, z).passable();
     }
 
     @Override

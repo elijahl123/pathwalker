@@ -879,6 +879,26 @@ public class WalkerGameTest implements FabricClientGameTest {
             at("under gravel", 9, Y + 1, 0);
         });
 
+        for (String engine : List.of(Config.BARITONE, Config.CLASSIC)) {
+            scenario("no tunnel over loose gravel, " + engine, () -> {
+                fill(1, -12, -3, 9, 5, 3, "bedrock");
+                fill(1, 1, -1, 9, 2, 1, "stone");
+                fill(3, -10, 0, 7, -1, 0, "air");
+                fill(3, 0, 0, 7, 0, 0, "gravel strict");
+                fill(1, 1, -14, 1, 5, -4, "bedrock");
+                fill(1, 1, 4, 1, 5, 14, "bedrock");
+                server("item replace entity @p hotbar.3 with minecraft:diamond_pickaxe");
+                command("goto set engine " + engine);
+                try {
+                    go("no tunnel over loose gravel, " + engine, "goto pos 11 101 0", 1500);
+                    at("no tunnel over loose gravel, " + engine, 11, Y + 1, 0);
+                    check("the gravel stayed up, " + engine, blocks("gravel", 3, 0, 0, 7, 0, 0) == 5);
+                } finally {
+                    command("goto set engine baritone");
+                }
+            });
+        }
+
         scenario("no digging onto loose gravel", () -> {
             server("item replace entity @p hotbar.3 with minecraft:diamond_pickaxe");
             fill(-12, -16, -12, 12, 0, 12, "stone");
