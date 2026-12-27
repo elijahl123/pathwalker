@@ -176,6 +176,8 @@ interface Target {
         private int limit;
         /** Places from which nothing of the group could be broken. */
         private final Set<Pos> avoid = new HashSet<>();
+        /** Places in water, from which breaking the group would take too long. */
+        private Set<Pos> wet = Set.of();
         private SeedSearch seedSearch;
         private boolean looking;
         private int skips;
@@ -313,7 +315,12 @@ interface Target {
         }
 
         private Goal touching(LocalPlayer player) {
-            return touching(player, found, grouped ? avoid : Set.of());
+            if (!grouped) {
+                return touching(player, found, Set.of());
+            }
+            Set<Pos> left = new HashSet<>(avoid);
+            left.addAll(wet);
+            return touching(player, found, left);
         }
 
         /** Where to stand to break any one of these. */
@@ -347,6 +354,15 @@ interface Target {
         /** Has the rest of the group approached from elsewhere. False when this place was left out already. */
         boolean avoid(BlockPos feet) {
             return grouped && avoid.size() < MAX_AVOID && avoid.add(new Pos(feet.getX(), feet.getY(), feet.getZ()));
+        }
+
+        /** Has the group approached from anywhere but these places in water. */
+        void avoidWater(Set<Pos> wet) {
+            this.wet = wet;
+        }
+
+        boolean avoidsWater() {
+            return !wet.isEmpty();
         }
 
         /**

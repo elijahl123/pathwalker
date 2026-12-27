@@ -6253,6 +6253,56 @@ public class WalkerGameTest implements FabricClientGameTest {
             command("guard off");
         });
 
+        baritone("digs out of a wet pit", () -> {
+            fill(2, 1, -4, 12, 4, 4, "stone");
+            fill(4, 1, 0, 4, 4, 0, "air");
+            fill(4, 1, 0, 4, 1, 0, "water");
+            server("give @p minecraft:iron_pickaxe");
+            server("tp @p 4.5 101 0.5");
+            context.waitTicks(10);
+            int losses = Pilot.losses;
+            go("tunnels out of a wet pit", "goto pos 10 101 0", 400);
+            check("tunnels out of a wet pit without giving up", Pilot.losses == losses);
+        });
+
+        baritone("digs out of a deep wet pit", () -> {
+            fill(2, 1, -4, 12, 7, 4, "stone");
+            fill(4, 1, 0, 4, 7, 0, "air");
+            fill(4, 1, 0, 4, 3, 0, "water");
+            server("give @p minecraft:iron_pickaxe");
+            server("tp @p 4.5 103 0.5");
+            context.waitTicks(10);
+            int losses = Pilot.losses;
+            go("tunnels out of a deep wet pit", "goto pos 10 103 0", 400);
+            check("tunnels out of a deep wet pit without giving up", Pilot.losses == losses);
+        });
+
+        baritone("swims under a low ceiling", () -> {
+            fill(2, 1, -4, 14, 8, 4, "stone");
+            fill(4, 1, 0, 4, 8, 0, "air");
+            fill(4, 1, 0, 12, 3, 0, "air");
+            fill(4, 1, 0, 12, 2, 0, "water");
+            fill(3, 4, 0, 3, 8, 0, "air");
+            server("tp @p 3.5 104 0.5");
+            context.waitTicks(10);
+            int losses = Pilot.losses;
+            go("swims under a low ceiling", "goto pos 12 102 0", 400);
+            check("swims under a low ceiling without giving up", Pilot.losses == losses);
+        });
+
+        baritone("climbs out of a wet pit", () -> {
+            fill(-6, 1, -6, 6, 8, 6, "stone");
+            fill(0, 1, 0, 0, 8, 0, "air");
+            fill(0, 1, 0, 0, 1, 0, "water");
+            server("give @p minecraft:iron_pickaxe");
+            server("give @p minecraft:cobblestone 32");
+            server("tp @p 0.5 101 0.5");
+            context.waitTicks(10);
+            int losses = Pilot.losses;
+            go("climbs out of a wet pit", "goto pos 3 109 3", 600);
+            check("climbs out of a wet pit without giving up", Pilot.losses == losses);
+        });
+
         baritone("a whole craft", this::ironFromNothing);
         baritone("a whole putaway", this::putsAway);
     }

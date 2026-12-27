@@ -77,6 +77,10 @@ final class RouteRules extends CalculationContext {
 
     @Override
     public double costOfPlacingAt(int x, int y, int z, BlockState current) {
+        if (isLive() && !current.canBeReplaced()) {
+            // Baritone asks again in the middle of a step, when the block may just have been placed.
+            return placeBlockCost;
+        }
         if (!hasThrowaway || !worldBorder.canPlaceAt(x, z) || !mayPlace(x, y, z)) {
             return ActionCosts.COST_INF;
         }

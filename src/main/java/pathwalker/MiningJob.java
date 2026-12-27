@@ -25,6 +25,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.world.entity.item.FallingBlockEntity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.BlockItem;
@@ -99,6 +100,9 @@ final class MiningJob implements Job {
     /** The rest of a tree is worth a longer search than that of a batch, which others can take the place of. */
     private static final int TREE_NODES = 20_000;
     private static final int BATCH_NODES = 6_000;
+    /** Getting out of the water is worth it when breaking a block from there saves this many ticks. */
+    private static final int WADE_TICKS = 40;
+    private static final int MAX_WADES = 3;
     /** How many batches in different places to compare, and how far to look for a way to each. */
     private static final int OPTIONS = 3;
     private static final int SCOUT_NODES = 20_000;
@@ -191,6 +195,8 @@ final class MiningJob implements Job {
     private int gasps;
     /** Whether the player has been in water while breaking this block, where that takes five times as long. */
     private boolean wet;
+    /** How often the player got out of the water to break something of this batch from there. */
+    private int waded;
     private int misses;
     /** For how long the player has been in the air instead of beginning with the next log. */
     private int airborne;
@@ -345,7 +351,10 @@ final class MiningJob implements Job {
         }
         switch (trip) {
             case BLOCKS -> {
-                if (!trees && !queue.isEmpty() && !fresh) {
+                if (target.avoidsWater()) {
+                    // Then from there after all.
+                    target.avoidWater(Set.of());
+                } else if (!trees && !queue.isEmpty() && !fresh) {
                     PathwalkerClient.LOGGER.info("No way to {} more {}: {}", queue.size(), name, reason);
                     abandoned.addAll(queue);
                     queue.clear();
@@ -592,6 +601,9 @@ final class MiningJob implements Job {
         if ((expected < amount || finishing) && ended == null) {
             updateQueue(player, Math.max(1, amount - expected));
             BlockPos next = nextInReach(player);
+            if (next != null && isBetterAshore(player, next) && goOn(client, player)) {
+                return;
+            }
             if (next != null) {
                 begin(client, player, next);
                 return;
@@ -783,6 +795,8 @@ final class MiningJob implements Job {
             queue.addAll(blocks(options.get(0)));
         }
         fresh = true;
+        waded = 0;
+        target.avoidWater(Set.of());
     }
 
     private void lineUpOptions(LocalPlayer player, List<Pos> from, int most) {
@@ -894,6 +908,8 @@ final class MiningJob implements Job {
         abandoned.remove(first);
         queue.clear();
         fresh = true;
+        waded = 0;
+        target.avoidWater(Set.of());
         if (trees) {
             Set<BlockPos> apart = new Grove(player.level(), this::wanted).others(first);
             queue.add(first);
@@ -1192,6 +1208,25 @@ final class MiningJob implements Job {
             }
         }
         return null;
+    }
+
+    /**
+     * Whether to look for a dry place to break this from, because breaking anything takes five times as long while the
+     * player is afloat. Not from under water, where the way out may be long. Only says so a few times for each batch.
+     */
+    private boolean isBetterAshore(LocalPlayer player, BlockPos p) {
+        BlockState state = player.level().getBlockState(p);
+        if (trees || plenty || fresh || swimming || waded >= MAX_WADES || !player.isInWater() || player.onGround() || Walker.isUnderWater(player)
+                || Tools.breakTicks(player, state, state.getDestroySpeed(player.level(), p)) * 4 < WADE_TICKS) {
+            return false;
+        }
+        waded++;
+        int reach = (int) Math.ceil(player.blockInteractionRange());
+        BlockPos feet = player.blockPosition();
+        target.avoidWater(BlockPos.betweenClosedStream(feet.offset(-reach, -reach, -reach), feet.offset(reach, reach, reach))
+                .filter(w -> player.level().getFluidState(w).is(FluidTags.WATER)).map(w -> new Pos(w.getX(), w.getY(), w.getZ()))
+                .collect(Collectors.toSet()));
+        return true;
     }
 
     /** What the queue leaves out of a big vein can be in the way of the rest, and is just as good. */

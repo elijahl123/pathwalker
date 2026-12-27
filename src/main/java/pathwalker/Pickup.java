@@ -11,6 +11,7 @@ import java.util.function.Predicate;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.tags.FluidTags;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.Item;
@@ -23,6 +24,8 @@ final class Pickup {
     static final int DROP_TICKS = 14;
     static final int RADIUS = 6;
     private static final int MAX_TRIPS = 2;
+    /** How far up in water to look for items. */
+    private static final int MAX_RISE = 32;
 
     private final Walker walker;
     private final int radius;
@@ -112,10 +115,19 @@ final class Pickup {
     private Set<ItemEntity> drops(LocalPlayer player, boolean fitting) {
         Set<ItemEntity> items = new HashSet<>();
         for (BlockPos p : places) {
-            items.addAll(player.level().getEntitiesOfClass(ItemEntity.class, new AABB(p).inflate(radius).expandTowards(0, -below, 0),
+            items.addAll(player.level().getEntitiesOfClass(ItemEntity.class, new AABB(p).inflate(radius).expandTowards(0, -below, 0).expandTowards(0, water(player, p), 0),
                     item -> item.isAlive() && wanted.test(item.getItem().getItem()) && fitting == fits(player, item)));
         }
         return items;
+    }
+
+    /** How much water there is above a place. Items rise in it, further than the radius while the player is up for air. */
+    private static int water(LocalPlayer player, BlockPos place) {
+        int height = 0;
+        while (height < MAX_RISE && player.level().getFluidState(place.above(height + 1)).is(FluidTags.WATER)) {
+            height++;
+        }
+        return height;
     }
 
     /** Whether there is room in the inventory for at least a part of this. */

@@ -363,8 +363,16 @@ final class Pilot {
         if (++idle <= STUCK_TICKS) {
             return false;
         }
-        PathwalkerClient.LOGGER.info("Baritone got stuck at {}, step {} of {}", player.position(), index, path == null ? 0 : path.steps().size());
+        PathwalkerClient.LOGGER.info("Baritone got stuck at {}, step {} of {}{}", player.position(), index, path == null ? 0 : path.steps().size(),
+                path == null || index + 1 >= path.steps().size() ? "" : ", " + describe(player, path.steps().get(index + 1)));
         return true;
+    }
+
+    /** The next step and the blocks there, to find out later why it didn't work. */
+    private static String describe(LocalPlayer player, Step next) {
+        BlockPos feet = new BlockPos(next.pos().x(), next.pos().y(), next.pos().z());
+        return next + " on " + player.level().getBlockState(feet.below()) + " into " + player.level().getBlockState(feet) + " and "
+                + player.level().getBlockState(feet.above());
     }
 
     private RouteRules rules(LocalPlayer player) {
