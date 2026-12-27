@@ -119,7 +119,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             // Last, because they end far from where the others take place.
             elytraScenarios();
         }
-        if (selected("ride terrain") || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("horseback terrain part " + i)) || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("elytra terrain part " + i)) || selected("ocean terrain") || selected("dig terrain") || selected("walk terrain") || selected("deep terrain") || selected("far terrain") || selected("craft terrain") || selected("mine terrain") || WOODS.stream().anyMatch(b -> selected("wood terrain " + b)) || selected("expose terrain")
+        if (selected("ride terrain") || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("horseback terrain part " + i)) || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("elytra terrain part " + i)) || selected("engine terrain") || selected("ocean terrain") || selected("dig terrain") || selected("walk terrain") || selected("deep terrain") || selected("far terrain") || selected("craft terrain") || selected("mine terrain") || WOODS.stream().anyMatch(b -> selected("wood terrain " + b)) || selected("expose terrain")
                 || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("plenty terrain part " + i))
                 || selected("build terrain") || selected("hunt terrain") || selected("fish terrain") || selectsPlaces() || selectsBench()) {
             runTerrain();
@@ -174,6 +174,15 @@ public class WalkerGameTest implements FabricClientGameTest {
                 if (selected("plenty terrain part " + part)) {
                     plentyTerrain(part);
                 }
+            }
+            if (selected("engine terrain")) {
+                server("gamemode survival @p");
+                server("tp @p " + ground());
+                kit();
+                context.waitTicks(100);
+                String result = EngineProof.run(context);
+                PathwalkerClient.LOGGER.info("SCENARIO engine terrain: {}", result);
+                check("Baritone mines by itself", carried("raw_iron") >= 6);
             }
             if (selected("ocean terrain")) {
                 oceanTerrain();

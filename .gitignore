@@ -7,3 +7,6 @@ run/
 *.iml
 .vscode/
 .DS_Store
+
+# Baritone, built from the fork (see README, "Building")
+libs/

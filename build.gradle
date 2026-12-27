@@ -8,12 +8,22 @@ base {
 
 repositories {
     mavenCentral()
+    // Baritone, built from the fork. See "Building" in README.md.
+    exclusiveContent {
+        forRepository {
+            maven { url = file('libs') }
+        }
+        filter { includeGroup 'baritone' }
+    }
 }
 
 dependencies {
     minecraft "com.mojang:minecraft:${minecraft_version}"
     implementation "net.fabricmc:fabric-loader:${loader_version}"
     implementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
+    // Goes into the jar as a mod of its own, so that it can be replaced by another build of it.
+    implementation "baritone:baritone-fabric-mc${minecraft_version}:${baritone_version}"
+    include "baritone:baritone-fabric-mc${minecraft_version}:${baritone_version}"
 
     testImplementation 'org.junit.jupiter:junit-jupiter:5.13.4'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
