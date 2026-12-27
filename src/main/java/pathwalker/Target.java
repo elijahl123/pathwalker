@@ -17,11 +17,13 @@ import net.minecraft.tags.FluidTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import pathwalker.core.Goal;
 import pathwalker.core.Path;
 import pathwalker.core.Pos;
@@ -616,8 +618,11 @@ interface Target {
 
         /** The place to go to for an item. On farmland, slabs and similar it is the block above, as for the player's feet. */
         static Pos lying(ItemEntity item) {
-            if (!item.onGround() || item.isInWater()) {
+            if (item.isInWater()) {
                 return new Pos(Mth.floor(item.getX()), Mth.floor(item.getY()), Mth.floor(item.getZ()));
+            }
+            if (!item.onGround()) {
+                return landing(item);
             }
             int y = Mth.floor(item.getY() + 0.65);
             AABB box = item.getBoundingBox();
@@ -630,6 +635,23 @@ interface Target {
                 }
             }
             return new Pos(Mth.floor(item.getX()), y, Mth.floor(item.getZ()));
+        }
+
+        /** Where an item in the air comes down if it falls straight. There may be no way to where it is now. */
+        private static Pos landing(ItemEntity item) {
+            Level level = item.level();
+            BlockPos start = item.blockPosition();
+            for (BlockPos p = start; p.getY() > level.getMinY(); p = p.below()) {
+                if (!level.getFluidState(p).isEmpty()) {
+                    return new Pos(p.getX(), p.getY(), p.getZ());
+                }
+                BlockPos below = p.below();
+                VoxelShape shape = level.getBlockState(below).getCollisionShape(level, below);
+                if (!shape.isEmpty()) {
+                    return new Pos(p.getX(), Mth.floor(below.getY() + shape.max(Direction.Axis.Y) + 0.65), p.getZ());
+                }
+            }
+            return new Pos(start.getX(), start.getY(), start.getZ());
         }
 
         /** Whether an item isn't where the way leads any more. */

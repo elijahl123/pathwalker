@@ -198,6 +198,8 @@ final class MiningJob implements Job {
     private int gasps;
     /** Whether the player has been in water while breaking this block, where that takes five times as long. */
     private boolean wet;
+    /** Whether the player has been hanging on a vine or a ladder meanwhile, where it takes just as long. */
+    private boolean hung;
     /** How often the player got out of the water to break something of this batch from there. */
     private int waded;
     private int misses;
@@ -699,7 +701,7 @@ final class MiningJob implements Job {
     /** The items to go for. What lies in the crown of a giant tree isn't worth the climb over leaves that are about to go. */
     private List<ItemEntity> drops(LocalPlayer player) {
         List<ItemEntity> open = pickup.open(player);
-        return !trees ? open : open.stream().filter(item -> item.getY() - player.level().getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
+        return !trees ? open : open.stream().filter(item -> Target.Drop.lying(item).y() - player.level().getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES,
                 item.getBlockX(), item.getBlockZ()) <= CROWN).toList();
     }
 
@@ -1095,6 +1097,7 @@ final class MiningJob implements Job {
         gasps = walker.gasps();
         misses = 0;
         wet = false;
+        hung = false;
         double ticks = Tools.breakTicks(player, state, state.getDestroySpeed(player.level(), pos));
         digLimit = (int) Math.min(100 + 6 * ticks, 100_000);
         dig(client, player);
@@ -1145,6 +1148,7 @@ final class MiningJob implements Job {
         }
         // Not only now, because a floating player bobs up and down.
         wet |= player.isInWater();
+        hung |= Walker.isHanging(player);
         misses = walker.dig(client, player, digging, items == null ? Tools.Want.DROPS : Tools.Want.COMMON_DROPS) ? 0 : misses + 1;
         // After going away to breathe, set out again at once, or that air is used up by waiting.
         boolean outOfReach = walker.wasDisplaced() && misses > 0 || misses > (wet ? MAX_WET_MISSES : MAX_MISSES);
@@ -1156,7 +1160,7 @@ final class MiningJob implements Job {
             walker.stay(client, player);
             return;
         }
-        if (outOfReach || ++digTicks > (wet ? 5 * digLimit : digLimit) || !allowed(player, digging)) {
+        if (outOfReach || ++digTicks > (wet || hung ? 5 * digLimit : digLimit) || !allowed(player, digging)) {
             PathwalkerClient.LOGGER.info("Leaving {} at {} after {} ticks from {}", name, digging, digTicks, player.position());
             // It may work from another place.
             missedFrom.put(digging, player.blockPosition());

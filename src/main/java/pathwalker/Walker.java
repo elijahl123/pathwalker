@@ -2444,6 +2444,7 @@ final class Walker {
         BlockHitResult hit = aim(player, pos, true);
         press(client.options.keyAttack, false);
         halt(client);
+        press(client.options.keyShift, isHanging(player));
         if (water) {
             // A stream would carry the player off, and every new start on a block is from the beginning.
             boolean deep = isDeep(player);
@@ -2605,10 +2606,11 @@ final class Walker {
         return view.now(p.x(), y, p.z()).water() && (view.now(p.x(), y + 1, p.z()).water() || view.now(p.x(), y - 1, p.z()).top() <= 0);
     }
 
-    /** Lets go of every key, but holds on to a place in water that streams. */
+    /** Lets go of every key, but holds on to a vine or a ladder and to a place in water that streams. */
     void stay(Minecraft client, LocalPlayer player) {
         release(client);
         if (!player.isInWater()) {
+            press(client.options.keyShift, isHanging(player));
             return;
         }
         if (anchor == null || flatDistance(player, anchor) > WASHED_AWAY) {
@@ -2616,6 +2618,11 @@ final class Walker {
         }
         press(client.options.keyJump, isDeep(player));
         steer(client.options, player, anchor.x, anchor.z);
+    }
+
+    /** Whether the player would slide down a vine or a ladder without sneaking. On scaffolding that does the opposite. */
+    static boolean isHanging(LocalPlayer player) {
+        return !player.onGround() && !player.isInWater() && player.onClimbable() && !player.getInBlockState().is(Blocks.SCAFFOLDING);
     }
 
     /** Where to stay while working on a block in water: near by, in sight of it, and out of the water if possible. */

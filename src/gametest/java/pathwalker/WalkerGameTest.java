@@ -6490,6 +6490,41 @@ public class WalkerGameTest implements FabricClientGameTest {
             });
         }
 
+        for (String engine : List.of(Config.BARITONE, Config.CLASSIC)) {
+            scenario("holds on to a vine while digging, " + engine, () -> {
+                fill(5, 1, -3, 9, 14, 3, "bedrock");
+                fill(4, 1, 0, 4, 7, 0, "vine[east=true]");
+                fill(4, 11, 0, 4, 11, 0, "oak_log");
+                server("give @p minecraft:iron_axe");
+                context.waitTicks(5);
+                command("goto set engine " + engine);
+                command("goto set range 32");
+                try {
+                    go("mines from a vine, " + engine, "mine oak_log 1", 1500);
+                    check("mines from a vine, " + engine + ", in " + lastTicks + " ticks, left on the ground " + droppedLogs(), carried("oak_log") == 1 && lastTicks < 700);
+                } finally {
+                    command("goto set range unlimited");
+                    command("goto set engine baritone");
+                }
+            });
+
+            scenario("digs its way up a vine, " + engine, () -> {
+                fill(5, 1, -3, 9, 8, 3, "bedrock");
+                fill(4, 1, 0, 4, 8, 0, "vine[east=true]");
+                // Right above the vine, where it is in the way of the head.
+                fill(4, 10, 0, 4, 10, 0, "stone");
+                server("give @p minecraft:iron_pickaxe");
+                context.waitTicks(5);
+                command("goto set engine " + engine);
+                try {
+                    go("digs its way up a vine, " + engine, "goto pos 7 109 0", 800);
+                    check("digs its way up a vine, " + engine + ", in " + lastTicks + " ticks", lowestHealth == 20 && lastTicks < 500);
+                } finally {
+                    command("goto set engine baritone");
+                }
+            });
+        }
+
         baritone("climbs out of a wet pit", () -> {
             fill(-6, 1, -6, 6, 8, 6, "stone");
             fill(0, 1, 0, 0, 8, 0, "air");
@@ -8441,6 +8476,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             context.waitTicks(5);
             List<String> before = hotbar();
             go("puts away out of shulker boxes", "putaway depot", 2500);
+            caughtUp(() -> storedInDepot().getOrDefault("white_shulker_box", 0) == 1 && storedInDepot().getOrDefault("oak_log", 0) == 23);
             Map<String, Integer> all = storedInDepot();
             check("everything is in the chests " + all, all.getOrDefault("stone", 0) == 1290 && all.getOrDefault("diamond", 0) == 10 && all.getOrDefault("diamond_sword", 0) == 1
                     && all.getOrDefault("dirt", 0) == 256 && all.getOrDefault("oak_log", 0) == 23 && all.getOrDefault("bread", 0) == 4);
