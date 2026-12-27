@@ -90,7 +90,13 @@ public final class Batches {
 
     /** A block and those close to it. What touches comes before everything else, so a vein stays together. */
     public static List<Pos> around(Pos seed, List<Pos> blocks, int size, ToDoubleFunction<Pos> burden) {
-        return grow(seed, blocks, size, blocks.stream().mapToDouble(burden).toArray(), 0).blocks;
+        List<Pos> all = blocks;
+        if (!blocks.contains(seed)) {
+            // It may have turned up since the list was made.
+            all = new ArrayList<>(blocks);
+            all.add(seed);
+        }
+        return grow(seed, all, size, all.stream().mapToDouble(burden).toArray(), 0).blocks;
     }
 
     private static Batch grow(Pos seed, List<Pos> blocks, int size, double[] burdens, double away) {

@@ -43,6 +43,13 @@ class BatchesTest {
     }
 
     @Test
+    void beginsWithABlockThatIsNotOnTheList() {
+        Pos seed = new Pos(5, 0, 0), next = new Pos(6, 1, 0);
+        assertEquals(List.of(seed), Batches.around(seed, List.of(), 4, p -> 1));
+        assertEquals(List.of(seed, next), Batches.around(seed, List.of(next), 4, p -> 1));
+    }
+
+    @Test
     void offersBatchesInDifferentPlaces() {
         List<Pos> vein = List.of(new Pos(7, 0, 0), new Pos(8, 1, 0), new Pos(9, 1, 1));
         List<Pos> all = List.of(new Pos(-5, 0, 0), vein.get(0), vein.get(1), vein.get(2), new Pos(0, 0, 30));
