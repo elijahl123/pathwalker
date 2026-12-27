@@ -160,8 +160,9 @@ final class Pilot {
         s.allowBreak.value = config.breaking;
         s.allowPlace.value = config.placing;
         s.allowSprint.value = config.sprint;
-        s.allowParkour.value = parkour;
-        s.allowParkourAscend.value = parkour;
+        // Leaves may be gone before the player lands on them.
+        s.allowParkour.value = parkour && !walker.isFelling();
+        s.allowParkourAscend.value = parkour && !walker.isFelling();
         jumping = parkour;
         s.allowSwimming.value = parkour;
         s.maxFallHeightNoWater.value = unhurt ? BUCKET_FALL : config.maxFall;

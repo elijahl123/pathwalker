@@ -95,6 +95,7 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/goto set breakpause true` | Wait for a quarter of a second after each block, as the game does. Always so on servers and in worlds open to LAN |
 | `/goto set homerange 500` | Go back to a crafting table or furnace in a protected area from up to 500 blocks away rather than make a new one. 300 by default, 0 for never |
 | `/goto set breaking false` | Turn digging off completely |
+| `/goto set engine classic` | Leave Baritone out and use only Pathwalker's own engine. See [The engine](#the-engine) |
 | `/goto set containers false` | Allow breaking chests, furnaces, beds and similar (protected by default) |
 | `/goto set sprint false` | Walk only, which also turns parkour off |
 | `/goto set parkour false` | No sprint jumping, wide leaps or fast swimming |

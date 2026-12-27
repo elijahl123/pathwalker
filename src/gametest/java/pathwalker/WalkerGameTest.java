@@ -2168,6 +2168,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             server("item replace entity @p inventory.3 with minecraft:emerald 5");
             context.waitTicks(5);
             go("puts away next to chests it can't open", "putaway depot", 900);
+            caughtUp(() -> storedInDepot().getOrDefault("emerald", 0) == 5);
             check("put in another one", storedInDepot().getOrDefault("emerald", 0) == 5 && stored(6, 1, 5).equals(blocked));
             command("wp remove depot");
         });
@@ -4522,7 +4523,8 @@ public class WalkerGameTest implements FabricClientGameTest {
 
     // Whole tasks as a player would give them, timed and recorded, to compare versions.
 
-    private static final List<String> BENCHES = List.of("travel", "mine", "wetmine", "armor", "armorsplit", "build", "farm");
+    private static final List<String> BENCHES = List.of("travel", "mine", "wetmine", "armor", "armorsplit", "build", "farm",
+            "baretravel", "ores", "bareores");
     private static final int[][] BENCH_PLACES = {{0, 0}, {320, 0}, {0, 320}, {-320, 0}, {0, -320}};
     private Probe probe;
 
@@ -4619,6 +4621,11 @@ public class WalkerGameTest implements FabricClientGameTest {
         return y;
     }
 
+    private void sampleBare() {
+        probe.sample();
+        lowestHealth = Math.min(lowestHealth, context.computeOnClient(c -> c.player.getHealth()));
+    }
+
     private void bench(String task, int place) {
         String name = "bench " + task + " " + place;
         server("gamemode spectator @p");
@@ -4678,6 +4685,30 @@ public class WalkerGameTest implements FabricClientGameTest {
                 run(name + " coal", "mine coal_ore 24 return base", 20000);
                 result = carried("raw_iron") + "/12 raw iron, " + carried("coal") + "/24 coal, "
                         + (context.computeOnClient(c -> c.player.blockPosition().closerThan(new BlockPos(x, y, z), 2)) ? "came back" : "NOT BACK");
+            }
+            // The same with Baritone alone, as somebody would use it who has only that.
+            case "baretravel" -> {
+                kit();
+                probe = new Probe(name);
+                EngineProof.travel(context, this::sampleBare, x + 400, z);
+                boolean out = context.computeOnClient(c -> c.player.getBlockX() == x + 400 && c.player.getBlockZ() == z);
+                EngineProof.travel(context, this::sampleBare, x, z);
+                boolean back = context.computeOnClient(c -> c.player.getBlockX() == x && c.player.getBlockZ() == z);
+                result = (out ? "arrived" : "NOT ARRIVED") + ", " + (back ? "came back" : "NOT BACK");
+            }
+            case "ores", "bareores" -> {
+                kit();
+                server("give @p minecraft:torch 32");
+                probe = new Probe(name);
+                if (task.equals("ores")) {
+                    run(name + " iron", "mine iron_ore 12", 20000);
+                    run(name + " coal", "mine coal_ore 24", 20000);
+                } else {
+                    lowestHealth = 20;
+                    EngineProof.mine(context, this::sampleBare, 12, "iron_ore", "deepslate_iron_ore");
+                    EngineProof.mine(context, this::sampleBare, 24, "coal_ore", "deepslate_coal_ore");
+                }
+                result = carried("raw_iron") + "/12 raw iron, " + carried("coal") + "/24 coal, lowest health " + lowestHealth;
             }
             case "wetmine" -> {
                 kit();
@@ -5935,6 +5966,13 @@ public class WalkerGameTest implements FabricClientGameTest {
                 context.runOnClient(c -> PathwalkerClient.config.engine = usual);
             }
         });
+    }
+
+    /** Gives the server time for the last clicks. It may be many ticks behind here, and what counts is what it has in the end. */
+    private void caughtUp(java.util.function.BooleanSupplier done) {
+        for (int i = 0; i < 400 && !done.getAsBoolean(); i++) {
+            context.waitTick();
+        }
     }
 
     /** Runs until this is so, or for a number of ticks at most. */
@@ -8092,6 +8130,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             server("item replace entity @p inventory.4 with minecraft:" + boxOf("shulker_box", "mine", "stone 3"));
             context.waitTicks(3);
             go("puts away with a shulker box", "putaway depot", 900);
+            caughtUp(() -> storedInDepot().getOrDefault("shulker_box", 0) == 1);
             check("the emeralds are there", storedInDepot().getOrDefault("emerald", 0) == 5);
             check("the box is in a chest, not in the other box", storedInDepot().getOrDefault("shulker_box", 0) == 1 && !stored(6, 1, 5).containsKey("shulker_box"));
             command("wp remove depot");

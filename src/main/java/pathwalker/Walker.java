@@ -44,6 +44,7 @@ import net.minecraft.world.level.block.DoorBlock;
 import net.minecraft.world.level.block.FallingBlock;
 import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.level.block.LadderBlock;
+import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
@@ -1439,9 +1440,34 @@ final class Walker {
         }
         boolean unhurt = player.getAbilities().invulnerable;
         Skills all = new Skills(unhurt ? 100 : config.maxFall, config.bucket && !unhurt && BucketLanding.ready(player),
-                canParkour(player) && failures < CAREFUL_FAILURES, air(player), Set.copyOf(refused)::contains,
+                canParkour(player) && failures < CAREFUL_FAILURES, air(player), refusals(),
                 target.mayPlace() ? Scaffold.count(player, config, this::reserved) : 0, config.boat && boating.isReady(player));
         return hasBreakPause() ? all : all.withoutPause();
+    }
+
+    /** Leaps that went wrong before, and while a tree is cut those onto its leaves high up, which may be gone before the player lands. */
+    private Predicate<Leap> refusals() {
+        Set<Leap> known = Set.copyOf(refused);
+        ClientLevel in = level;
+        return !isFelling() ? known::contains : leap -> known.contains(leap) || isShaky(in, leap.to());
+    }
+
+    boolean isFelling() {
+        return job != null && job.isFelling();
+    }
+
+    private static boolean isShaky(ClientLevel level, Pos to) {
+        BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos(to.x(), to.y() - 1, to.z());
+        BlockState ground = level.getBlockState(p);
+        if (!ground.is(BlockTags.LEAVES) || ground.getValueOrElse(LeavesBlock.PERSISTENT, false)) {
+            return false;
+        }
+        for (int i = 0; i < SHORT_FALL; i++) {
+            if (!level.getBlockState(p.move(Direction.DOWN)).getCollisionShape(level, p).isEmpty()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Whether the game's pause after every block is to be kept. Others may be playing in a world that is not the player's own. */

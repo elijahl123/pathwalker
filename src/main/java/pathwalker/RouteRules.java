@@ -102,6 +102,11 @@ final class RouteRules extends CalculationContext {
         }
     }
 
+    /** Not the vines on a tree that is being cut, for example, which may be gone at any moment. */
+    public boolean canClimbAt(int x, int y, int z) {
+        return cell(x, y, z).climbable();
+    }
+
     /** Places near monsters, spreading lava and the like. Not marked as overriding anything either. */
     public double costMultiplierAt(int x, int y, int z) {
         if (isLive()) {
