@@ -1063,7 +1063,8 @@ final class Walker {
                     return;
                 }
                 Pos at = feet(player), end = goal.reached(at.x(), at.y(), at.z()) ? at : pilot.feet();
-                Move last = end.y() <= at.y() ? Move.WALK : player.isInWater() ? Move.SWIM_UP : player.onClimbable() ? Move.CLIMB_UP : Move.WALK;
+                Move last = end.y() == at.y() ? Move.WALK : player.isInWater() ? end.y() > at.y() ? Move.SWIM_UP : Move.SWIM_DOWN
+                        : end.y() > at.y() && player.onClimbable() ? Move.CLIMB_UP : Move.WALK;
                 drop();
                 view = now(player);
                 // Baritone is content with being on the right block, or nearly that high up on a vine. The rest is up to the usual last step.
@@ -2209,7 +2210,7 @@ final class Walker {
                     }
                     // Swim back to the line between the two steps, or a current may hold the player against a wall.
                     double dx = to.x() - from.x(), dz = to.z() - from.z();
-                    double t = ((player.getX() - from.x() - 0.5) * dx + (player.getZ() - from.z() - 0.5) * dz) / (dx * dx + dz * dz);
+                    double t = ((player.getX() - from.x() - 0.5) * dx + (player.getZ() - from.z() - 0.5) * dz) / Math.max(1, dx * dx + dz * dz);
                     t = Math.clamp(t + 0.3, 0, 1);
                     x = from.x() + 0.5 + t * dx;
                     z = from.z() + 0.5 + t * dz;
