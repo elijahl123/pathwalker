@@ -10,7 +10,7 @@ and up. It also rides horses, rows boats and flies far trips with an elytra.
 1. Use Fabric Loader 0.20.1 or newer for Minecraft 26.4.1.
 2. Put Fabric API for 26.4.1 (built against 0.170.1+26.4.1) in your `mods` folder:
    https://modrinth.com/mod/fabric-api/versions
-3. Put `pathwalker-mc26.4.1-1.45.0.jar` in the same folder and start the Fabric profile.
+3. Put `pathwalker-mc26.4.1-1.46.0.jar` in the same folder and start the Fabric profile.
 
 The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Application Support/minecraft` on macOS.
 

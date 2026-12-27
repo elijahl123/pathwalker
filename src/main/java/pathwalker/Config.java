@@ -25,7 +25,7 @@ public final class Config {
             "minecraft:end_stone");
 
     /** Which engine moves the player on foot: "baritone", or "classic" for the one this mod had before. For comparing them. */
-    public String engine = CLASSIC;
+    public String engine = BARITONE;
     /** Block ids and #tags that are never broken. */
     public List<String> protectedBlocks = new ArrayList<>();
     /** Also never break chests, furnaces, signs and other blocks that hold data, or beds. */
@@ -100,7 +100,7 @@ public final class Config {
                         config.placeableBlocks = new ArrayList<>(PLACEABLE);
                     }
                     if (!ENGINES.contains(config.engine)) {
-                        config.engine = CLASSIC;
+                        config.engine = BARITONE;
                     }
                     if (config.model == null) {
                         config.model = "";

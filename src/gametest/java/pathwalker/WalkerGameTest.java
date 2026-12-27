@@ -6290,6 +6290,35 @@ public class WalkerGameTest implements FabricClientGameTest {
             check("swims under a low ceiling without giving up", Pilot.losses == losses);
         });
 
+        baritone("places a step in water", () -> {
+            fill(1, 1, -4, 12, 2, 4, "stone");
+            fill(3, 1, 0, 4, 2, 0, "air");
+            fill(3, 1, 0, 4, 1, 0, "water");
+            server("give @p minecraft:dirt 16");
+            server("tp @p 3.5 101 0.5");
+            context.waitTicks(10);
+            command("goto set breaking false");
+            int losses = Pilot.losses;
+            go("places a step in water", "goto pos 9 103 0", 400);
+            check("places a step in water without giving up", Pilot.losses == losses);
+            command("goto set breaking true");
+        });
+
+        baritone("places a step against a current", () -> {
+            fill(1, 1, -4, 12, 2, 4, "stone");
+            fill(3, 1, 0, 6, 2, 0, "air");
+            fill(3, 1, 0, 3, 1, 0, "water");
+            server("give @p minecraft:dirt 16");
+            context.waitTicks(60);
+            server("tp @p 3.5 101 0.5");
+            context.waitTicks(5);
+            command("goto set breaking false");
+            int losses = Pilot.losses;
+            go("places a step against a current", "goto pos 11 103 0", 400);
+            check("places a step against a current without giving up", Pilot.losses == losses);
+            command("goto set breaking true");
+        });
+
         baritone("climbs out of a wet pit", () -> {
             fill(-6, 1, -6, 6, 8, 6, "stone");
             fill(0, 1, 0, 0, 8, 0, "air");

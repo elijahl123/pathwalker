@@ -72,6 +72,9 @@ final class Pilot {
     /** How many steps before a block has to be placed to have one in the hotbar. */
     private static final int READY_STEPS = 6;
     private static final int BUCKET_FALL = 100;
+    /** How many times longer breaking a block takes while swimming, and the longest to wait for one, in ticks. */
+    private static final int AFLOAT = 5;
+    private static final int MAX_PATIENCE = 2_000;
     /** How long to search, in milliseconds, for a trip that is only worth it when the way is short. */
     private static final long SHORT_SEARCH = 60;
     /** The game itself waits for this many ticks after every block. */
@@ -103,7 +106,10 @@ final class Pilot {
     private Vec3 lastPlace = Vec3.ZERO;
     private int lastIndex;
     private int idle;
+    /** Whether a block was placed. */
     private boolean struck;
+    /** What was hit since something last happened, and for how long that may take. */
+    private final Map<BlockPos, Integer> digging = new HashMap<>();
     private int lettingGo;
     /** Where a block is about to be placed. */
     private BlockPos placing;
@@ -260,6 +266,7 @@ final class Pilot {
         failed = false;
         refusals = 0;
         idle = 0;
+        digging.clear();
         starts.clear();
     }
 
@@ -354,13 +361,16 @@ final class Pilot {
     }
 
     private boolean isStuck(LocalPlayer player) {
-        if (struck || index != lastIndex || !player.position().closerThan(lastPlace, 1)) {
+        // Not every hit counts, because in water digging can start over again and again.
+        boolean broke = digging.keySet().removeIf(p -> player.level().getBlockState(p).isAir() || !player.level().getFluidState(p).isEmpty());
+        if (struck || broke || index != lastIndex || !player.position().closerThan(lastPlace, 1)) {
             lastPlace = player.position();
             lastIndex = index;
             struck = false;
             idle = 0;
+            digging.clear();
         }
-        if (++idle <= STUCK_TICKS) {
+        if (++idle <= STUCK_TICKS + digging.values().stream().mapToInt(Integer::intValue).sum()) {
             return false;
         }
         PathwalkerClient.LOGGER.info("Baritone got stuck at {}, step {} of {}{}", player.position(), index, path == null ? 0 : path.steps().size(),
@@ -540,9 +550,15 @@ final class Pilot {
         if (!walker.mayBreak(player, pos, state)) {
             return refuse(pos, "break " + state.getBlock().getName().getString());
         }
-        struck = true;
+        digging.computeIfAbsent(pos.immutable(), p -> patience(player, state));
         walker.breaking(player, pos, state);
         return true;
+    }
+
+    /** For how many ticks to go on with a block at most. */
+    private static int patience(LocalPlayer player, BlockState state) {
+        double ticks = Tools.breakTicks(player, state, state.getDestroySpeed(player.level(), player.blockPosition()));
+        return (int) Math.min(MAX_PATIENCE, ticks * (player.isInWater() ? 2 * AFLOAT : 2));
     }
 
     /** Asked before every click on a block. */
