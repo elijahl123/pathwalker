@@ -182,7 +182,7 @@ final class Sources {
                 }
             }
         }
-        // Logs are often part of a house. Only trees count, and they can be close together, so this has to be exact.
+        // Logs are often part of a house. Only wood that grew counts, and trees can be close together, so this has to be exact.
         woods.sort(Comparator.comparingDouble(Wood::distance));
         for (Wood wood : woods) {
             if (wood.kinds.stream().allMatch(b -> nearest.getOrDefault(b, Double.POSITIVE_INFINITY) <= wood.distance)) {
@@ -198,7 +198,7 @@ final class Sources {
                 Pos p = new Pos(baseX + (n & 15), baseY + (n >> 8), baseZ + (n >> 4 & 15));
                 double distance = Math.sqrt(from.distSqr(new BlockPos(p.x(), p.y(), p.z())));
                 if (distance < nearest.getOrDefault(block, Double.POSITIVE_INFINITY) && usable.test(p)
-                        && MiningJob.isOutside(waypoints, p) && CraftingJob.isTree(player.level(), p)) {
+                        && MiningJob.isOutside(waypoints, p) && Timber.isGrown(player.level(), p)) {
                     nearest.put(block, distance);
                 }
             }
@@ -284,6 +284,6 @@ final class Sources {
         Level level = player.level();
         boolean isWood = from.stream().allMatch(b -> b.defaultBlockState().is(BlockTags.LOGS));
         return new MiningJob(walker, config, waypoints, name, from, Set.of(item),
-                p -> usable.test(p) && (!isWood || CraftingJob.isTree(level, p)), amount, then);
+                p -> usable.test(p) && (!isWood || Timber.isGrown(level, p)), amount, then);
     }
 }

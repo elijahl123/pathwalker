@@ -194,6 +194,7 @@ interface Target {
         private Habitats.Place place;
         /** Whether the player knows where the journey goes. */
         private boolean told;
+        private boolean local;
         private boolean looking;
         private int skips;
         private int ticks;
@@ -417,7 +418,15 @@ interface Target {
                     && p.y() > feet.getY() && p.y() <= feet.getY() + MAX_DEPTH).toList();
         }
 
+        /** Has it give up when there is none in sight, since only those close by are of any use. */
+        void stayClose() {
+            local = true;
+        }
+
         public boolean lookFurther(Minecraft client) {
+            if (local) {
+                return false;
+            }
             if (seedSearch == null && !beginSearch(client)) {
                 return looking;
             }
@@ -491,7 +500,7 @@ interface Target {
         }
 
         public String failure() {
-            if (habitat == null) {
+            if (habitat == null || local) {
                 return null;
             }
             if (!Minecraft.getInstance().hasSingleplayerServer()) {

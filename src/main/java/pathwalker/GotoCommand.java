@@ -125,6 +125,10 @@ final class GotoCommand {
                         .then(toggle("surfacefirst", c -> c.surfaceFirst, (c, v) -> c.surfaceFirst = v))
                         .then(toggle("torches", c -> c.torches, (c, v) -> c.torches = v))
                         .then(toggle("wholetrees", c -> c.wholeTrees, (c, v) -> c.wholeTrees = v))
+                        .then(toggle("loosewood", c -> c.looseWood, (c, v) -> {
+                            c.looseWood = v;
+                            Timber.forgetAll();
+                        }))
                         .then(toggle("containers", c -> c.protectContainers, (c, v) -> c.protectContainers = v))
                         .then(toggle("sprint", c -> c.sprint, (c, v) -> c.sprint = v))
                         .then(toggle("parkour", c -> c.parkour, (c, v) -> c.parkour = v))

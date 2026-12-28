@@ -68,8 +68,10 @@ public final class Config {
     public boolean breakPause = false;
     /** Light up dark places while mining. */
     public boolean torches = true;
-    /** Whether /mine cuts down the rest of a tree when it already has enough. */
+    /** Whether to cut down the rest of a tree when there is already enough wood. */
     public boolean wholeTrees = true;
+    /** Whether crafting and building may use logs without leaves that nobody seems to have built with. */
+    public boolean looseWood = true;
     /** How many blocks to line up at a time while mining. A tree always counts as one. */
     public int batch = 16;
     /** Hit hostile mobs that come within this many blocks, also while the player is in control. */

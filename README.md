@@ -10,7 +10,7 @@ and up. It also rides horses, rows boats and flies far trips with an elytra.
 1. Use Fabric Loader 0.20.1 or newer for Minecraft 26.4.1.
 2. Put Fabric API for 26.4.1 (built against 0.170.1+26.4.1) in your `mods` folder:
    https://modrinth.com/mod/fabric-api/versions
-3. Put `pathwalker-mc26.4.1-1.47.0.jar` in the same folder and start the Fabric profile.
+3. Put `pathwalker-mc26.4.1-1.47.1.jar` in the same folder and start the Fabric profile.
 
 The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Application Support/minecraft` on macOS.
 
@@ -91,7 +91,8 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/guard on`, `/guard off` | Hit hostile mobs that come within reach with your sword. Off by default |
 | `/guard radius 2` | How close they may come, 1 to 3 blocks. 3 is the default and as far as a player can hit |
 | `/goto set batch 8` | Line up 8 blocks at a time while mining. 1 to 64, 16 by default |
-| `/goto set wholetrees false` | `/mine` stops in the middle of a tree once you have enough |
+| `/goto set wholetrees false` | Stop in the middle of a tree once there is enough wood |
+| `/goto set loosewood false` | `/craft` and `/build` take wood from trees only, not from trunks and bits without leaves |
 | `/goto set breakpause true` | Wait for a quarter of a second after each block, as the game does. Always so on servers and in worlds open to LAN |
 | `/goto set homerange 500` | Go back to a crafting table or furnace in a protected area from up to 500 blocks away rather than make a new one. 300 by default, 0 for never |
 | `/goto set breaking false` | Turn digging off completely |
@@ -498,9 +499,9 @@ real way to as many as three batches in different places, so one behind a lake o
 to get to. No batch has more blocks than you still need. `/goto set batch 8` changes the size, from 1 to 64. A tree always counts as one batch, whatever
 its size, and it goes to the nearest one. Trees that touch, as in a dark forest, are told apart by their trunks.
 
-`/mine` finishes the tree it has begun, so that no bits of it stay in the air. You can end up with more logs than you asked for.
-`/goto set wholetrees false` makes it stop as soon as you have enough. `/craft` and `/build` only take the wood they need, so they can
-leave part of a tree. It doesn't cut holes through other trees on the way to a log or to what dropped.
+`/mine`, `/craft` and `/build` finish the tree they have begun, so that no bits of it stay in the air. You can end up with more logs than
+you need. `/goto set wholetrees false` makes them stop as soon as there is enough. With a full inventory `/mine` still cuts the rest of
+the tree and leaves on the ground what doesn't fit. It doesn't cut holes through other trees on the way to a log or to what dropped.
 
 Once it has begun a vein, it lines up the rest of it, also across corners, before anything else, unless it has enough or
 can't get to it. It may still dig through other blocks on the way, which are orange. If the top of a tree is out of reach and you carry nothing to climb
@@ -636,8 +637,11 @@ In creative mode it only lists what is missing.
 
 Recipes that fit the inventory's own 2 by 2 grid are made on the spot. For the others it walks to the nearest crafting
 table within 64 blocks, or back to one in a protected area (see [Remembering your chests](#remembering-your-chests)). If there is none it can reach, it places one that you carry or makes one, and if there is no
-wood to spare it first gets a log from a tree. The new table stays where it was placed, unless it has to go elsewhere for more materials. Logs only count as a tree when
-leaves that grew naturally are at the top, so log houses are left alone.
+wood to spare it first gets a log from a tree. The new table stays where it was placed, unless it has to go elsewhere for more materials. All logs that touch each
+other count as a tree when leaves that grew naturally are on them. It also takes loose wood without leaves: fallen trunks, stumps, and bits that were
+left in the air. It leaves logs alone that touch planks, stone bricks, torches or anything else that doesn't grow, and huts made of nothing
+but logs. A bare post on the ground looks just like a trunk, so protect one that you want to keep with `/wp protect`, or turn loose wood off with
+`/goto set loosewood false`.
 
 With a waypoint at the end, such as `/craft iron_pickaxe home` or `/craft ladder 9 home`, it also uses what is in the chests
 in the protected area around that waypoint (see `/wp protect`), up to 20 blocks above and below it. If you carry everything

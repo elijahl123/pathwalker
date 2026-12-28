@@ -314,7 +314,7 @@ final class CraftingJob implements Job {
         logs.removeIf(b -> WorldView.protection(config).test(b.defaultBlockState()));
         Status.step(client, "Getting wood for a crafting table");
         // One log is enough for the four planks of a table.
-        wood = new MiningJob(walker, config, waypoints, "wood", logs, p -> isTree(Minecraft.getInstance().level, p), 1, problem -> {
+        wood = new MiningJob(walker, config, waypoints, "wood", logs, p -> Timber.isGrown(Minecraft.getInstance().level, p), 1, problem -> {
             wood.close();
             wood = null;
             if (problem != null) {
