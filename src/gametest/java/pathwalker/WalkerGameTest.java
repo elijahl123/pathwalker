@@ -125,6 +125,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             elytraScenarios();
         }
         if (selected("ride terrain") || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("horseback terrain part " + i)) || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("elytra terrain part " + i)) || selected("engine terrain") || selected("ocean terrain") || selected("dig terrain") || selected("walk terrain") || selected("deep terrain") || selected("far terrain") || selected("craft terrain") || selected("mine terrain") || WOODS.stream().anyMatch(b -> selected("wood terrain " + b)) || selected("expose terrain")
+                || HABITATS.stream().anyMatch(b -> selected("habitat terrain " + b))
                 || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("plenty terrain part " + i))
                 || selected("build terrain") || selected("hunt terrain") || selected("fish terrain") || selectsPlaces() || selectsBench()) {
             runTerrain();
@@ -216,6 +217,11 @@ public class WalkerGameTest implements FabricClientGameTest {
             for (String biome : WOODS) {
                 if (selected("wood terrain " + biome)) {
                     woodTerrain(biome);
+                }
+            }
+            for (String what : HABITATS) {
+                if (selected("habitat terrain " + what)) {
+                    habitatTerrain(what);
                 }
             }
             if (selected("mine terrain")) {
@@ -1603,6 +1609,25 @@ public class WalkerGameTest implements FabricClientGameTest {
             waitForArrival(100);
             check("gives up on a server", context.computeOnClient(c -> !PathwalkerClient.walker.active()));
             server("fillbiome 6 96 6 13 111 13 minecraft:plains");
+        });
+
+        scenario("which biome has what", () -> {
+            Set<String> biomes = context.computeOnClient(c -> c.level.registryAccess().lookupOrThrow(Registries.BIOME).listElementIds()
+                    .map(k -> k.identifier().getPath()).collect(java.util.stream.Collectors.toSet()));
+            Set<String> wrong = new HashSet<>();
+            Habitats.all().values().forEach(h -> {
+                wrong.addAll(h.rich());
+                wrong.addAll(h.sparse());
+            });
+            wrong.removeAll(biomes);
+            check("all those biomes exist " + wrong + ", " + Habitats.all().size() + " blocks", wrong.isEmpty() && Habitats.all().size() > 100);
+            List<String> homeless = context.computeOnClient(c -> Sources.natural().filter(b -> b.defaultBlockState().is(BlockTags.LOGS) && Habitats.of(b) == null)
+                    .map(b -> BuiltInRegistries.BLOCK.getKey(b).getPath()).toList());
+            check("a biome for every tree " + homeless, homeless.isEmpty());
+            check("dark oak", Habitats.of(BlockMatcher.matcher("dark_oak_log")).rich().equals(Set.of("dark_forest")));
+            check("any log", Habitats.of(BlockMatcher.matcher("#minecraft:logs")).rich().containsAll(Set.of("dark_forest", "taiga", "savanna")));
+            check("stone is anywhere", Habitats.of(BlockMatcher.matcher("stone")) == null);
+            check("so is one of these", Habitats.of(BlockMatcher.matcher("#minecraft:sand")) == null);
         });
 
         scenario("names of structures and biomes", () -> {
@@ -4061,6 +4086,59 @@ public class WalkerGameTest implements FabricClientGameTest {
         check("four iron", carried("raw_iron") >= 4);
         check("back from the mine", context.computeOnClient(c -> c.player.blockPosition().equals(base)));
         photo("terrain-mine-end");
+    }
+
+    /** What only occurs in some biomes, and "table", which can be made of any wood. */
+    private static final List<String> HABITATS = List.of("dark_oak_log", "acacia_log", "cherry_log", "poplar_log", "oak_log",
+            "moss_block", "blue_orchid", "table");
+
+    /** Gets something that doesn't occur where the player begins. */
+    private void habitatTerrain(String what) {
+        String name = "habitat terrain " + what;
+        server("clear @p");
+        server("gamemode survival @p");
+        server("time set day");
+        if (what.equals("table") || what.equals("oak_log")) {
+            // From the middle of a desert, where there are no trees at all.
+            BlockPos desert = world.getServer().computeOnServer(s -> {
+                pathwalker.core.Spiral spiral = new pathwalker.core.Spiral();
+                var chunks = s.overworld().getChunkSource();
+                var biomes = chunks.getGenerator().getBiomeSource().createUncachedResolver(chunks.randomState());
+                for (; ; spiral.advance()) {
+                    int x = 64 * spiral.x(), z = 64 * spiral.z();
+                    if (IntStream.rangeClosed(-3, 3).allMatch(dx -> IntStream.rangeClosed(-3, 3).allMatch(dz -> biomes.getNoiseBiome((x + 60 * dx) >> 2, 50, (z + 60 * dz) >> 2)
+                            .is(net.minecraft.world.level.biome.Biomes.DESERT)))) {
+                        return new BlockPos(x, 0, z);
+                    }
+                }
+            });
+            server("gamemode spectator @p");
+            server("tp @p " + desert.getX() + " 200 " + desert.getZ());
+            context.waitTicks(100);
+            server("tp @p " + context.computeOnClient(c -> desert.getX() + " " + c.level.getHeight(Heightmap.Types.MOTION_BLOCKING, desert.getX(), desert.getZ()) + " " + desert.getZ()));
+            server("gamemode survival @p");
+        } else {
+            server("tp @p -79 90 105");
+            context.waitTicks(40);
+            server("tp @p " + ground());
+        }
+        server("effect give @p minecraft:saturation infinite 1 true");
+        server("give @p minecraft:iron_pickaxe");
+        server("give @p minecraft:iron_axe");
+        server("give @p minecraft:iron_shovel");
+        context.runOnClient(c -> c.options.renderDistance().set(8));
+        context.waitTicks(100);
+        BlockPos start = context.computeOnClient(c -> c.player.blockPosition());
+        long began = System.nanoTime();
+        long[] looked = {0};
+        watch = () -> looked[0] = context.computeOnClient(c -> PathwalkerClient.walker.looksForTarget()) ? System.nanoTime() : looked[0];
+        run(name, what.equals("table") ? "craft crafting_table" : "mine " + what + " 4", 20_000);
+        watch = null;
+        PathwalkerClient.LOGGER.info("HABITAT {}: {} ticks, looked for {} ms, ended {} blocks away", what, lastTicks, looked[0] == 0 ? 0 : (looked[0] - began) / 1_000_000,
+                Math.round(Math.sqrt(start.distSqr(context.computeOnClient(c -> c.player.blockPosition())))));
+        check(name + " was survived", lowestHealth > 6);
+        check(name + ": has it", what.equals("table") ? carried("crafting_table") == 1 : carried(what) >= 4);
+        command("goto stop");
     }
 
     private static final List<String> WOODS = List.of("savanna", "windswept_savanna", "dark_forest", "pale_garden", "mangrove_swamp", "jungle",

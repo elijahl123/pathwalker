@@ -775,6 +775,22 @@ where they will really be. You stand still meanwhile, and the distance reached i
 Generating land keeps the processor busy and adds it to the world save, as if you had explored it. A block that does not
 exist in this dimension is searched for until you stop it.
 
+## The right biome for what you need
+
+Many things only occur in some biomes: dark oak in dark forests, cherry in cherry groves, red sand in badlands, blue orchids in
+swamps, warped stems in warped forests. When none is in sight in single player, `/mine`, `/craft`, `/build` and `/goto` go
+straight to the nearest biome that has it. The world's seed tells where that is, so no land has to be generated on the way
+there. You get the biome, the distance and the place in the chat.
+
+- What is in sight comes first, and so does anything much closer that comes into sight on the way.
+- Biomes with plenty of it go before those with only a little, unless those are over 300 blocks closer.
+- If there is none at the first place, it tries up to five more, and then looks everywhere around you as before.
+- When any kind will do, such as any wood for a crafting table, `/craft` takes the kind whose biome is closest.
+- It looks up to 20,000 blocks away. If none of the biomes is within that, it says so and names them. `/goto set range` can make that less.
+- On a server the seed is unknown, so there it only tells you which biomes to look for.
+- Stone, coal, iron, sand and the like can be anywhere, so those are searched for all around you.
+- Biomes from data packs and other mods aren't known.
+
 ## Structures and biomes
 
 In single player the world's seed tells where structures and biomes are, so nothing has to be generated to find them. You

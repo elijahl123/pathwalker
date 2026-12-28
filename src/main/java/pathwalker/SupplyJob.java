@@ -588,6 +588,9 @@ final class SupplyJob implements Job {
             planning = null;
         }
         if (planning == null) {
+            if (!Habitats.prepare(client)) {
+                return;
+            }
             planningFor = carried;
             planningWith = new Sources(player, config, waypoints, unavailable.keySet(), usable);
             planningWith.settle();

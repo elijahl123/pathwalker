@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import java.util.stream.Stream;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.player.LocalPlayer;
@@ -82,6 +83,12 @@ final class Sources {
         }
     }
 
+    /** All blocks that are worth looking for in nature. */
+    static Stream<Block> natural() {
+        return Stream.of(OVERWORLD, NETHER, END).flatMap(map -> map.keySet().stream())
+                .flatMap(name -> BuiltInRegistries.BLOCK.getOptional(Identifier.withDefaultNamespace(name)).stream());
+    }
+
     private final Map<Item, Set<Block>> blocks = new HashMap<>();
     private final Map<Item, Double> costs = new HashMap<>();
     private final LocalPlayer player;
@@ -107,6 +114,7 @@ final class Sources {
             all.forEach((name, cost) -> BuiltInRegistries.BLOCK.getOptional(Identifier.withDefaultNamespace(name))
                     .filter(b -> !isProtected.test(b.defaultBlockState())).ifPresent(b -> byBlock.put(b, cost)));
         }
+        Habitats.prepare(Minecraft.getInstance());
         Drops.read(byBlock.keySet());
         long began = System.nanoTime();
         Map<Block, Double> distances = distances(byBlock.keySet());
@@ -119,7 +127,9 @@ final class Sources {
                 return;
             }
             blocks.computeIfAbsent(item, i -> new HashSet<>()).add(block);
-            double away = distances.containsKey(block) ? distances.get(block) * DISTANCE : OUT_OF_SIGHT;
+            // Of what isn't in sight, the kind that grows in a biome close by is the one to go for.
+            double away = distances.containsKey(block) ? distances.get(block) * DISTANCE
+                    : OUT_OF_SIGHT + Habitats.distance(Minecraft.getInstance(), block) * DISTANCE;
             costs.merge(item, cost + away, Math::min);
         });
         if (overworld) {
