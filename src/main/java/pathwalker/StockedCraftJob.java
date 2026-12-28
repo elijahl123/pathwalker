@@ -1,5 +1,6 @@
 package pathwalker;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -14,11 +15,12 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import pathwalker.core.Goal;
 import pathwalker.core.Pos;
+import pathwalker.core.SupplyPlanner;
 
 /**
- * Crafts an item with what is in the chests around a waypoint and in the shulker boxes that the player carries. What
- * isn't there either is gathered in the same way as without them. Goes back and forth when the materials don't all fit
- * in the inventory.
+ * Crafts one or more items with what is in the chests around a waypoint and in the shulker boxes that the player carries.
+ * What isn't there either is gathered in the same way as without them, for all of the items in one go. Goes back and forth
+ * when the materials don't all fit in the inventory.
  */
 final class StockedCraftJob implements Job {
     /** Lets the server send what is in the area. */
@@ -32,8 +34,13 @@ final class StockedCraftJob implements Job {
     private final Config config;
     private final Waypoints waypoints;
     private final Recipes recipes;
-    private final Item item;
-    private final int amount;
+    /** What to make, how many of each, and how many of each are finished. */
+    private final List<Item> items;
+    private final int[] amounts;
+    private final int[] made;
+    /** What to call all of it together, or null. */
+    private final String label;
+    /** The name of the waypoint. */
     private final String name;
     /** Null to use only the shulker boxes. */
     private final Waypoints.Waypoint waypoint;
@@ -46,22 +53,26 @@ final class StockedCraftJob implements Job {
     /** The same when the player last took over for a while. */
     private Map<Item, Integer> atPause = Map.of();
     private boolean puttingBack;
-    private int made;
-    /** How many to make with what was taken last, or 0. */
-    private int batch;
+    /** What to make with what was taken last. */
+    private List<SupplyPlanner.Want<Item>> batch = List.of();
     private int looking;
     private boolean travelled;
     private boolean looked;
+    /** Whether something was made since the chests were looked into, which was only done until there was enough for that. */
+    private boolean madeSince;
     private boolean checked;
 
-    StockedCraftJob(Walker walker, Config config, Waypoints waypoints, Recipes recipes, Item item, int amount, String name,
-                    Waypoints.Waypoint waypoint) {
+    /** @param label what to call all of it, or null */
+    StockedCraftJob(Walker walker, Config config, Waypoints waypoints, Recipes recipes, List<SupplyPlanner.Want<Item>> wants, String label,
+                    String name, Waypoints.Waypoint waypoint) {
         this.walker = walker;
         this.config = config;
         this.waypoints = waypoints;
         this.recipes = recipes;
-        this.item = item;
-        this.amount = amount;
+        this.items = wants.stream().map(SupplyPlanner.Want::item).toList();
+        this.amounts = wants.stream().mapToInt(SupplyPlanner.Want::amount).toArray();
+        this.made = new int[amounts.length];
+        this.label = label;
         this.name = name;
         this.waypoint = waypoint;
         this.depot = new Depot(walker, config);
@@ -72,13 +83,26 @@ final class StockedCraftJob implements Job {
         return waypoint == null ? "in your shulker boxes" : "in the chests around " + name;
     }
 
-    /** What to go on with once this is crafted, for a command that asks for several things. */
-    StockedCraftJob then(java.util.function.Supplier<Job> next) {
-        this.next = next;
-        return this;
+    /** What is still to be made. */
+    private List<SupplyPlanner.Want<Item>> open() {
+        List<SupplyPlanner.Want<Item>> open = new ArrayList<>();
+        for (int i = 0; i < amounts.length; i++) {
+            if (made[i] < amounts[i]) {
+                open.add(new SupplyPlanner.Want<>(items.get(i), amounts[i] - made[i]));
+            }
+        }
+        return open;
     }
 
-    private java.util.function.Supplier<Job> next;
+    /**
+     * Those of the things to make that can be made in one go. That is all of them, except for one that goes into another one and
+     * is in the chests already, such as planks and chests: those planks are for the chests, and new ones are made afterwards.
+     */
+    static List<SupplyPlanner.Want<Item>> together(Recipes recipes, List<SupplyPlanner.Want<Item>> open, Map<Item, Integer> stock) {
+        List<SupplyPlanner.Want<Item>> group = open.stream().filter(want -> !stock.containsKey(want.item())
+                || open.stream().noneMatch(other -> other != want && recipes.goesInto(want.item(), other.item()))).toList();
+        return group.isEmpty() ? open.subList(0, 1) : group;
+    }
 
     @Override
     public boolean worksBehindScreen() {
@@ -109,7 +133,7 @@ final class StockedCraftJob implements Job {
 
     @Override
     public int reserved(Item what) {
-        return what == item ? Integer.MAX_VALUE : Math.max(taking.getOrDefault(what, 0), part == null ? 0 : part.reserved(what));
+        return items.contains(what) ? Integer.MAX_VALUE : Math.max(taking.getOrDefault(what, 0), part == null ? 0 : part.reserved(what));
     }
 
     @Override
@@ -123,7 +147,7 @@ final class StockedCraftJob implements Job {
 
     @Override
     public String title() {
-        return "crafting " + Recipes.name(item);
+        return "crafting " + SupplyJob.name(label, items);
     }
 
     @Override
@@ -174,31 +198,26 @@ final class StockedCraftJob implements Job {
         if (atStart == null) {
             atStart = CraftingJob.carried(player);
         }
-        if (made >= amount) {
-            if (putBack(player)) {
-                return;
+        List<SupplyPlanner.Want<Item>> open = open();
+        if (open.isEmpty()) {
+            if (!putBack(player)) {
+                walker.done(client, "Crafted " + SupplyJob.list(items, amounts, made, true) + ".");
             }
-            if (next != null) {
-                Walker.say(client, "Crafted " + made + " " + Recipes.name(item) + ".");
-                walker.start(client, next.get());
-                return;
-            }
-            walker.done(client, "Crafted " + made + " " + Recipes.name(item) + ".");
             return;
         }
-        if (batch > 0 && depot.isSurprised()) {
+        if (!batch.isEmpty() && depot.isSurprised()) {
             Walker.say(client, "Something is missing in the chests. I'll look into all of them.");
-            batch = 0;
+            batch = List.of();
             looked = false;
         }
-        if (batch > 0) {
+        if (!batch.isEmpty()) {
             craft(client, batch);
             return;
         }
         if (!looked) {
-            SupplyJob.Stocked own = supply(amount).withStock(player, Map.of());
+            SupplyJob.Stocked own = supply(open).withStock(player, Map.of());
             if (own.problem() == null && own.gather().isEmpty()) {
-                craft(client, amount);
+                craft(client, open);
             } else {
                 look(client, player);
             }
@@ -217,7 +236,9 @@ final class StockedCraftJob implements Job {
         IntPredicate spare = slot -> {
             ItemStack stack = player.getInventory().getItem(slot);
             return depot.isBorrowed(stack) || CraftingJob.isPlain(stack) && taken.contains(stack.getItem()) && CraftingJob.carried(player).get(stack.getItem())
-                    - stack.getCount() >= atStart.getOrDefault(stack.getItem(), 0);
+                    - stack.getCount() >= atStart.getOrDefault(stack.getItem(), 0)
+                    // Not what was made of it because it was asked for.
+                    + (items.contains(stack.getItem()) ? made[items.indexOf(stack.getItem())] : 0);
         };
         if (!depot.canPut(player, spare)) {
             return false;
@@ -226,8 +247,8 @@ final class StockedCraftJob implements Job {
         return true;
     }
 
-    private SupplyJob supply(int count) {
-        return new SupplyJob(walker, config, waypoints, recipes, item, count);
+    private SupplyJob supply(List<SupplyPlanner.Want<Item>> wants) {
+        return new SupplyJob(walker, config, waypoints, recipes, wants);
     }
 
     /** Goes to the waypoint and then sees what is in the chests, until there is enough. */
@@ -257,7 +278,8 @@ final class StockedCraftJob implements Job {
         looked = true;
         depot.addFound(Chests.find(client.level, player, waypoint));
         depot.look(() -> {
-            SupplyJob.Stocked way = supply(amount).withStock(player, stock());
+            List<SupplyPlanner.Want<Item>> group = together(recipes, open(), depot.contents());
+            SupplyJob.Stocked way = supply(group).withStock(player, stock(group));
             return way.problem() == null && way.gather().isEmpty();
         });
     }
@@ -273,17 +295,25 @@ final class StockedCraftJob implements Job {
     }
 
     /** What is in the chests. One that is finished already isn't taken for a new one. */
-    private Map<Item, Integer> stock() {
+    private Map<Item, Integer> stock(List<SupplyPlanner.Want<Item>> group) {
         Map<Item, Integer> stock = depot.contents();
-        stock.remove(item);
+        group.forEach(want -> stock.remove(want.item()));
         return stock;
     }
 
     /** Takes the materials for as many as fit in the inventory. */
     private void fetch(Minecraft client, LocalPlayer player) {
-        Map<Item, Integer> stock = stock();
-        int count = amount - made;
-        SupplyJob.Stocked way = supply(count).withStock(player, stock);
+        List<SupplyPlanner.Want<Item>> group = together(recipes, open(), depot.contents());
+        Map<Item, Integer> stock = stock(group);
+        SupplyJob.Stocked way = supply(group).withStock(player, stock);
+        if (madeSince && depot.unknown() > 0 && (way.problem() != null || !way.gather().isEmpty())) {
+            // The rest may be in the others.
+            madeSince = false;
+            looked = false;
+            travelled = false;
+            looking = 0;
+            return;
+        }
         if (!checked) {
             checked = true;
             if (depot.closed() > 0) {
@@ -304,11 +334,12 @@ final class StockedCraftJob implements Job {
         }
         // Room for a shulker box, and to take something out of it.
         int room = Math.max(1, freeSlots(player) - (depot.hasBoxes(player) ? 3 : 1));
-        while (count > 1 && slots(way.take()) > room) {
-            count = (count + 1) / 2;
-            way = supply(count).withStock(player, stock);
+        while (slots(way.take()) > room && (group.size() > 1 || group.get(0).amount() > 1)) {
+            group = group.size() > 1 ? group.subList(0, group.size() - 1)
+                    : List.of(new SupplyPlanner.Want<>(group.get(0).item(), (group.get(0).amount() + 1) / 2));
+            way = supply(group).withStock(player, stock);
         }
-        batch = count;
+        batch = group;
         if (way.take().isEmpty()) {
             return;
         }
@@ -320,13 +351,16 @@ final class StockedCraftJob implements Job {
         depot.take(taking);
     }
 
-    private void craft(Minecraft client, int count) {
+    private void craft(Minecraft client, List<SupplyPlanner.Want<Item>> wants) {
         SupplyJob[] job = new SupplyJob[1];
-        job[0] = new SupplyJob(walker, config, waypoints, recipes, item, count, p -> true, reason -> {
-            made += job[0].made();
+        job[0] = new SupplyJob(walker, config, waypoints, recipes, wants, reason -> {
+            for (int i = 0; i < made.length; i++) {
+                made[i] += job[0].made(items.get(i));
+            }
             part.close();
             part = null;
-            batch = 0;
+            batch = List.of();
+            madeSince = true;
             taking = Map.of();
             if (reason != null) {
                 stop(client, reason);
@@ -336,7 +370,9 @@ final class StockedCraftJob implements Job {
     }
 
     private void stop(Minecraft client, String reason) {
-        walker.stop(client, (made > 0 ? "Crafted " + made + " of " + amount + " " + Recipes.name(item) + ". " : "") + reason);
+        String finished = SupplyJob.list(items, amounts, made, true);
+        walker.stop(client, (finished.isEmpty() ? "" : items.size() == 1 ? "Crafted " + made[0] + " of " + amounts[0] + " " + Recipes.name(items.get(0)) + ". "
+                : "Crafted " + finished + ", but not " + SupplyJob.list(items, amounts, made, false) + ". ") + reason);
     }
 
     private static int freeSlots(LocalPlayer player) {

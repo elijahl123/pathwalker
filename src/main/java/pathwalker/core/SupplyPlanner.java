@@ -280,6 +280,13 @@ public final class SupplyPlanner<I> {
                 for (I item : gather.keySet()) {
                     I tool = first == null ? world.toolFor(item) : null;
                     if (tool != null && list.subList(0, i).stream().noneMatch(m -> m.item.equals(tool))) {
+                        for (int j = i + 1; j < list.size(); j++) {
+                            if (list.get(j).wanted && list.get(j).item.equals(tool)) {
+                                // That one was asked for anyway, so make it sooner rather than make two.
+                                list.add(i, list.remove(j));
+                                return null;
+                            }
+                        }
                         first = new Making<>(tool, 1, false);
                     }
                 }

@@ -343,7 +343,8 @@ final class FarmJob implements Job {
         return free;
     }
 
-    private static boolean hasRoom(LocalPlayer player, Set<Item> items) {
+    /** Whether at least one of each of these items fits in the inventory. */
+    static boolean hasRoom(LocalPlayer player, Set<Item> items) {
         return free(player) >= items.stream().filter(i -> player.getInventory().getSlotWithRemainingSpace(new ItemStack(i)) < 0).count();
     }
 

@@ -192,6 +192,17 @@ class SupplyPlannerTest {
         assertTrue(made(plan).contains("iron block"));
     }
 
+    @Test void makesTheToolThatIsWantedBeforeWhatNeedsIt() {
+        Plan<String> plan = planner(Map.of(), Set.of(), 1).plan(List.of(new SupplyPlanner.Want<>("diamond pickaxe", 1),
+                new SupplyPlanner.Want<>("iron pickaxe", 1)), Map.of(), false, false);
+        assertTrue(plan.isPossible(), plan.missing().toString());
+        // Not a second one to mine the diamonds with.
+        assertEquals(1, made(plan).stream().filter("iron pickaxe"::equals).count(), made(plan).toString());
+        assertTrue(made(plan).indexOf("iron pickaxe") < made(plan).indexOf("diamond pickaxe"));
+        assertEquals(3, plan.gather().get("raw iron"));
+        assertEquals(3, plan.gather().get("diamond"));
+    }
+
     @Test void keepsWhatIsWantedForItself() {
         // The block must not be taken apart again for the pickaxe.
         Plan<String> plan = planner(Map.of(), Set.of(), 1).plan(List.of(new SupplyPlanner.Want<>("iron block", 1),

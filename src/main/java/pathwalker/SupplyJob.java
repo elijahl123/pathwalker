@@ -5,6 +5,7 @@ import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -62,6 +63,8 @@ final class SupplyJob implements Job {
     /** What is carried and will be used up. */
     private Map<Item, Integer> reserved = Map.of();
     private int trouble;
+    /** Whether the inventory was full, so that something has to be made of what is there before getting more. */
+    private boolean crowded;
     private boolean noFurnace;
     /** Whether the crafting tables in the player's protected areas can't be reached. */
     private boolean noHomeTable;
@@ -70,6 +73,8 @@ final class SupplyJob implements Job {
     private int shortages;
     /** From this many blocks on, the better pickaxe is crafted before the rest is mined. */
     private static final int WORTH_A_TOOL = 16;
+    /** This comes by itself while digging for anything else, so it is the last thing to look for once there is a pickaxe for all the rest. */
+    private static final Set<Item> STONE = Set.of(Items.COBBLESTONE, Items.COBBLED_DEEPSLATE);
     private String announced = "";
     /** The plan that is being carried out, for telling what comes next. */
     private SupplyPlanner.Plan<Item> doing;
@@ -99,6 +104,11 @@ final class SupplyJob implements Job {
     /** Several things at once, with one plan for all of them. */
     SupplyJob(Walker walker, Config config, Waypoints waypoints, Recipes recipes, List<SupplyPlanner.Want<Item>> wants) {
         this(walker, config, waypoints, recipes, wants, p -> true, Storage.Workshop.ANY, null);
+    }
+
+    /** Several things at once as a part of another job. */
+    SupplyJob(Walker walker, Config config, Waypoints waypoints, Recipes recipes, List<SupplyPlanner.Want<Item>> wants, Consumer<String> then) {
+        this(walker, config, waypoints, recipes, wants, p -> true, Storage.Workshop.ANY, then);
     }
 
     private SupplyJob(Walker walker, Config config, Waypoints waypoints, Recipes recipes, List<SupplyPlanner.Want<Item>> wants,
@@ -146,6 +156,10 @@ final class SupplyJob implements Job {
 
     /** Such as "2 Iron Helmet, 1 Iron Boots". */
     private String list(boolean finished) {
+        return list(items, amounts, made, finished);
+    }
+
+    static String list(List<Item> items, int[] amounts, int[] made, boolean finished) {
         List<String> parts = new ArrayList<>();
         for (int i = 0; i < amounts.length; i++) {
             int count = finished ? made[i] : amounts[i] - made[i];
@@ -157,6 +171,10 @@ final class SupplyJob implements Job {
     }
 
     private String name() {
+        return name(label, items);
+    }
+
+    static String name(String label, List<Item> items) {
         return label != null ? label : items.size() == 1 ? Recipes.name(items.get(0))
                 : items.stream().limit(2).map(Recipes::name).collect(Collectors.joining(", ")) + (items.size() > 2 ? " and " + (items.size() - 2) + " more" : "");
     }
@@ -601,39 +619,114 @@ final class SupplyJob implements Job {
         if (Lag.DEBUG) {
             System.out.println("BENCH PLAN carried " + CraftingJob.carried(player) + " gather " + plan.gather() + " tasks " + plan.tasks());
         }
+        Item pickaxe = handyPickaxe(player, plan, sources);
+        if (pickaxe != null) {
+            craft(client, pickaxe, 1);
+            return;
+        }
         SupplyPlanner.Task<Item> task = plan.tasks().get(0);
-        if (task.gather().isEmpty()) {
-            if (task.input() == null) {
-                craft(client, task.item(), task.amount());
-            } else {
-                smelt(client, task);
-            }
+        Set<Item> toGet = toGet(plan, sources);
+        if (toGet.isEmpty()) {
+            make(client, task);
             return;
         }
         if (takeTable(client, player)) {
             return;
         }
         // While getting something, get enough of it for everything.
-        Item next = task.gather().keySet().stream().filter(sources::isReady).min(Comparator.comparingDouble(sources::cost))
-                .orElse(task.gather().keySet().iterator().next());
+        boolean isStoneLast = plan.gather().keySet().stream().allMatch(sources::isReady);
+        Item next = toGet.stream().filter(sources::isReady).min(Comparator.comparing((Item i) -> isStoneLast && STONE.contains(i))
+                .thenComparingDouble(sources::cost)).orElse(toGet.iterator().next());
         // All the wood before anything that takes digging down, so that nothing calls for a trip back up.
         Item wood = plan.gather().keySet().stream().filter(i -> new ItemStack(i).is(ItemTags.LOGS)).findFirst().orElse(null);
         if (wood != null && !new ItemStack(next).is(ItemTags.LOGS) && sources.cost(wood) <= FAR) {
             next = wood;
         }
+        if (!FarmJob.hasRoom(player, Set.of(next))) {
+            // Making something may leave some room for it. Otherwise it would stay on the ground.
+            Item other = open.stream().map(SupplyPlanner.Want::item).filter(i -> isAtHand(player, i)).findFirst().orElse(null);
+            if (other != null) {
+                craft(client, other, 1);
+                return;
+            }
+            if (task.gather().isEmpty()) {
+                make(client, task);
+                return;
+            }
+        }
         gather(client, player, sources, next, share(plan, next));
     }
 
+    private void make(Minecraft client, SupplyPlanner.Task<Item> task) {
+        if (task.input() == null) {
+            craft(client, task.item(), task.amount());
+        } else {
+            smelt(client, task);
+        }
+    }
+
     /**
-     * How many to get now. Enough for everything, unless a better pickaxe is made of the first few: then the rest waits for that,
-     * as long as it is enough to be worth stopping for.
+     * What to get now, or nothing when it is time to make something. Everything that the player can get with the tools at
+     * hand comes before anything is made, so that nothing calls for another trip. Only tools that it takes to get the rest
+     * come in between.
+     */
+    private Set<Item> toGet(SupplyPlanner.Plan<Item> plan, Sources sources) {
+        Set<Item> first = plan.tasks().get(0).gather().keySet();
+        if (crowded || isToolNext(plan, sources)) {
+            return first;
+        }
+        Set<Item> ready = plan.gather().keySet().stream().filter(sources::isReady).collect(Collectors.toCollection(LinkedHashSet::new));
+        return ready.isEmpty() ? first : ready;
+    }
+
+    /** Whether a tool for what is still to be gathered can be crafted out of what is there, without a furnace. */
+    private static boolean isToolNext(SupplyPlanner.Plan<Item> plan, Sources sources) {
+        Map<Item, Integer> gather = plan.gather();
+        boolean muchStone = STONE.stream().mapToInt(i -> gather.getOrDefault(i, 0)).sum() >= WORTH_A_TOOL;
+        for (SupplyPlanner.Task<Item> task : plan.tasks()) {
+            if (!task.gather().isEmpty() || task.input() != null) {
+                return false;
+            }
+            if (task.item() == Items.STONE_PICKAXE && muchStone || gather.keySet().stream().anyMatch(i -> sources.toolFor(i) == task.item())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A pickaxe that was asked for anyway and can be crafted out of what is carried, when there is none left to go on with.
+     * That saves finding the materials for one that nobody asked for.
+     */
+    private Item handyPickaxe(LocalPlayer player, SupplyPlanner.Plan<Item> plan, Sources sources) {
+        List<Item> stuck = plan.gather().keySet().stream().filter(i -> !sources.isReady(i)).toList();
+        if (stuck.isEmpty()) {
+            return null;
+        }
+        return open().stream().map(SupplyPlanner.Want::item).filter(i -> new ItemStack(i).is(ItemTags.PICKAXES))
+                .filter(i -> stuck.stream().anyMatch(what -> sources.toolAmong(what, Set.of(i)) != null))
+                .filter(i -> isAtHand(player, i)).findFirst().orElse(null);
+    }
+
+    /** Whether one of these can be crafted out of what is carried, without using up anything else that was asked for. */
+    private boolean isAtHand(LocalPlayer player, Item what) {
+        Map<Item, Integer> carried = CraftingJob.carried(player);
+        items.forEach(carried::remove);
+        CraftPlanner.Plan<Item> way = recipes.planner().plan(what, 1, carried);
+        return way != null && way.isPossible();
+    }
+
+    /**
+     * How many to get now. Enough for everything, unless a stone pickaxe is made of the first few: then the rest of the stone
+     * waits for that, as long as it is enough to be worth stopping for. There is stone everywhere, so that takes no other trip.
+     * Anything else, such as the diamonds for a pickaxe and armor, is mined in one go.
      */
     private static int share(SupplyPlanner.Plan<Item> plan, Item item) {
         int all = plan.gather().get(item);
         int first = 0;
         for (SupplyPlanner.Task<Item> task : plan.tasks()) {
             first += task.gather().getOrDefault(item, 0);
-            if (task.gather().containsKey(item) && new ItemStack(task.item()).is(ItemTags.PICKAXES)) {
+            if (task.gather().containsKey(item) && task.item() == Items.STONE_PICKAXE) {
                 return all - first >= WORTH_A_TOOL ? first : all;
             }
         }
@@ -643,6 +736,12 @@ final class SupplyJob implements Job {
     /** How many are finished. */
     int made() {
         return made[0];
+    }
+
+    /** How many of this are finished. */
+    int made(Item what) {
+        int i = items.indexOf(what);
+        return i < 0 ? 0 : made[i];
     }
 
     private void stop(Minecraft client, String reason) {
@@ -690,6 +789,7 @@ final class SupplyJob implements Job {
                 ownTable = job[0].placed();
             }
             count(what, job[0].made());
+            crowded &= reason != null;
             finishPart();
             if (CraftingJob.NO_TABLE.equals(reason) && workshop.tables().isEmpty() && !noHomeTable) {
                 noHomeTable = true;
@@ -710,6 +810,7 @@ final class SupplyJob implements Job {
         Consumer<String> end = reason -> {
             finishPart();
             if (reason == null) {
+                crowded = false;
                 count(task.item(), task.amount());
             } else if (reason.equals(SmeltingJob.NO_FURNACE) && !noFurnace && workshop.furnaces().isEmpty()) {
                 noFurnace = true;
@@ -736,6 +837,9 @@ final class SupplyJob implements Job {
                 if (++trouble > MAX_TROUBLE) {
                     unavailable.put(what, "What I break doesn't give any.");
                 }
+            } else if (reason.startsWith("Your inventory is full") && !crowded) {
+                // Crafting something may make room.
+                crowded = true;
             } else if (reason.startsWith("Your inventory is full")) {
                 stop(client, reason);
             } else if (!more && !reason.equals(MiningJob.NO_TOOL) || ++trouble > MAX_TROUBLE) {

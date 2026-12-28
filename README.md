@@ -10,7 +10,7 @@ and up. It also rides horses, rows boats and flies far trips with an elytra.
 1. Use Fabric Loader 0.20.1 or newer for Minecraft 26.4.1.
 2. Put Fabric API for 26.4.1 (built against 0.170.1+26.4.1) in your `mods` folder:
    https://modrinth.com/mod/fabric-api/versions
-3. Put `pathwalker-mc26.4.1-1.46.0.jar` in the same folder and start the Fabric profile.
+3. Put `pathwalker-mc26.4.1-1.47.0.jar` in the same folder and start the Fabric profile.
 
 The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Application Support/minecraft` on macOS.
 
@@ -607,6 +607,10 @@ plans all of it as one task: one trip for all the wood, one for all the ore, and
 material followed by `_armor` (helmet, chestplate, leggings, boots) or `_tools` (pickaxe, axe, shovel, hoe, sword). A
 waypoint goes last, as before.
 
+So `/craft diamond_armor diamond_tools` mines all 35 diamonds first and then crafts all nine things. That is the same with a
+waypoint at the end or with shulker boxes, whichever order you name the items in. With several kinds of ore, it gets all that your pickaxe can
+mine before it smelts or crafts anything. Only a tool that it needs for the rest is made in between.
+
 Parts you don't carry, such as planks and sticks, are made from what you do carry. The amount is rounded up to what the
 recipe gives. If something is missing, it lists what it will get and then goes out for it:
 
@@ -614,7 +618,9 @@ recipe gives. If something is missing, it lists what it will get and then goes o
 - It chops trees, digs stone, sand, clay and other natural blocks, mines ores and picks flowers and the like. It mines in the
   Nether and the End only what is found there, while you are there.
 - It makes the pickaxe that an ore needs first, so `/craft iron_pickaxe` works with an empty inventory. When a pickaxe wears
-  out on the way, it makes a new one.
+  out on the way, it makes a new one, or the one you asked for if it carries enough for that already.
+- Stone for furnaces and the like comes last, since most of it turns up while digging for ore.
+- When the inventory is full, it crafts what it can to make room, and goes on. If that doesn't help, it stops.
 - It smelts ores, sand, stone and so on at the nearest empty furnace within 64 blocks, goes back to one in a protected area, or
   makes one. It burns coal, or
   planks for small amounts, and waits there. Closing the furnace stops it, and what is inside stays there.
@@ -636,8 +642,8 @@ leaves that grew naturally are at the top, so log houses are left alone.
 With a waypoint at the end, such as `/craft iron_pickaxe home` or `/craft ladder 9 home`, it also uses what is in the chests
 in the protected area around that waypoint (see `/wp protect`), up to 20 blocks above and below it. If you carry everything
 already, it crafts right away. Otherwise it goes there, looks into the chests that it doesn't know yet until it has found enough, takes what it needs and
-crafts. Only what isn't there either is gathered elsewhere, if need be with a tool from the chests. If the materials don't fit in
-your inventory, it goes back for more. What is left over is put back. Barrels and [shulker boxes](#shulker-boxes) count as chests. Trapped chests are left alone.
+crafts. Only what isn't there either is gathered elsewhere, for all the items in one go, if need be with a tool from the chests. If the materials don't fit in
+your inventory, it goes back for more. What is left over is put back at the end. When one of the items can't be made, it says so before it starts on the others. Barrels and [shulker boxes](#shulker-boxes) count as chests. Trapped chests are left alone.
 
 Named, enchanted, damaged or filled items are never used up, and tools and armor are never melted down. Closing the crafting table stops it. In single player it
 knows every recipe of the world. On a server it knows the ones that come with the game.

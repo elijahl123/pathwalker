@@ -95,6 +95,27 @@ final class Recipes {
         return byResult.getOrDefault(item, List.of());
     }
 
+    /** Whether an item is a part of another one, or of a part of it. */
+    boolean goesInto(Item part, Item whole) {
+        Set<Item> seen = new HashSet<>(Set.of(whole));
+        List<Item> open = new ArrayList<>(seen);
+        while (!open.isEmpty()) {
+            for (CraftPlanner.Recipe<Item> recipe : crafting(open.remove(open.size() - 1))) {
+                for (CraftPlanner.Part<Item> needed : recipe.parts()) {
+                    for (Item option : needed.options()) {
+                        if (option == part) {
+                            return true;
+                        }
+                        if (seen.add(option)) {
+                            open.add(option);
+                        }
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
     List<SupplyPlanner.Smelting<Item>> smelting(Item item) {
         return smelting.getOrDefault(item, List.of());
     }

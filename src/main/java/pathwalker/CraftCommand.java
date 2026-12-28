@@ -224,11 +224,11 @@ final class CraftCommand {
         if (order.waypoint != null) {
             return craftFrom(context, order, recipes, what);
         }
-        if (areBoxesOfUse(player, order, recipes)) {
-            walker.start(source.getClient(), stocked(recipes, new ArrayList<>(order.wants.entrySet()), 0, null, null));
+        List<SupplyPlanner.Want<Item>> wants = wants(order);
+        if (areBoxesOfUse(player, wants, recipes)) {
+            walker.start(source.getClient(), new StockedCraftJob(walker, config, waypoints, recipes, wants, order.label, null, null));
             return tell(source, "Crafting " + what + " with what you carry, also in your shulker boxes. Use /craft stop to take back control.");
         }
-        List<SupplyPlanner.Want<Item>> wants = order.wants.entrySet().stream().map(e -> new SupplyPlanner.Want<>(e.getKey(), e.getValue())).toList();
         SupplyJob job = new SupplyJob(walker, config, waypoints, recipes, wants).called(order.label);
         String problem = job.problem(player);
         if (problem != null) {
@@ -240,31 +240,27 @@ final class CraftCommand {
                 + (shopping.isEmpty() ? "" : ". I'm getting what is missing first: " + shopping) + ". Use /craft stop to take back control.");
     }
 
-    /** Whether some of what it takes is in the shulker boxes that the player carries, and nowhere else at hand. */
-    private boolean areBoxesOfUse(LocalPlayer player, Order order, Recipes recipes) {
-        Map<Item, Integer> packed = new Depot(walker, config).packed();
-        return order.wants.entrySet().stream().anyMatch(want -> {
-            Map<Item, Integer> stock = new LinkedHashMap<>(packed);
-            stock.remove(want.getKey());
-            return !stock.isEmpty() && !new SupplyJob(walker, config, waypoints, recipes, want.getKey(), want.getValue()).withStock(player, stock).take().isEmpty();
-        });
+    private static List<SupplyPlanner.Want<Item>> wants(Order order) {
+        return order.wants.entrySet().stream().map(e -> new SupplyPlanner.Want<>(e.getKey(), e.getValue())).toList();
     }
 
-    /** Crafts with what is in the chests around a waypoint as well, one kind of item after another. */
+    /** Whether some of what it takes is in the shulker boxes that the player carries, and nowhere else at hand. */
+    private boolean areBoxesOfUse(LocalPlayer player, List<SupplyPlanner.Want<Item>> wants, Recipes recipes) {
+        Map<Item, Integer> stock = new LinkedHashMap<>(new Depot(walker, config).packed());
+        List<SupplyPlanner.Want<Item>> group = StockedCraftJob.together(recipes, wants, stock);
+        group.forEach(want -> stock.remove(want.item()));
+        return !stock.isEmpty() && !new SupplyJob(walker, config, waypoints, recipes, group).withStock(player, stock).take().isEmpty();
+    }
+
+    /** Crafts with what is in the chests around a waypoint as well. */
     private int craftFrom(CommandContext<FabricClientCommandSource> context, Order order, Recipes recipes, String what) {
         FabricClientCommandSource source = context.getSource();
         Waypoints.Waypoint waypoint = ChestCommands.area(source, waypoints, order.waypoint);
         if (waypoint == null) {
             return 0;
         }
-        List<Map.Entry<Item, Integer>> wants = new ArrayList<>(order.wants.entrySet());
-        walker.start(source.getClient(), stocked(recipes, wants, 0, order.waypoint, waypoint));
+        walker.start(source.getClient(), new StockedCraftJob(walker, config, waypoints, recipes, wants(order), order.label, order.waypoint, waypoint));
         return tell(source, "Crafting " + what + " with what you carry and what is in the chests around "
                 + order.waypoint + ". Use /craft stop to take back control.");
-    }
-
-    private StockedCraftJob stocked(Recipes recipes, List<Map.Entry<Item, Integer>> wants, int index, String name, Waypoints.Waypoint waypoint) {
-        StockedCraftJob job = new StockedCraftJob(walker, config, waypoints, recipes, wants.get(index).getKey(), wants.get(index).getValue(), name, waypoint);
-        return index + 1 < wants.size() ? job.then(() -> stocked(recipes, wants, index + 1, name, waypoint)) : job;
     }
 }

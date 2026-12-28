@@ -1459,6 +1459,97 @@ public class WalkerGameTest implements FabricClientGameTest {
             command("wp remove depot");
         });
 
+        scenario("one trip for what several things take", () -> {
+            depot("one-trip");
+            fill(2, 1, -2, 2, 1, -2, "crafting_table");
+            store(6, 1, 5, 4, "stick", 7);
+            fill(-12, 1, -12, -8, 1, -11, "diamond_ore");
+            server("give @p minecraft:iron_pickaxe");
+            oneTrip("one trip from chests", "craft diamond_helmet diamond_sword diamond_shovel 2 depot", 3000, 9);
+            check("all of it from chests, " + carried("diamond_helmet") + carried("diamond_sword") + carried("diamond_shovel"),
+                    carried("diamond_helmet") == 1 && carried("diamond_sword") == 1 && carried("diamond_shovel") == 2);
+            check("the sticks that are left are back " + storedInDepot(), storedInDepot().equals(Map.of("stick", 2)));
+            command("wp remove depot");
+        });
+
+        scenario("one trip with a shulker box", () -> {
+            server("give @p minecraft:crafting_table");
+            fill(-12, 1, -12, -8, 1, -11, "diamond_ore");
+            server("give @p minecraft:iron_pickaxe");
+            server("give @p minecraft:" + box("stick 7", "apple 3"));
+            context.waitTicks(5);
+            oneTrip("one trip with a shulker box", "craft diamond_helmet diamond_sword diamond_shovel 2", 3000, 9);
+            check("all of it with a box, " + carried("diamond_helmet") + carried("diamond_sword") + carried("diamond_shovel"),
+                    carried("diamond_helmet") == 1 && carried("diamond_sword") == 1 && carried("diamond_shovel") == 2);
+            boxesAreBack("one trip", 1);
+        });
+
+        scenario("one trip even with a pickaxe first", () -> {
+            server("give @p minecraft:crafting_table");
+            fill(-13, 1, -12, -8, 1, -8, "diamond_ore");
+            server("give @p minecraft:iron_pickaxe");
+            server("give @p minecraft:stick 2");
+            oneTrip("one trip with a pickaxe first", "craft diamond_pickaxe diamond_armor", 3000, 27);
+            check("a pickaxe and armor", List.of("diamond_pickaxe", "diamond_helmet", "diamond_chestplate", "diamond_leggings", "diamond_boots")
+                    .stream().allMatch(piece -> carried(piece) == 1));
+        });
+
+        scenario("one trip for two kinds of ore", () -> {
+            server("give @p minecraft:crafting_table");
+            fill(2, 1, 2, 2, 1, 2, "furnace");
+            fill(-12, 1, -12, -8, 1, -12, "iron_ore");
+            fill(-12, 1, 12, -8, 1, 12, "diamond_ore");
+            server("give @p minecraft:iron_pickaxe");
+            server("give @p minecraft:coal 2");
+            server("give @p minecraft:stick 1");
+            boolean[] early = new boolean[1];
+            watch = () -> early[0] |= carried("iron_ingot") + carried("iron_sword") > 0 && blocks("diamond_ore", -14, 1, -14, 14, 1, 14) > 0;
+            go("one trip for two kinds of ore", "craft iron_sword diamond_helmet", 4000);
+            watch = null;
+            check("a sword and a helmet", carried("iron_sword") == 1 && carried("diamond_helmet") == 1);
+            check("nothing was smelted before the diamonds were there", !early[0]);
+        });
+
+        scenario("makes room by crafting", () -> {
+            fill(-12, 1, 12, -8, 1, 12, "diamond_ore");
+            server("item replace entity @p hotbar.0 with minecraft:iron_pickaxe");
+            server("item replace entity @p hotbar.1 with minecraft:stick 2");
+            server("item replace entity @p hotbar.2 with minecraft:crafting_table");
+            server("item replace entity @p hotbar.3 with minecraft:cobblestone 3");
+            for (int i = 4; i < 36; i++) {
+                server("item replace entity @p " + (i < 9 ? "hotbar." + i : "inventory." + (i - 9)) + " with minecraft:apple 64");
+            }
+            context.waitTicks(5);
+            go("makes room by crafting", "craft stone_pickaxe diamond_helmet", 3000);
+            check("both in spite of a full inventory, " + carried("cobblestone") + " cobblestone, " + carried("diamond") + " diamonds",
+                    carried("stone_pickaxe") == 1 && carried("diamond_helmet") == 1);
+            check("nothing thrown away", carried("apple") == 32 * 64);
+        });
+
+        scenario("goes on with the pickaxe that was asked for", () -> {
+            server("give @p minecraft:crafting_table");
+            fill(-13, 1, -12, -8, 1, -11, "diamond_ore");
+            // Good for five more blocks, and there is no iron for another one.
+            server("give @p minecraft:iron_pickaxe[damage=240]");
+            server("give @p minecraft:stick 2");
+            context.waitTicks(5);
+            command("goto set range 60");
+            go("goes on with the pickaxe that was asked for", "craft diamond_helmet diamond_pickaxe", 3000);
+            command("goto set range unlimited");
+            check("a helmet and a pickaxe, " + carried("diamond") + " diamonds", carried("diamond_helmet") == 1 && carried("diamond_pickaxe") == 1);
+        });
+
+        scenario("planks in a chest go into the chest", () -> {
+            depot("planks-and-chest");
+            fill(2, 1, -2, 2, 1, -2, "crafting_table");
+            store(6, 1, 5, 4, "oak_planks", 8);
+            store(6, 1, -5, 2, "oak_log", 1);
+            go("planks in a chest go into the chest", "craft oak_planks 4 chest depot", 2500);
+            check("a chest and four planks", carried("chest") == 1 && carried("oak_planks") == 4);
+            check("out of what was there " + storedInDepot(), storedInDepot().isEmpty());
+            command("wp remove depot");
+        });
+
         scenario("craft from chests in batches", () -> {
             depot("craft-batches");
             fill(8, 1, 3, 8, 1, 3, "crafting_table");
@@ -4599,7 +4690,7 @@ public class WalkerGameTest implements FabricClientGameTest {
     // Whole tasks as a player would give them, timed and recorded, to compare versions.
 
     private static final List<String> BENCHES = List.of("travel", "mine", "wetmine", "armor", "armorsplit", "build", "farm",
-            "baretravel", "ores", "bareores");
+            "baretravel", "ores", "bareores", "gear", "gearrev", "gearhome", "gearmix");
     private static final int[][] BENCH_PLACES = {{0, 0}, {320, 0}, {0, 320}, {-320, 0}, {0, -320}};
     private Probe probe;
 
@@ -4815,6 +4906,39 @@ public class WalkerGameTest implements FabricClientGameTest {
                     }
                 }
                 result = parts.stream().filter(p -> carried(p) >= 1).count() + "/4 pieces";
+            }
+            // Many things of one material, or of several, asked for in one command.
+            case "gear", "gearrev", "gearhome", "gearmix" -> {
+                kit();
+                server("give @p minecraft:torch 32");
+                boolean home = task.equals("gearhome") || task.equals("gearmix");
+                if (home) {
+                    int floor = flatten(x, z, 5);
+                    server("setblock " + (x + 3) + " " + floor + " " + (z - 1) + " minecraft:crafting_table");
+                    server("setblock " + (x + 3) + " " + floor + " " + (z + 1) + " minecraft:furnace[facing=west]");
+                    server("setblock " + (x - 3) + " " + floor + " " + z + " minecraft:chest[facing=east]");
+                    server("item replace block " + (x - 3) + " " + floor + " " + z + " container.3 with minecraft:oak_log 16");
+                    server("item replace block " + (x - 3) + " " + floor + " " + z + " container.7 with minecraft:coal 12");
+                    server("tp @p " + x + ".5 " + floor + " " + z + ".5");
+                    context.waitTicks(20);
+                    command("wp add home " + x + " " + floor + " " + z);
+                    command("wp protect home 6");
+                }
+                String what = switch (task) {
+                    case "gearrev" -> "diamond_tools diamond_armor";
+                    case "gearhome" -> "diamond_armor diamond_tools home";
+                    case "gearmix" -> "iron_armor diamond_armor";
+                    default -> "diamond_armor diamond_tools";
+                };
+                probe = new Probe(name);
+                run(name, "craft " + what, 90000);
+                List<String> pieces = new ArrayList<>();
+                for (String set : what.replace(" home", "").split(" ")) {
+                    String material = set.substring(0, set.indexOf('_'));
+                    (set.endsWith("armor") ? List.of("helmet", "chestplate", "leggings", "boots") : List.of("pickaxe", "axe", "shovel", "hoe", "sword"))
+                            .forEach(piece -> pieces.add(material + "_" + piece));
+                }
+                result = pieces.stream().filter(p -> carried(p) >= 1).count() + "/" + pieces.size() + " pieces, lowest health " + lowestHealth;
             }
             case "build" -> {
                 int site = flatten(x, z, 12);
@@ -5547,6 +5671,19 @@ public class WalkerGameTest implements FabricClientGameTest {
         server("setblock 6 102 -5 minecraft:stone");
         server("setblock 0 103 6 minecraft:barrel[facing=north]");
         context.waitTicks(5);
+    }
+
+    /** Checks that this many diamonds are mined, and that nothing is made of them before all of them are. */
+    private void oneTrip(String name, String command, int limit, int diamonds) {
+        boolean[] early = new boolean[1];
+        long left = blocks("diamond_ore", -14, 1, -14, 14, 1, 14) - diamonds;
+        watch = () -> early[0] |= blocks("diamond_ore", -14, 1, -14, 14, 1, 14) > left && context.computeOnClient(c -> c.player.getInventory().getNonEquipmentItems()
+                .stream().anyMatch(i -> BuiltInRegistries.ITEM.getKey(i.getItem()).getPath().matches("diamond_.+")));
+        go(name, command, limit);
+        watch = null;
+        long over = blocks("diamond_ore", -14, 1, -14, 14, 1, 14) - left;
+        check(name + ": as many as it takes, " + -over + " too many", over == 0);
+        check(name + ": everything was mined before anything was made", !early[0]);
     }
 
     private void store(int x, int y, int z, int slot, String item, int count) {
