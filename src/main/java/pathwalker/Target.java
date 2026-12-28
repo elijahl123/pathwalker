@@ -156,6 +156,10 @@ interface Target {
         /** The feet can be this far below a block that is broken from right under it. */
         private static final int MAX_DEPTH = 5;
         private static final int MAX_AVOID = 12;
+        /** How many chunks around a place in the right biome to look at. */
+        private static final int PLACE_RINGS = 6;
+        /** This far from where the biomes were looked for, others may be nearer. */
+        private static final int SEARCHED_FROM = 128;
         private final String name;
         private final Predicate<BlockState> matcher;
         private final Predicate<Pos> usable;
@@ -181,6 +185,15 @@ interface Target {
         /** Places in water, from which breaking the group would take too long. */
         private Set<Pos> wet = Set.of();
         private SeedSearch seedSearch;
+        /** The biomes that have it, or null when that isn't known, and whether to look all around the player instead. */
+        private Habitats.Habitat habitat;
+        private boolean everywhere;
+        private Habitats.Finder finder;
+        private int nextPlace;
+        /** Where the search goes on now, or null when it is around the player. */
+        private Habitats.Place place;
+        /** Whether the player knows where the journey goes. */
+        private boolean told;
         private boolean local;
         private boolean looking;
         private int skips;
@@ -414,12 +427,8 @@ interface Target {
             if (local) {
                 return false;
             }
-            if (seedSearch == null) {
-                BlockPos from = client.player.blockPosition();
-                seedSearch = SeedSearch.create(client, matcher, new Pos(from.getX(), from.getY(), from.getZ()), range);
-                if (seedSearch == null) {
-                    return false;
-                }
+            if (seedSearch == null && !beginSearch(client)) {
+                return looking;
             }
             looking = seedSearch.advance();
             if (looking) {
@@ -433,11 +442,73 @@ interface Target {
                     more = true;
                 }
             }
+            if (more && place != null && !told && !far.isEmpty()) {
+                told = true;
+                Walker.say(client, "There is no " + name.replace("minecraft:", "") + " in sight, so I'm going to the " + Habitats.name(place.biome()) + " "
+                        + Math.round(place.away(from)) + " blocks away, near x " + place.x() + ", z " + place.z() + ".");
+            }
+            if (!more && place != null) {
+                // There is none in that place, so on to the next one.
+                seedSearch = null;
+                return true;
+            }
             return more;
         }
 
+        /**
+         * Chooses where to look: in the nearest biome that has it or, when there is none or it can be anywhere, all around
+         * the player. False while that isn't clear yet, or when there is no looking further.
+         */
+        private boolean beginSearch(Minecraft client) {
+            if (habitat == null && !everywhere) {
+                habitat = Habitats.of(matcher);
+                everywhere = habitat == null;
+            }
+            BlockPos from = client.player.blockPosition();
+            if (!everywhere) {
+                if (finder == null || nextPlace > 0 && !finder.from().closerThan(from, SEARCHED_FROM)) {
+                    // The nearest ones from here are others by now.
+                    finder = Habitats.Finder.create(client, habitat, range);
+                    nextPlace = 0;
+                }
+                if (finder == null) {
+                    looking = false;
+                    return false;
+                }
+                looking = !finder.isDone();
+                if (looking || finder.places().isEmpty()) {
+                    // Generating land all around would only fill up the disk when there is no such biome for miles.
+                    return false;
+                }
+                if (nextPlace < finder.places().size()) {
+                    place = finder.places().get(nextPlace++);
+                    seedSearch = SeedSearch.around(client, matcher, place.x(), place.z(), PLACE_RINGS);
+                    return seedSearch != null;
+                }
+                everywhere = true;
+            }
+            place = null;
+            seedSearch = SeedSearch.create(client, matcher, new Pos(from.getX(), from.getY(), from.getZ()), range);
+            looking = false;
+            return seedSearch != null;
+        }
+
         public String progress() {
-            return "Looking for " + name + ", " + seedSearch.distance() + " blocks out. /goto stop to cancel";
+            String where = seedSearch == null ? ", which biome has it" : place != null ? " in the " + Habitats.name(place.biome())
+                    + " at x " + place.x() + ", z " + place.z() : ", " + seedSearch.distance() + " blocks out";
+            return "Looking for " + name + where + ". /goto stop to cancel";
+        }
+
+        public String failure() {
+            if (habitat == null || local) {
+                return null;
+            }
+            if (!Minecraft.getInstance().hasSingleplayerServer()) {
+                return "There is no " + name.replace("minecraft:", "") + " in the part of the world the server has sent so far. Go near one of these biomes first: "
+                        + Habitats.names(habitat) + ".";
+            }
+            return finder == null || !finder.isDone() || !finder.places().isEmpty() ? null : "There is no " + name.replace("minecraft:", "") + " in sight, and none of the biomes that have it within "
+                    + (range > 0 ? Math.min(range, Habitats.MAX_DISTANCE) : Habitats.MAX_DISTANCE) + " blocks: " + Habitats.names(habitat) + ".";
         }
 
         public boolean skip() {
@@ -493,6 +564,9 @@ interface Target {
         public void close() {
             if (seedSearch != null) {
                 seedSearch.cancel();
+            }
+            if (finder != null) {
+                finder.cancel();
             }
         }
 

@@ -61,6 +61,15 @@ final class SeedSearch {
         return level == null ? null : new SeedSearch(level, matcher, from, maxBlocks);
     }
 
+    /**
+     * Looks around another place than where the player is.
+     *
+     * @param rings how many chunks to go out from there at most
+     */
+    static SeedSearch around(Minecraft client, Predicate<BlockState> matcher, int x, int z, int rings) {
+        return create(client, matcher, new Pos(x, 0, z), 16 * rings);
+    }
+
     /** Asks for more chunks. True while the search is still going on. */
     boolean advance() {
         while (found.isEmpty() && !exhausted && waiting.get() < AT_ONCE) {
