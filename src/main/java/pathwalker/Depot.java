@@ -564,6 +564,11 @@ final class Depot {
         return Pack.remove(boxes, one);
     }
 
+    /** Whether there was no way to put down a box the last time, which is worth trying from somewhere else. */
+    boolean isBoxStuck() {
+        return failures > 0 && failures < MAX_BOX_FAILURES;
+    }
+
     int freeSlots() {
         return (int) Stream.concat(own.stream(), storage.stream()).distinct().map(chests::get).filter(Objects::nonNull).flatMap(List::stream).filter(ItemStack::isEmpty).count();
     }

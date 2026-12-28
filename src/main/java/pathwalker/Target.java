@@ -671,16 +671,23 @@ interface Target {
         private static final double DRIFT = 1.5;
         private final ItemEntity item;
         private final boolean exact;
+        private final boolean climbs;
         private Pos plannedAt;
 
         /** @param exact stand right on it rather than next to it */
         Drop(ItemEntity item, boolean exact) {
+            this(item, exact, false);
+        }
+
+        /** @param climbs whether it is worth putting up blocks to get to it */
+        Drop(ItemEntity item, boolean exact, boolean climbs) {
             this.item = item;
             this.exact = exact;
+            this.climbs = climbs;
         }
 
         public boolean mayPlace() {
-            return false;
+            return climbs;
         }
 
         public String name() {

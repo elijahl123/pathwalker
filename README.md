@@ -705,8 +705,9 @@ work: open such a file in WorldEdit and save it again. A name with a folder or a
    your inventory, it makes chests, places them next to the building and keeps the materials there.
    What has to be smelted goes into a furnace first, as soon as the material for it is there. While that burns, it gathers
    the other materials, crafts and builds. When the furnace is done, it comes back for the items. See below.
-4. clears the ground, builds layer by layer from the bottom and climbs on dirt or similar blocks, which it takes away in
-   the end. The chests stay. Doors, gates and trapdoors that are open in the schematic are opened once everything
+4. clears the ground, builds two layers at a time from the bottom and climbs on dirt or similar blocks, which it takes away in
+   the end. Before it starts on two layers it stands still for up to 6 seconds and works out the order of the blocks, where to
+   stand and which blocks to climb on, see below. The chests stay. Doors, gates and trapdoors that are open in the schematic are opened once everything
    stands, and stay open when it walks through them later. If a block it stood on ends up in a room without a way in,
    it takes out a block of the building, gets it, and puts the block back from outside.
    Rooms with a door, a ladder or another way in keep their dirt until the end. Then it takes away one heap after the other
@@ -719,6 +720,20 @@ In a world of your own it waits half as long between two blocks as the game does
 
 From your own chests it only takes what the building needs. It doesn't look into trapped chests or
 chests more than 20 blocks above or below the waypoint, and it leaves named, enchanted and worn items alone.
+
+### Planning
+
+Before each two layers it compares hundreds to thousands of ways to place all their blocks and takes the quickest. For each
+way it works out how long the walking takes, how many blocks to climb on it needs, what can still be seen and clicked on from
+where, and whether the player would end up walled in. It then follows that plan stop by stop. If something doesn't work as planned
+it remembers that and plans the rest again, which takes less than a second. The panel says "Planning where to build from" meanwhile.
+
+- It runs next to the game on up to 4 processor cores, so the game doesn't stutter.
+- In buildings of 500 blocks and more, blocks that it stood on are part of the plan as well and go as soon as they are no longer needed
+  and the player is near. Smaller ones are cleaned up at the end.
+- While building it no longer jumps over gaps, since a jump that falls short hurts.
+- With scaffolding it goes from column to column as described below and doesn't plan.
+- What the plan has no way for is tried from wherever it can be seen, as before.
 
 ### Smelting
 

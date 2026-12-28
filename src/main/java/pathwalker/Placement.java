@@ -107,6 +107,46 @@ final class Placement {
         return sides;
     }
 
+    /**
+     * From where it can be placed as planned: for each side with something to click on, in the order of {@link Direction}, a bit
+     * for each of the four ways the player may look then, from south on by way of west, and the same again for looking steeply down
+     * and steeply up.
+     */
+    static int[] ways(LocalPlayer player, Wish wish) {
+        BlockState there = Blocks.AIR.defaultBlockState();
+        int[] ways = new int[6];
+        for (Direction side : Direction.values()) {
+            for (int quarter = 0; quarter < 4; quarter++) {
+                for (int steep = 0; steep < 3; steep++) {
+                    if (couldPlace(player, wish, there, side, quarter * 90, steep)) {
+                        ways[side.ordinal()] |= 1 << quarter + 4 * steep;
+                    }
+                }
+            }
+        }
+        return ways;
+    }
+
+    private static boolean couldPlace(LocalPlayer player, Wish wish, BlockState there, Direction side, int yaw, int steep) {
+        if (steep == 1 && side == Direction.UP || steep == 2 && side == Direction.DOWN) {
+            return false;
+        }
+        double towards = Vec3.directionFromRotation(0, yaw).dot(Vec3.atLowerCornerOf(side.getUnitVec3i()));
+        if (side.getAxis().isHorizontal() && towards < -0.1) {
+            return false;
+        }
+        for (double[] spot : SPOTS) {
+            BlockHitResult hit = sent(new BlockHitResult(point(wish.pos, side, spot), side.getOpposite(), wish.pos, false));
+            for (int pitch : steep == 1 ? new int[] {60} : steep == 2 ? new int[] {-60} : new int[] {0, side == Direction.UP ? -40 : 40}) {
+                BlockState next = simulate(player, wish.stack, hit, wish.pos, yaw, pitch, NOWHERE);
+                if (next != null && Blueprint.leadsTo(there, next, wish.state, wish.loose)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /** The places around it from which it could be placed as planned if there was a block, the easiest first. */
     static List<BlockPos> helpers(LocalPlayer player, Wish wish, Predicate<BlockPos> open) {
         BlockState there = player.level().getBlockState(wish.pos);

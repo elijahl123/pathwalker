@@ -2783,9 +2783,9 @@ public class WalkerGameTest implements FabricClientGameTest {
             server("give @p minecraft:dirt 64");
             command("wp add home 2 101 -4");
             go("schematic cottage", "build schematic \"test/cottage.litematic\" home", 12000);
+            built("cottage", cottage, "test/cottage.litematic", 0, 2, 1, -4);
             lookFrom(9, 5, 6, 2, 3, -4);
             photo("schematic-cottage");
-            built("cottage", cottage, "test/cottage.litematic", 0, 2, 1, -4);
             check("no blocks left standing around", blocks("dirt", -14, 1, -14, 14, 14, 14) == 0);
         });
 
@@ -3248,7 +3248,10 @@ public class WalkerGameTest implements FabricClientGameTest {
             command("wp add home 0 101 -5");
             command("wp protect home 50");
             command("build schematic \"test/wall.schem\" home");
-            context.waitTicks(250);
+            // It plans first, and how many ticks go by meanwhile depends on the computer.
+            for (int i = 0; i < 2000 && blocks("bricks", -14, 1, -14, 14, 4, 14) < 20; i++) {
+                context.waitTick();
+            }
             command("build stop");
             long before = blocks("bricks", -14, 1, -14, 14, 4, 14);
             check("stopped half way at " + before, before > 5 && before < 55);
@@ -3274,7 +3277,9 @@ public class WalkerGameTest implements FabricClientGameTest {
             server("give @p minecraft:dirt 64");
             command("wp add home 0 101 -5");
             command("build schematic \"test/arch.nbt\" home");
-            context.waitTicks(700);
+            for (int i = 0; i < 4000 && blocks("bricks", -14, 1, -14, 14, 14, 14) < 40; i++) {
+                context.waitTick();
+            }
             command("build stop");
             long before = blocks("bricks", -14, 1, -14, 14, 14, 14);
             check("stopped half way at " + before, before > 10 && before < 82);
@@ -5723,7 +5728,8 @@ public class WalkerGameTest implements FabricClientGameTest {
 
     /** Checks every block of a building with its middle at this place. */
     private void built(String name, SchematicFiles.Design design, String file, int degrees, int x, int y, int z) {
-        context.waitTicks(5);
+        // A door that the player has just gone through closes a little later.
+        context.waitTicks(45);
         Schematic schematic = read(file).rotated(degrees == 90 ? net.minecraft.world.level.block.Rotation.CLOCKWISE_90
                 : net.minecraft.world.level.block.Rotation.NONE);
         Blueprint blueprint = new Blueprint(schematic, new BlockPos(x, Y + y, z));
@@ -8625,7 +8631,8 @@ public class WalkerGameTest implements FabricClientGameTest {
             command("goto set range 40");
             Blueprint blueprint = new Blueprint(read("test/hall.schem"), new BlockPos(0, Y + 1, 0));
             check("a hall with a door is not sealed", !blueprint.encloses(new BlockPos(2, Y + 4, 2)));
-            repeats("a high hall with a door", "build schematic \"test/hall.schem\" home", 30000, 6);
+            // About half of these ticks go by while it plans.
+            repeats("a high hall with a door", "build schematic \"test/hall.schem\" home", 60000, 6);
             built("hall", hall, "test/hall.schem", 0, 0, 1, 0);
             long left = blocks("dirt", -14, 1, -14, 14, 16, 14);
             check("no dirt stays behind in the hall, " + left + " left", left == 0);
@@ -9358,11 +9365,12 @@ public class WalkerGameTest implements FabricClientGameTest {
                     server("give @p minecraft:dirt 40");
                     command("goto set shulkers " + used);
                     command("wp add home 0 101 -6");
+                    // About half of these ticks go by while it plans, which takes half a minute, since a test runs many times faster than the game.
                     if (used) {
-                        go("packs shulker boxes", "build schematic \"test/block.schem\" home storage depot", 30000);
+                        go("packs shulker boxes", "build schematic \"test/block.schem\" home storage depot", 50000);
                     } else {
                         // It jumps down from the unfinished building to go for more, further than is good for it.
-                        run("goes without shulker boxes", "build schematic \"test/block.schem\" home storage depot", 30000);
+                        run("goes without shulker boxes", "build schematic \"test/block.schem\" home storage depot", 50000);
                     }
                     PathwalkerClient.LOGGER.info("BOXES {} blocks away, {}: {} stacks, {} ticks", distance, used ? "with boxes" : "without", stacks, lastTicks);
                     command("goto set shulkers true");

@@ -2,6 +2,7 @@ package pathwalker;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.Deque;
@@ -58,6 +59,7 @@ import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
+import pathwalker.core.BuildPlanner;
 import pathwalker.core.Cell;
 import pathwalker.core.Goal;
 import pathwalker.core.GroupPlanner;
@@ -135,6 +137,18 @@ final class SchematicJob implements Job, Zone {
     /** How many of those it may take away for each that is there, since getting to one can take new ones. */
     private static final int MAX_BURIED = 2;
     private static final int REACH = 6;
+    /** From how many blocks on to plan a layer beforehand. */
+    private static final int WORTH_PLANNING = 4;
+    /** After so many blocks that couldn't be placed as planned, the rest is planned again. */
+    private static final int MANY_MISSES = 3;
+    /** From how many different places something is tried by plan before it is left to improvising. */
+    private static final int MAX_FAILED_STOPS = 4;
+    /** With more blocks than this left in the layers that were planned, they are planned again before any higher ones. */
+    private static final int MANY_LEFT = 40;
+    /** From how many blocks on a building is so large that it cleans up on the way. */
+    private static final int LARGE = 500;
+    /** How many layers to plan together. With more there are too many ways to find a good one. */
+    private static final int LAYERS_AT_ONCE = 2;
     /** How much to look for places to stand at a time. */
     private static final int SCAN_TASKS = 24;
     private static final int SCAN_STANDS = 60;
@@ -231,6 +245,8 @@ final class SchematicJob implements Job, Zone {
     private final Map<BlockPos, Integer> uncovered = new HashMap<>();
     /** How many of those it may still take away before each layer. */
     private final Map<Integer, Integer> buriedLeft = new HashMap<>();
+    /** What it stood on that was taken away, by the layer that came next then. When it is back before that layer is done, it is needed to get out. */
+    private final Map<BlockPos, Integer> takenBefore = new HashMap<>();
     /** For each block that was put up to click on, the place of the building that it is there for. */
     private final Map<BlockPos, BlockPos> helperFor = new HashMap<>();
     /** Where the one goes that is being put up for a place, and all that have been tried for it. */
@@ -318,10 +334,42 @@ final class SchematicJob implements Job, Zone {
     private int progressAtRetry = -1;
     private int progressAtTake = -1;
     private int progressAtRoom = -1;
+    /** When it last went down to unpack a shulker box there. */
+    private int progressAtDescent = -1;
     private Task lastPlaced;
     private Item used;
     private int signPlaced = -SIGN_TICKS;
     private Task aimed;
+    /** The plan for a layer, or null when there is none. */
+    private SitePlan route;
+    private int routeLayer = Integer.MIN_VALUE;
+    /** How much was left to build when it was made. */
+    private int leftAtRoute;
+    private int routeAt;
+    /** How many of those it was made for. */
+    private int partsOfRoute;
+    /** From where each kind of block can be placed, see {@link Placement#ways}. */
+    private final Map<BlockState, int[]> ways = new HashMap<>();
+    /** Whether it is about the blocks it stood on, after the building is done. */
+    private boolean routeClears;
+    /** What was planned but didn't work, and from where. Without a place, the player couldn't get there. */
+    private final Set<Refusal> hopeless = new HashSet<>();
+    private final Map<BlockPos, Integer> failedStops = new HashMap<>();
+    /** Those that didn't work at the present stop. */
+    private final Set<BlockPos> missed = new HashSet<>();
+    private int misses, progressAtPlan, progressAtRoute;
+    /** Ticks that it took to work it out. */
+    private int planning;
+    /** The highest layer that has been in a plan so far, and before the present one. */
+    private Integer plannedTo, plannedBefore;
+    /** After how much progress another plan may work out. */
+    private int planAgainAt;
+    /** Whether it has been to the place that comes next in the plan. */
+    private boolean atStop;
+    /** What couldn't be placed from where it was planned. */
+    private final Set<BlockPos> skipped = new LinkedHashSet<>();
+    /** Whether it has moved to the middle of that place. */
+    private boolean centered;
     /** Where the player stood when it turned to look the right way, and when that was. */
     private BlockPos aimedFrom;
     private int aimedAt;
@@ -435,7 +483,8 @@ final class SchematicJob implements Job, Zone {
         this.storage = storage;
         this.depot = new Depot(walker, config);
         depot.keep(need::containsKey);
-        this.pickup = new Pickup(walker);
+        // What it breaks high up may fall all the way down.
+        this.pickup = new Pickup(walker, Pickup.RADIUS, blueprint.height(), item -> true);
         this.towers = new Towers(blueprint, waypoint.y(), MARGIN, scaffold.keySet());
         this.total = blueprint.plan().size();
     }
@@ -735,8 +784,8 @@ final class SchematicJob implements Job, Zone {
 
     @Override
     public boolean mayLeap() {
-        // It would have to put up a bridge to get back.
-        return stage != Stage.CLEAN_UP;
+        // It would have to put up a bridge to get back. And high up on the site a jump that falls short hurts, while a block to walk on costs next to nothing.
+        return stage != Stage.CLEAN_UP && heading.isEmpty();
     }
 
     @Override
@@ -879,6 +928,7 @@ final class SchematicJob implements Job, Zone {
 
     @Override
     public void close() {
+        dropPlan();
         if (part != null) {
             part.close();
         }
@@ -1912,6 +1962,15 @@ final class SchematicJob implements Job, Zone {
             }
         }
         if (wanted.equals(lastTaken) && progress == progressAtTake) {
+            if (depot.isBoxStuck() && progress != progressAtDescent) {
+                // High up there may be no place to put down a shulker box, but there is on the ground.
+                progressAtDescent = progress;
+                if (comeDown(Minecraft.getInstance(), player)) {
+                    descents--;
+                    lastTaken = Map.of();
+                    return true;
+                }
+            }
             // The first free slot is for the box that something is taken out of.
             if (freeSlots(player) > (depot.packed().isEmpty() ? 0 : 1) || progress == progressAtRoom) {
                 return false;
@@ -2273,7 +2332,12 @@ final class SchematicJob implements Job, Zone {
             return;
         }
         if (brokeThrough && !relaxed || brokeThrough && stage.ordinal() < Stage.COME_DOWN.ordinal()) {
-            if (stage.ordinal() >= Stage.COME_DOWN.ordinal() || !finishErrand(client, player)) {
+            if (stage.ordinal() < Stage.COME_DOWN.ordinal()) {
+                if (!finishErrand(client, player)) {
+                    repair(player);
+                }
+            } else if (!hasOpening(player) || !comeDown(client, player)) {
+                // From the outside. Otherwise it would close the room around itself and have to open it once more.
                 repair(player);
             }
             return;
@@ -2325,7 +2389,7 @@ final class SchematicJob implements Job, Zone {
                     // Not for ever: while nothing gets placed, the stages before this one keep setting relaxed again.
                     relaxed = false;
                     refresh(player);
-                    missing.values().forEach(row -> row.stream().filter(p -> !isCarried(player, p)).forEach(pickup::add));
+                    pickUp(player, missing.values().stream().flatMap(Set::stream).toList());
                     if (!missing.isEmpty() && !pickup.isEmpty()) {
                         pickup.add(player.blockPosition());
                     }
@@ -2365,7 +2429,7 @@ final class SchematicJob implements Job, Zone {
         if (broken.isEmpty()) {
             return;
         }
-        broken.stream().filter(p -> !isCarried(player, p)).forEach(pickup::add);
+        pickUp(player, broken);
         if (stage == Stage.CLEAN_UP && ++repairs <= MAX_REPAIRS) {
             stage = Stage.DIG;
         }
@@ -2449,6 +2513,9 @@ final class SchematicJob implements Job, Zone {
         List<Task> shut = shut(level).stream().filter(p -> openings.getOrDefault(p, 0) < MAX_OPENINGS).map(Task::dig).toList();
         if (!shut.isEmpty() && !opened) {
             attempt(client, player, shut, () -> opened = true);
+            return;
+        }
+        if (!breakingIn && followPlan(client, player, layer)) {
             return;
         }
         Set<BlockPos> due = scaffold.keySet().stream().filter(p -> isLeftover(level, p) && isDue(p) && removals.getOrDefault(p, 0) < MAX_REMOVALS)
@@ -2663,9 +2730,17 @@ final class SchematicJob implements Job, Zone {
     }
 
     private void buildLayer(Minecraft client, LocalPlayer player) {
+        if (route != null && followPlan(client, player, routeLayer)) {
+            return;
+        }
         Integer y = missing.ceilingKey(layer);
         if (y == null) {
-            retry();
+            List<Task> hiding = hiding(player.level());
+            if (hiding.isEmpty()) {
+                retry();
+            } else {
+                attempt(client, player, hiding, () -> hiding.forEach(t -> uncovered.put(t.pos, MAX_REMOVALS)));
+            }
             return;
         }
         List<BlockPos> row = missing.get(y).stream().filter(this::isDue).toList();
@@ -2684,7 +2759,9 @@ final class SchematicJob implements Job, Zone {
         }
         List<Task> tasks = tasks(player, row, false);
         if (!tasks.isEmpty()) {
-            attempt(client, player, tasks, () -> { });
+            if (!followPlan(client, player, y)) {
+                attempt(client, player, tasks, () -> { });
+            }
             return;
         }
         if (!player.getAbilities().instabuild && row.stream().anyMatch(p -> !isCarried(player, p)
@@ -2705,13 +2782,283 @@ final class SchematicJob implements Job, Zone {
     }
 
     /**
+     * Builds this layer the way that was worked out beforehand. False when there is nothing left of the plan and no use in another one,
+     * so that the rest is done from wherever it can be.
+     */
+    private boolean followPlan(Minecraft client, LocalPlayer player, int y) {
+        if (stage != Stage.CLEAN_UP && (relaxed || desperate || grounded) || !bases(player).isEmpty()) {
+            dropPlan();
+            return false;
+        }
+        if (route == null) {
+            boolean clearing = stage == Stage.CLEAN_UP;
+            // Higher up only when little is left below, and only after having tried that from anywhere, since the next layers may close it in.
+            List<BlockPos> rest = clearing || plannedTo == null ? List.of() : missing.headMap(plannedTo, true).values().stream().flatMap(Set::stream)
+                    .filter(p -> isWorthATry(player.level(), p) && isCarried(player, p)).toList();
+            boolean many = rest.size() > MANY_LEFT;
+            if (!many && rest.stream().anyMatch(this::isDue)) {
+                return false;
+            }
+            int top = Math.max(y, plannedTo == null ? y : many ? plannedTo : plannedTo + 1);
+            Integer next = clearing ? null : missing.ceilingKey(top);
+            if (next == null && partsOfRoute > 0 && todo() > leftAtRoute - partsOfRoute / 2 && routeClears == clearing) {
+                // It can't do much better a second time.
+                return false;
+            }
+            // What was left out goes along with the next layers. Another round for that alone would be a long walk for a few blocks.
+            top = next == null || many ? top : next + LAYERS_AT_ONCE - 1;
+            List<BuildPlanner.Part> parts = parts(player, top, clearing);
+            if (!clearing && parts.stream().filter(p -> !p.away()).count() < WORTH_PLANNING || parts.size() < WORTH_PLANNING || progress < planAgainAt) {
+                return false;
+            }
+            routeClears = clearing;
+            plannedBefore = plannedTo;
+            plannedTo = top;
+            routeLayer = y;
+            leftAtRoute = todo();
+            partsOfRoute = parts.size();
+            atStop = false;
+            routeAt = ticks;
+            progressAtRoute = progress;
+            planning = 0;
+            skipped.clear();
+            route = plan(player, parts, List.of());
+        }
+        if (!route.work(walker.look(player), blueprint::fills, blueprint::encloses)) {
+            Status.step(client, "Planning where to build from");
+            planning++;
+            idle = 0;
+            return true;
+        }
+        if (route.isPoor()) {
+            // It has to get out of somewhere first, or something is in the way.
+            planAgainAt = progress + RETRY_AFTER;
+            plannedTo = plannedBefore;
+            dropPlan();
+            return false;
+        }
+        for (BlockPos stand = route.stand(); stand != null; stand = route.stand()) {
+            List<Task> all = Stream.concat(route.places().stream().filter(p -> !missed.contains(p) && isMissing(p) && !wrong.contains(p) && isCarried(player, p))
+                    .map(p -> new Task(p, blueprint.plan().get(p), false, false)).filter(t -> hasSupport(player, t)),
+                    route.places().stream().filter(p -> !missed.contains(p) && isAway(player.level(), p)).map(Task::dig)).toList();
+            // One after the other as planned, since the later ones may hide the earlier ones.
+            List<Task> tasks = all.subList(0, Math.min(1, all.size()));
+            if (!tasks.isEmpty()) {
+                if (tryHere(client, player, tasks)) {
+                    return true;
+                }
+                if (!centered && here(player).feet.equals(stand)) {
+                    atStop = true;
+                    // It did the others from a little to the side.
+                    centered = true;
+                    centering = 0;
+                    arrived = true;
+                    heading = List.of(stand(player, stand));
+                    return true;
+                }
+                if (centered && all.size() > 1 && here(player).feet.equals(stand)) {
+                    BlockPos p = tasks.getFirst().pos;
+                    missed.add(p);
+                    hopeless.add(new Refusal(stand, p));
+                    if (isMissing(p) && progress > progressAtPlan && replan(player, Stream.concat(Stream.of(stand), route.rest().stream().map(q -> new BlockPos(q.x(), q.y(), q.z()))).toList())) {
+                        failedStops.merge(p, 1, Integer::sum);
+                    }
+                    return true;
+                }
+                if (!atStop) {
+                    Stand there = stand(player, stand);
+                    if (all.stream().anyMatch(t -> canDo(player, there, t, false))) {
+                        atStop = true;
+                        centered = false;
+                        sparing = false;
+                        go(client, List.of(there), all);
+                        return true;
+                    }
+                }
+            }
+            for (BlockPos p : route.places()) {
+                if (isMissing(p) && !hasSupport(player, new Task(p, blueprint.plan().get(p), false, false))) {
+                    Task helper = helper(player, List.of(p));
+                    if (helper != null && tryHere(client, player, List.of(helper))) {
+                        return true;
+                    }
+                    if (helper != null && !atStop && canDo(player, stand(player, stand), helper, false)) {
+                        atStop = true;
+                        centered = true;
+                        sparing = false;
+                        go(client, List.of(stand(player, stand)), List.of(helper));
+                        return true;
+                    }
+                }
+            }
+            route.places().stream().filter(this::isMissing).forEach(skipped::add);
+            if (heading.isEmpty() && !skipped.isEmpty() && tryHere(client, player, tasks(player, List.copyOf(skipped), false))) {
+                // What didn't work from where it was planned.
+                return true;
+            }
+            miss(player, stand);
+            if (misses >= MANY_MISSES && !route.rest().isEmpty() && progress > progressAtPlan
+                    && replan(player, route.rest().stream().map(p -> new BlockPos(p.x(), p.y(), p.z())).toList())) {
+                return true;
+            }
+            missed.clear();
+            route.next();
+            atStop = false;
+            centered = false;
+        }
+        PathwalkerClient.LOGGER.info("Did {} of {} planned blocks in {} ticks after {} of planning", leftAtRoute - todo(), partsOfRoute, ticks - routeAt - planning, planning);
+        if (progress == progressAtRoute) {
+            // Nothing at all came of it, so another one now would be the same.
+            planAgainAt = progress + RETRY_AFTER;
+        }
+        planning = 0;
+        route = null;
+        return true;
+    }
+
+    /** What to do up to this height, or what to take away when the building is done. */
+    private List<BuildPlanner.Part> parts(LocalPlayer player, int top, boolean clearing) {
+        Level level = player.level();
+        WorldView view = walker.look(player);
+        Toolbox tools = new Toolbox(player, false);
+        List<BuildPlanner.Part> parts = new ArrayList<>();
+        // Only what there is enough of, or it would have to leave in the middle of it for more.
+        Map<Item, Integer> stock = new HashMap<>(CraftingJob.carried(player));
+        for (Set<BlockPos> row : clearing ? List.<Set<BlockPos>>of() : missing.headMap(top, true).values()) {
+            for (BlockPos p : row) {
+                if (isLoaded(level, p) && !wrong.contains(p) && isWorthATry(level, p) && isCarried(player, p)
+                        && (player.getAbilities().instabuild || stock.merge(material(player, p), -1, Integer::sum) >= 0)) {
+                    BlockState state = blueprint.plan().get(p);
+                    parts.add(new BuildPlanner.Part(new Pos(p.getX(), p.getY(), p.getZ()), SitePlan.kind(view.describe(state, level, p, tools)), ways(player, p),
+                            Blueprint.needs(state, level, p), false));
+                }
+            }
+        }
+        // Whatever it stood on goes as soon as it is no longer of use, while the player is near. Where nothing is far that can wait until the
+        // end, since it might need some of it again, but not where it gets walled in.
+        boolean all = clearing || blueprint.plan().size() >= LARGE;
+        scaffold.keySet().stream().filter(p -> (all || blueprint.encloses(p)) && isAway(level, p)).forEach(p -> parts.add(BuildPlanner.Part.away(new Pos(p.getX(), p.getY(), p.getZ()))));
+        return parts;
+    }
+
+    private SitePlan plan(LocalPlayer player, List<BuildPlanner.Part> parts, List<Pos> before) {
+        misses = 0;
+        missed.clear();
+        centered = false;
+        progressAtPlan = progress;
+        atStop = false;
+        Set<Refusal> known = Set.copyOf(hopeless);
+        return new SitePlan(here(player).feet, parts, waypoint.y(), (feet, what) -> known.contains(new Refusal(new BlockPos(feet.x(), feet.y(), feet.z()),
+                what == null ? null : new BlockPos(what.x(), what.y(), what.z()))), before);
+    }
+
+    /** Plans what is left again, since it was planned with something in place that isn't there. */
+    private boolean replan(LocalPlayer player, List<BlockPos> before) {
+        List<BuildPlanner.Part> parts = parts(player, plannedTo, routeClears);
+        if (parts.isEmpty()) {
+            return false;
+        }
+        route = plan(player, parts, before.stream().map(p -> new Pos(p.getX(), p.getY(), p.getZ())).toList());
+        return true;
+    }
+
+    /** Not what can't stay there although all that it needs is there, such as sugar cane without water, or what has failed from everywhere. */
+    private boolean isWorthATry(Level level, BlockPos p) {
+        BlockState state = blueprint.plan().get(p);
+        return failedStops.getOrDefault(p, 0) < MAX_FAILED_STOPS && (state.canSurvive(level, p) || !Blueprint.isHeld(state, level, p));
+    }
+
+    /** Remembers what didn't work at this stop. */
+    private void miss(LocalPlayer player, BlockPos stand) {
+        boolean there = here(player).feet.equals(stand);
+        List<BlockPos> undone = route.places().stream().filter(p -> isMissing(p) && isCarried(player, p) || isAway(player.level(), p)).toList();
+        for (BlockPos p : undone) {
+            // A block that is missing may soon be walled in. What is to be taken away can wait.
+            misses += isMissing(p) ? MANY_MISSES : 1;
+            failedStops.merge(p, 1, Integer::sum);
+        }
+        if (!undone.isEmpty() && atStop && !there) {
+            hopeless.add(new Refusal(stand, null));
+            misses += MANY_MISSES;
+        }
+        undone.stream().filter(p -> isAway(player.level(), p) || hasSupport(player, new Task(p, blueprint.plan().get(p), false, false)))
+                .forEach(p -> hopeless.add(new Refusal(stand, p)));
+    }
+
+    private int todo() {
+        return stage == Stage.CLEAN_UP ? scaffold.size() : left();
+    }
+
+    /** Whether this is something it stood on that may go. */
+    private boolean isAway(Level level, BlockPos p) {
+        return isLeftover(level, p) && !isTower(p) && (stage == Stage.CLEAN_UP || !isHelping(p) && !uncovered.containsKey(p));
+    }
+
+    private boolean isPlanned(BlockPos p) {
+        return route != null && route.isReady() && route.places().contains(p);
+    }
+
+    private boolean isMissing(BlockPos p) {
+        return missing.getOrDefault(p.getY(), Set.of()).contains(p);
+    }
+
+    private int[] ways(LocalPlayer player, BlockPos p) {
+        BlockState state = blueprint.plan().get(p);
+        if (!Blueprint.isTurnable(state)) {
+            return null;
+        }
+        int[] known = ways.get(state);
+        if (known == null) {
+            known = Placement.ways(player, wish(player, new Task(p, state, false, false)));
+            if (Arrays.stream(known).allMatch(w -> w == 0)) {
+                // It wouldn't stay there yet, so this says nothing.
+                return Blueprint.waysOnceHeld(state);
+            }
+            ways.put(state, known);
+        }
+        return known;
+    }
+
+    private void dropPlan() {
+        if (route != null) {
+            route.cancel();
+            route = null;
+        }
+    }
+
+    /** The player standing there, on a block that is to be put up if there is none. */
+    private Stand stand(LocalPlayer player, BlockPos p) {
+        Cell floor = walker.look(player).now(p.getX(), p.getY() - 1, p.getZ());
+        Vec3 feet = new Vec3(p.getX() + 0.5, p.getY() - 1 + (floor.passable() || floor.top() <= 0 ? 1 : floor.top()), p.getZ() + 0.5);
+        return new Stand(p, feet.add(0, player.getEyeHeight(Pose.STANDING), 0), player.getDimensions(Pose.STANDING).makeBoundingBox(feet));
+    }
+
+    /** Sets off to one of these places to do one of these things there. */
+    private void go(Minecraft client, List<Stand> stands, List<Task> tasks) {
+        trouble++;
+        centering = 0;
+        heading = stands;
+        errand = tasks;
+        arrived = false;
+        fruitless++;
+        idle = 0;
+        walker.travel(client, new Target.Perch("a place to build from", goal(stands)));
+    }
+
+    /**
      * Blocks to stand on inside the building that this layer is about to close in. Each is taken away a few times at
      * most, in case it is needed again and again.
      */
     private List<Task> buried(Level level, int y) {
-        return scaffold.keySet().stream().filter(p -> p.getY() < y && blueprint.encloses(p) && !isHelping(p) && uncovered.getOrDefault(p, 0) < MAX_REMOVALS && isDue(p)
-                && isScaffold(level, p) && missing.get(y).stream().anyMatch(open -> Math.abs(open.getX() - p.getX()) <= OPENING
+        return scaffold.keySet().stream().filter(p -> p.getY() < y && blueprint.encloses(p) && !isHelping(p) && takenBefore.getOrDefault(p, Integer.MIN_VALUE) != y && uncovered.getOrDefault(p, 0) < MAX_REMOVALS && isDue(p)
+                && isScaffold(level, p) && missing.subMap(y, y + LAYERS_AT_ONCE).values().stream().flatMap(Set::stream).anyMatch(open -> Math.abs(open.getX() - p.getX()) <= OPENING
                 && Math.abs(open.getZ() - p.getZ()) <= OPENING)).sorted(Comparator.comparingInt((BlockPos p) -> -p.getY())).map(Task::dig).toList();
+    }
+
+    /** Blocks that it stood on right beside or above what is still missing, where they may be all that hides it. */
+    private List<Task> hiding(Level level) {
+        return missing.values().stream().flatMap(Set::stream).flatMap(p -> Arrays.stream(Direction.values()).filter(d -> d != Direction.DOWN).map(p::relative)).distinct()
+                .filter(p -> isScaffold(level, p) && !isTower(p) && !isHelping(p) && isDue(p) && uncovered.getOrDefault(p, 0) < MAX_REMOVALS).map(Task::dig).toList();
     }
 
     /** Whether something is still to be placed against this block. */
@@ -2738,6 +3085,17 @@ final class SchematicJob implements Job, Zone {
 
     private boolean isCarried(LocalPlayer player, BlockPos p) {
         return player.getAbilities().instabuild || slotOf(player, material(player, p)) >= 0;
+    }
+
+    /** Looks around those of the places that nothing is left for once the others have got theirs. What was broken there may have fallen anywhere. */
+    private void pickUp(LocalPlayer player, List<BlockPos> places) {
+        if (player.getAbilities().instabuild) {
+            return;
+        }
+        Map<Item, Integer> stock = new HashMap<>(CraftingJob.carried(player));
+        List<BlockPos> lacking = places.stream().filter(p -> stock.merge(material(player, p), -1, Integer::sum) < 0).toList();
+        lacking.forEach(pickup::add);
+        pickup.need(lacking.stream().map(p -> material(player, p)).collect(Collectors.toSet()));
     }
 
     private List<Task> digs(LocalPlayer player) {
@@ -2918,7 +3276,7 @@ final class SchematicJob implements Job, Zone {
     }
 
     private boolean canDo(LocalPlayer player, Stand s, Task task, boolean now) {
-        if (task.state == null && stage == Stage.LAYER && !isTower(task.pos) && s.feet.getY() < Objects.requireNonNullElse(missing.ceilingKey(layer), layer)) {
+        if (task.state == null && stage == Stage.LAYER && !isTower(task.pos) && !isPlanned(task.pos) && s.feet.getY() < Objects.requireNonNullElse(missing.ceilingKey(layer), layer)) {
             // From above, since the player would need the block again to get out.
             return false;
         }
@@ -2938,7 +3296,7 @@ final class SchematicJob implements Job, Zone {
             return scaffold.containsKey(task.pos) && isSafeBelow(player.level(), task.pos) && walker.canAim(player, s.eye, task.pos);
         }
         return walker.canAim(player, s.eye, task.pos) && (stage != Stage.CLEAN_UP || task.state != null || daring || breakingIn
-                || !scaffold.containsKey(task.pos) || !hasExit(player, s.feet, null) || hasExit(player, s.feet, task.pos));
+                || !scaffold.containsKey(task.pos) || isPlanned(task.pos) || !hasExit(player, s.feet, null) || hasExit(player, s.feet, task.pos));
     }
 
     private static Placement.Click click(LocalPlayer player, Stand s, Task task, boolean now, Placement.Wish wish) {
@@ -2962,12 +3320,22 @@ final class SchematicJob implements Job, Zone {
 
     /** Whether the player can walk, drop or dig down from here to the ground without putting up anything, and without this block. */
     private boolean hasExit(LocalPlayer player, BlockPos feet, BlockPos without) {
+        return leadsTo(player, feet, without, p -> !isInside(p) && p.getY() <= waypoint.y() + 1 && !scaffold.containsKey(p.below()));
+    }
+
+    /** Whether the player is in a closed room of the building and can walk out where it took something out, without putting up anything. */
+    private boolean hasOpening(LocalPlayer player) {
+        BlockPos feet = here(player).feet;
+        return blueprint.encloses(feet) && leadsTo(player, feet, null, p -> blueprint.fills(p) || !blueprint.encloses(p));
+    }
+
+    private boolean leadsTo(LocalPlayer player, BlockPos feet, BlockPos without, Predicate<BlockPos> there) {
         WorldView view = walker.look(player);
         Deque<BlockPos> queue = new ArrayDeque<>(List.of(feet));
         Set<BlockPos> seen = new HashSet<>(queue);
         while (!queue.isEmpty() && seen.size() < EXIT_SEARCH) {
             BlockPos p = queue.poll();
-            if (!isInside(p) && p.getY() <= waypoint.y() + 1 && !scaffold.containsKey(p.below())) {
+            if (there.test(p)) {
                 return true;
             }
             List<BlockPos> steps = new ArrayList<>();
@@ -3081,6 +3449,7 @@ final class SchematicJob implements Job, Zone {
                 if (stage == Stage.LAYER) {
                     Integer y = missing.ceilingKey(layer);
                     buriedLeft.computeIfPresent(y == null ? layer : y, (key, count) -> count - 1);
+                    takenBefore.put(digging.immutable(), y == null ? layer : y);
                 }
             }
             wrong.remove(digging);
@@ -3395,17 +3764,10 @@ final class SchematicJob implements Job, Zone {
         private void finish(Minecraft client) {
             scan = null;
             if (!found.isEmpty()) {
-                trouble++;
-                centering = 0;
-                heading = found;
-                errand = tasks;
-                arrived = false;
-                fruitless++;
-                idle = 0;
                 // While it takes them away, first by ladders and stairs, since every block it puts up is one more to get.
                 sparing = !floating && progress >= sparingFrom && (stage == Stage.CLEAN_UP
                         || stage.ordinal() < Stage.COME_DOWN.ordinal() && !bases(client.player).isEmpty());
-                walker.travel(client, new Target.Perch("a place to build from", goal(found)));
+                go(client, found, tasks);
                 return;
             }
             if (stage.ordinal() < Stage.COME_DOWN.ordinal() && clearLeaves(client.level, tasks)) {

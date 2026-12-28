@@ -17,17 +17,24 @@ import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.EmptyBlockGetter;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CarpetBlock;
 import net.minecraft.world.level.block.ChestBlock;
 import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.Fallable;
 import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.level.block.FlowerPotBlock;
+import net.minecraft.world.level.block.LadderBlock;
 import net.minecraft.world.level.block.MultifaceBlock;
 import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.VineBlock;
+import net.minecraft.world.level.block.WallBannerBlock;
+import net.minecraft.world.level.block.WallSignBlock;
+import net.minecraft.world.level.block.WallTorchBlock;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.block.state.properties.AttachFace;
 import net.minecraft.world.level.block.state.properties.BedPart;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.level.block.state.properties.DoubleBlockHalf;
@@ -292,6 +299,37 @@ final class Blueprint {
     /** Whether a player can place it in more than one way. */
     static boolean isTurnable(BlockState wanted) {
         return wanted.getProperties().stream().anyMatch(p -> CHOSEN.contains(p.getName()));
+    }
+
+    /** The sides at which there must be a block for this one to stay there, as bits in the order of {@link Direction}. */
+    static int needs(BlockState state, Level level, BlockPos pos) {
+        return state.getBlock() instanceof Fallable || !state.canSurvive(level, pos) ? 1 << heldAt(state).ordinal() : 0;
+    }
+
+    /** Whether there is something where this one hangs from or stands on. */
+    static boolean isHeld(BlockState state, Level level, BlockPos pos) {
+        return !level.getBlockState(pos.relative(heldAt(state))).canBeReplaced();
+    }
+
+    /** The side that something hangs from or stands on. */
+    private static Direction heldAt(BlockState state) {
+        if (state.hasProperty(BlockStateProperties.HANGING)) {
+            return state.getValue(BlockStateProperties.HANGING) ? Direction.UP : Direction.DOWN;
+        }
+        if (state.hasProperty(BlockStateProperties.ATTACH_FACE) && state.getValue(BlockStateProperties.ATTACH_FACE) != AttachFace.WALL) {
+            return state.getValue(BlockStateProperties.ATTACH_FACE) == AttachFace.CEILING ? Direction.UP : Direction.DOWN;
+        }
+        boolean wall = state.hasProperty(BlockStateProperties.ATTACH_FACE) || state.getBlock() instanceof LadderBlock || state.getBlock() instanceof WallTorchBlock
+                || state.getBlock() instanceof WallSignBlock || state.getBlock() instanceof WallBannerBlock;
+        return wall ? state.getValue(BlockStateProperties.HORIZONTAL_FACING).getOpposite() : Direction.DOWN;
+    }
+
+    /** From where something that needs another block can be placed as planned, once that is there. See {@link Placement#ways}. */
+    static int[] waysOnceHeld(BlockState state) {
+        int[] ways = new int[6];
+        Direction side = heldAt(state);
+        ways[side.ordinal()] = side == Direction.DOWN && state.getBlock() instanceof DoorBlock ? 0x11 << state.getValue(DoorBlock.FACING).get2DDataValue() : 0xFFF;
+        return ways;
     }
 
     static boolean isChest(BlockState state) {

@@ -34,6 +34,8 @@ final class Pickup {
     private final List<BlockPos> places = new ArrayList<>();
     private final Map<Integer, Integer> trips = new HashMap<>();
     private ItemEntity current;
+    /** What is worth putting up blocks for to get to it. */
+    private Set<Item> needed = Set.of();
 
     Pickup(Walker walker) {
         this(walker, RADIUS, 0, item -> true);
@@ -55,6 +57,11 @@ final class Pickup {
         places.add(place);
     }
 
+    /** These are fetched even from where it takes blocks to climb on. */
+    void need(Set<Item> items) {
+        needed = Set.copyOf(items);
+    }
+
     boolean isEmpty() {
         return places.isEmpty();
     }
@@ -70,7 +77,7 @@ final class Pickup {
             return false;
         }
         current = open.get(0);
-        walker.travel(client, new Target.Drop(current, isStubborn(current)));
+        walker.travel(client, new Target.Drop(current, isStubborn(current), needed.contains(current.getItem().getItem())));
         tried(current);
         return true;
     }
