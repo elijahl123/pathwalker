@@ -444,7 +444,7 @@ interface Target {
             }
             if (more && place != null && !told && !far.isEmpty()) {
                 told = true;
-                Walker.say(client, "There is no " + name + " in sight, so I'm going to the " + Habitats.name(place.biome()) + " "
+                Walker.say(client, "There is no " + name.replace("minecraft:", "") + " in sight, so I'm going to the " + Habitats.name(place.biome()) + " "
                         + Math.round(place.away(from)) + " blocks away, near x " + place.x() + ", z " + place.z() + ".");
             }
             if (!more && place != null) {
@@ -504,10 +504,10 @@ interface Target {
                 return null;
             }
             if (!Minecraft.getInstance().hasSingleplayerServer()) {
-                return "There is no " + name + " in the part of the world the server has sent so far. Go near one of these biomes first: "
+                return "There is no " + name.replace("minecraft:", "") + " in the part of the world the server has sent so far. Go near one of these biomes first: "
                         + Habitats.names(habitat) + ".";
             }
-            return finder == null || !finder.isDone() || !finder.places().isEmpty() ? null : "There is no " + name + " in sight, and none of the biomes that have it within "
+            return finder == null || !finder.isDone() || !finder.places().isEmpty() ? null : "There is no " + name.replace("minecraft:", "") + " in sight, and none of the biomes that have it within "
                     + (range > 0 ? Math.min(range, Habitats.MAX_DISTANCE) : Habitats.MAX_DISTANCE) + " blocks: " + Habitats.names(habitat) + ".";
         }
 

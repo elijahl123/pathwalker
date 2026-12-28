@@ -4190,12 +4190,27 @@ public class WalkerGameTest implements FabricClientGameTest {
 
     /** What only occurs in some biomes, and "table", which can be made of any wood. */
     private static final List<String> HABITATS = List.of("dark_oak_log", "acacia_log", "cherry_log", "poplar_log", "oak_log",
-            "moss_block", "blue_orchid", "table");
+            "moss_block", "blue_orchid", "table", "warped_stem");
 
     /** Gets something that doesn't occur where the player begins. */
     private void habitatTerrain(String what) {
         String name = "habitat terrain " + what;
         server("clear @p");
+        if (what.equals("warped_stem")) {
+            // Only the search, since the way through the Nether is another matter.
+            server("gamemode creative @p");
+            server("execute in minecraft:the_nether run tp @p 0 128 0");
+            context.waitTicks(100);
+            command("goto block warped_stem");
+            for (int i = 0; i < 12_000 && context.computeOnClient(c -> PathwalkerClient.walker.looksForTarget()); i++) {
+                context.waitTick();
+            }
+            check(name + ": is on the way", context.computeOnClient(c -> PathwalkerClient.walker.active() && !PathwalkerClient.walker.looksForTarget()));
+            command("goto stop");
+            server("execute in minecraft:overworld run tp @p -79 90 105");
+            context.waitTicks(100);
+            return;
+        }
         server("gamemode survival @p");
         server("time set day");
         if (what.equals("table") || what.equals("oak_log")) {
