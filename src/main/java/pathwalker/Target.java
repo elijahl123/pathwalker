@@ -181,6 +181,7 @@ interface Target {
         /** Places in water, from which breaking the group would take too long. */
         private Set<Pos> wet = Set.of();
         private SeedSearch seedSearch;
+        private boolean local;
         private boolean looking;
         private int skips;
         private int ticks;
@@ -404,7 +405,15 @@ interface Target {
                     && p.y() > feet.getY() && p.y() <= feet.getY() + MAX_DEPTH).toList();
         }
 
+        /** Has it give up when there is none in sight, since only those close by are of any use. */
+        void stayClose() {
+            local = true;
+        }
+
         public boolean lookFurther(Minecraft client) {
+            if (local) {
+                return false;
+            }
             if (seedSearch == null) {
                 BlockPos from = client.player.blockPosition();
                 seedSearch = SeedSearch.create(client, matcher, new Pos(from.getX(), from.getY(), from.getZ()), range);

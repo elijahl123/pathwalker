@@ -527,7 +527,7 @@ final class BuildingJob implements Job {
             // They may be hard to find again later.
             getWool(client);
         } else if (needs.logs > 0) {
-            mine(client, "oak_log", needs.logs, Set.of(Blocks.OAK_LOG), p -> CraftingJob.isTree(client.level, p));
+            mine(client, "oak_log", needs.logs, Set.of(Blocks.OAK_LOG), p -> Timber.isGrown(client.level, p));
         } else if (needs.stone > 0 && !needs.pickaxe) {
             mine(client, "stone", needs.stone, Set.of(Blocks.STONE, Blocks.DEEPSLATE), p -> true);
         } else if (wool) {

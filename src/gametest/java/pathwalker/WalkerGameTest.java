@@ -124,7 +124,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             // Last, because they end far from where the others take place.
             elytraScenarios();
         }
-        if (selected("ride terrain") || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("horseback terrain part " + i)) || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("elytra terrain part " + i)) || selected("engine terrain") || selected("ocean terrain") || selected("dig terrain") || selected("walk terrain") || selected("deep terrain") || selected("far terrain") || selected("craft terrain") || selected("mine terrain") || WOODS.stream().anyMatch(b -> selected("wood terrain " + b)) || selected("expose terrain")
+        if (selected("ride terrain") || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("horseback terrain part " + i)) || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("elytra terrain part " + i)) || selected("engine terrain") || selected("ocean terrain") || selected("dig terrain") || selected("walk terrain") || selected("deep terrain") || selected("far terrain") || selected("craft terrain") || selected("mine terrain") || WOODS.stream().anyMatch(b -> selected("wood terrain " + b) || selected("chest terrain " + b)) || selected("expose terrain")
                 || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("plenty terrain part " + i))
                 || selected("build terrain") || selected("hunt terrain") || selected("fish terrain") || selectsPlaces() || selectsBench()) {
             runTerrain();
@@ -215,7 +215,10 @@ public class WalkerGameTest implements FabricClientGameTest {
             }
             for (String biome : WOODS) {
                 if (selected("wood terrain " + biome)) {
-                    woodTerrain(biome);
+                    woodTerrain(biome, false);
+                }
+                if (selected("chest terrain " + biome)) {
+                    woodTerrain(biome, true);
                 }
             }
             if (selected("mine terrain")) {
@@ -1048,6 +1051,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             meadow();
             // The logs of a house, which are not for cutting.
             fill(-3, 1, 5, -3, 3, 5, "oak_log");
+            fill(-2, 1, 5, 0, 3, 5, "oak_planks");
             tree("oak", 12, 1, -8);
             tree("birch", -9, 1, 0);
             tree("spruce", -9, 1, -9);
@@ -1136,8 +1140,104 @@ public class WalkerGameTest implements FabricClientGameTest {
                 "mega_jungle_tree", "mega_spruce", "fancy_oak", "azalea_tree", "red_poplar", "yellow_poplar")) {
             for (int round = 1; round <= Integer.getInteger("pathwalker.rounds", 3); round++) {
                 scenario("whole tree " + kind + " " + round, () -> wholeTrees(kind));
+                scenario("chest from " + kind + " " + round, () -> craftWholeTrees(kind));
             }
         }
+
+        scenario("loose wood is used and houses are not", () -> {
+            meadow();
+            // What is left of an acacia, a fallen birch and a stump, all without leaves.
+            fill(7, 5, 6, 7, 6, 6, "acacia_log");
+            fill(8, 7, 6, 8, 7, 6, "acacia_log");
+            fill(-9, 1, 3, -6, 1, 3, "birch_log[axis=x]");
+            fill(6, 1, -8, 6, 2, -8, "spruce_log");
+            // A hut of nothing but logs, and a post that holds up a roof.
+            fill(-5, 1, -12, -1, 3, -8, "oak_log");
+            fill(-4, 1, -11, -2, 3, -9, "air");
+            fill(-3, 1, -8, -3, 2, -8, "air");
+            fill(3, 1, 0, 3, 3, 0, "oak_log");
+            fill(2, 4, -1, 4, 4, 1, "oak_planks");
+            long hut = blocks("oak_log", -14, 1, -14, 14, 14, 14);
+            server("give @p minecraft:iron_axe");
+            server("give @p minecraft:crafting_table");
+            command("goto set range 40");
+            go("loose wood is used", "craft chest 2 barrel", 6000);
+            command("goto set range unlimited");
+            check("a barrel and two chests from loose wood", carried("chest") == 2 && carried("barrel") == 1);
+            check("the hut and the post stay", blocks("oak_log", -14, 1, -14, 14, 14, 14) == hut);
+            long acacia = blocks("acacia_log", -14, 1, -14, 14, 14, 14), birch = blocks("birch_log", -14, 1, -14, 14, 14, 14),
+                    spruce = blocks("spruce_log", -14, 1, -14, 14, 14, 14);
+            check("no piece is cut in half: " + acacia + " " + birch + " " + spruce,
+                    (acacia == 0 || acacia == 3) && (birch == 0 || birch == 4) && (spruce == 0 || spruce == 2));
+        });
+        scenario("mine a tall tree with no dirt around", () -> {
+            grove(new int[][] {{5, 0, 11}});
+            command("goto set range unlimited");
+            // It used to look for dirt all over the world and never came back.
+            go("mine a tall tree with no dirt around", "mine oak_log 3", 3000);
+            check("most of the tree, " + logsLeft().size() + " left", logsLeft().size() < 5);
+        });
+        scenario("mine a tall tree with dirt further away", () -> {
+            fill(14, -1, -2, 30, 0, 2, "stone");
+            fill(24, 0, -2, 30, 0, 2, "dirt");
+            grove(new int[][] {{-5, 0, 11}});
+            command("goto set range unlimited");
+            go("mine a tall tree with dirt further away", "mine oak_log 3", 3000);
+            check("the whole tree, " + logsLeft().size() + " left", logsLeft().isEmpty());
+            fill(14, -1, -2, 30, 0, 2, "air");
+        });
+        scenario("loose wood can be left alone", () -> {
+            meadow();
+            fill(5, 1, 0, 5, 3, 0, "oak_log");
+            tree("birch", 11, 1, 0);
+            server("give @p minecraft:crafting_table");
+            command("goto set range 40");
+            command("goto set loosewood false");
+            go("loose wood can be left alone", "craft oak_planks 4 birch_planks 4", 600);
+            check("the post stays", blocks("oak_log", 5, 1, 0, 5, 3, 0) == 3);
+            command("goto set loosewood true");
+            go("loose wood is taken again", "craft oak_planks 4", 3000);
+            check("the post is gone", blocks("oak_log", 5, 1, 0, 5, 3, 0) == 0);
+            command("goto set range unlimited");
+        });
+        scenario("a house next to a tree stays", () -> {
+            meadow();
+            server("place feature minecraft:acacia 5 101 5");
+            context.waitTicks(10);
+            long wood = blocks("acacia_log", -14, 1, -14, 14, 14, 14);
+            // The corner of it touches the trunk.
+            fill(0, 1, 0, 4, 3, 4, "acacia_planks");
+            fill(1, 1, 1, 3, 3, 3, "air");
+            for (int[] corner : new int[][] {{0, 0}, {0, 4}, {4, 0}, {4, 4}}) {
+                fill(corner[0], 1, corner[1], corner[0], 3, corner[1], "acacia_log");
+            }
+            server("give @p minecraft:iron_axe");
+            server("give @p minecraft:crafting_table");
+            command("goto set range 40");
+            go("wood from a tree next to a house", "craft barrel", 6000);
+            command("goto set range unlimited");
+            check("the corners of the house stay, tree of " + wood, blocks("acacia_log", 0, 1, 0, 4, 3, 0) == 6 && blocks("acacia_log", 0, 1, 4, 4, 3, 4) == 6);
+        });
+        scenario("mine a whole tree with a full inventory", () -> {
+            meadow();
+            server("place feature minecraft:acacia 5 101 5");
+            context.waitTicks(10);
+            for (int slot = 0; slot < 27; slot++) {
+                server("item replace entity @p inventory." + slot + " with minecraft:wooden_hoe");
+            }
+            for (int slot = 2; slot < 9; slot++) {
+                server("item replace entity @p hotbar." + slot + " with minecraft:wooden_hoe");
+            }
+            server("item replace entity @p hotbar.0 with minecraft:iron_axe");
+            server("item replace entity @p hotbar.1 with minecraft:acacia_log 62");
+            // There is no room for anything to climb on.
+            server("item replace entity @p hotbar.2 with minecraft:dirt 64");
+            command("goto set range 40");
+            go("mine a whole tree with a full inventory", "mine acacia_log 100", 4000);
+            command("goto set range unlimited");
+            check("nothing of the tree stays " + logsLeft(), logsLeft().size() <= 1);
+            check("as many logs as fit", carried("acacia_log") == 64);
+        });
 
         scenario("mine in batches", () -> {
             meadow();
@@ -4067,8 +4167,8 @@ public class WalkerGameTest implements FabricClientGameTest {
             "cherry_grove", "old_growth_spruce_taiga", "swamp", "flower_forest");
 
     /** Cuts wood where such trees grow by themselves, close together and on slopes, and checks that no bits of them stay in the air. */
-    private void woodTerrain(String biome) {
-        String name = "wood terrain " + biome;
+    private void woodTerrain(String biome, boolean crafting) {
+        String name = (crafting ? "chest terrain " : "wood terrain ") + biome;
         server("gamemode spectator @p");
         BlockPos there = world.getServer().computeOnServer(s -> {
             var found = s.overworld().findClosestBiome3d(b -> b.is(net.minecraft.resources.Identifier.withDefaultNamespace(biome)),
@@ -4107,10 +4207,14 @@ public class WalkerGameTest implements FabricClientGameTest {
         server("give @p minecraft:iron_axe");
         BlockPos start = context.computeOnClient(c -> c.player.blockPosition());
         Set<BlockPos> before = woodAround(start);
-        for (int amount : new int[] {10, 30}) {
+        for (int amount : crafting ? new int[0] : new int[] {10, 30}) {
             run(name + " " + amount, "mine #minecraft:logs " + amount, 8000);
             check(name + " " + amount + ": has them", context.computeOnClient(c -> c.player.getInventory().countItem(Items.ACACIA_LOG) >= 0
                     && PathwalkerClient.walker.active() == false));
+        }
+        for (int amount = 1; crafting && amount <= 3; amount++) {
+            run(name + " chest " + amount, "craft chest " + amount, 8000);
+            check(name + " chest " + amount, carried("chest") >= amount);
         }
         check(name + " was survived", lowestHealth > 10);
         context.waitTicks(10);
@@ -4138,7 +4242,8 @@ public class WalkerGameTest implements FabricClientGameTest {
             }
             if (touched) {
                 (rooted ? new ArrayList<String>() : bits).add(piece.size() + " at " + piece.get(0).toShortString());
-                PathwalkerClient.LOGGER.info("SCENARIO {} leaves {} logs of a tree {} at {}", name, piece.size(), rooted ? "standing" : "IN THE AIR", piece.get(0));
+                PathwalkerClient.LOGGER.info("SCENARIO {} leaves {} logs of a tree {} at {}: {}", name, piece.size(), rooted ? "standing" : "IN THE AIR", piece.get(0),
+                        piece.stream().limit(40).map(BlockPos::toShortString).toList());
             }
         }
         check(name + ": cut " + cut.size() + ", bits left in the air: " + bits, bits.isEmpty() && !cut.isEmpty());
@@ -5920,6 +6025,29 @@ public class WalkerGameTest implements FabricClientGameTest {
                     + context.computeOnClient(c -> c.player.position()) + " and " + droppedLogs(), rest == 0 || rest == tree.size());
         }
         check(kind + ": " + left.size() + " left of " + before.size(), left.isEmpty() || left.stream().allMatch(p -> isWest(p) == isWest(left.get(0))));
+    }
+
+    /** The same with a task that needs only a few logs. A tree is finished or not begun. */
+    private void craftWholeTrees(String kind) {
+        meadow();
+        server("fill -14 116 -14 14 145 14 minecraft:air");
+        server("place feature minecraft:" + kind + " 5 101 5");
+        server("place feature minecraft:" + kind + " -7 101 -5");
+        context.waitTicks(10);
+        List<String> before = logsLeft();
+        server("give @p minecraft:iron_axe 1");
+        server("give @p minecraft:crafting_table 1");
+        command("goto set range 40");
+        run("chest from " + kind, "craft chest", 12_000);
+        command("goto set range unlimited");
+        check(kind + " gave a chest", carried("chest") == 1);
+        check("chest from " + kind + " was survived", lowestHealth > 12);
+        List<String> left = logsLeft();
+        for (boolean west : new boolean[] {false, true}) {
+            long whole = before.stream().filter(p -> isWest(p) == west).count();
+            long rest = left.stream().filter(p -> isWest(p) == west).count();
+            check("crafting with " + kind + " at " + (west ? -7 : 5) + ": " + rest + " of " + whole + " logs left " + left, rest == 0 || rest == whole);
+        }
     }
 
     /** Whether a log belongs to the tree at -7 and not to the one at 5. */

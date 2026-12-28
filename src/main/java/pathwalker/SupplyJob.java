@@ -837,10 +837,10 @@ final class SupplyJob implements Job {
                 if (++trouble > MAX_TROUBLE) {
                     unavailable.put(what, "What I break doesn't give any.");
                 }
-            } else if (reason.startsWith("Your inventory is full") && !crowded) {
+            } else if (reason.startsWith(MiningJob.FULL) && !crowded) {
                 // Crafting something may make room.
                 crowded = true;
-            } else if (reason.startsWith("Your inventory is full")) {
+            } else if (reason.startsWith(MiningJob.FULL)) {
                 stop(client, reason);
             } else if (!more && !reason.equals(MiningJob.NO_TOOL) || ++trouble > MAX_TROUBLE) {
                 // A tool that wore out on the way there is no reason to give up: the next plan begins with a new one.
@@ -870,7 +870,7 @@ final class SupplyJob implements Job {
         ownTable = null;
         Pos pos = new Pos(table.getX(), table.getY(), table.getZ());
         Set<Block> blocks = Set.of(Blocks.CRAFTING_TABLE);
-        part = new MiningJob(walker, config, waypoints, "the crafting table", blocks, pos::equals, 1, reason -> finishPart());
+        part = new MiningJob(walker, config, waypoints, "the crafting table", blocks, pos::equals, 1, reason -> finishPart()).stayClose();
         return true;
     }
 }
