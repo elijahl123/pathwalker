@@ -196,8 +196,9 @@ final class Gliding {
     private static int elytra(LocalPlayer player) {
         int best = -1, most = ENOUGH_USES - 1;
         for (int slot = 0; slot < STORAGE_SLOTS; slot++) {
-            int uses = uses(player.getInventory().getItem(slot));
-            if (uses > most) {
+            ItemStack stack = player.getInventory().getItem(slot);
+            int uses = uses(stack);
+            if (uses > most && !Walker.isCargo(player, stack)) {
                 best = slot;
                 most = uses;
             }
@@ -224,7 +225,7 @@ final class Gliding {
         int count = 0;
         for (int slot = 0; slot < STORAGE_SLOTS; slot++) {
             ItemStack stack = player.getInventory().getItem(slot);
-            count += isRocket(stack) ? stack.getCount() : 0;
+            count += isRocket(stack) && !Walker.isCargo(player, stack) ? stack.getCount() : 0;
         }
         return count;
     }

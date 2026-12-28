@@ -1492,6 +1492,14 @@ final class Walker {
         return job == null || spending ? 0 : job.reserved(item);
     }
 
+    /** Whether the player only carries this from one place to another. Not when there is some of the player's own among it. */
+    static boolean isCargo(LocalPlayer player, ItemStack stack) {
+        Job job = PathwalkerClient.walker == null ? null : PathwalkerClient.walker.job;
+        int cargo = job == null || stack.isEmpty() ? 0 : job.cargo(stack);
+        return cargo > 0 && player.getInventory().getNonEquipmentItems().stream().filter(other -> ItemStack.isSameItemSameComponents(other, stack))
+                .mapToInt(ItemStack::getCount).sum() <= cargo;
+    }
+
     boolean canParkour(LocalPlayer player) {
         return config.parkour && config.sprint && !player.isMobilityRestricted()
                 && (player.getFoodData().hasEnoughFood() || player.getAbilities().mayfly)

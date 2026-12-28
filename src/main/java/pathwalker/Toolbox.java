@@ -38,7 +38,8 @@ final class Toolbox {
         selected = player.getInventory().getSelectedSlot();
         for (int slot = 0; slot < STORAGE_SLOTS; slot++) {
             ItemStack stack = player.getInventory().getItem(slot);
-            stacks.add(copy ? stack.copy() : stack);
+            // A tool that is only being carried somewhere is not to be worn out.
+            stacks.add(stack.isDamageableItem() && Walker.isCargo(player, stack) ? ItemStack.EMPTY : copy ? stack.copy() : stack);
         }
     }
 

@@ -69,7 +69,7 @@ final class GotoCommand {
                         "/goto 100 64 -20  a place, or /goto 100 -20 at any height",
                         "/goto structure village  also /goto biome desert",
                         "/goto stop  take back control. /goto set lists the settings",
-                        "Other commands: /mine /craft /build /farm /hunt /fish /putaway /sortchests /wp /pause"))
+                        "Other commands: /mine /craft /build /farm /hunt /fish /putaway /sortchests /transferstorage /wp /pause"))
                 .then(argument("where", StringArgument.greedyString()).suggests(this::suggestAnywhere).executes(this::anywhere))
                 .then(literal("block").then(argument("block", StringArgument.greedyString())
                         .suggests(GotoCommand::suggestBlocks).executes(this::block)))

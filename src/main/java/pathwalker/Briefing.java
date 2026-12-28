@@ -68,6 +68,7 @@ final class Briefing {
             goto_position (what = "x y z", or "x z" for any height): goes there.
             - put_away (waypoint): puts everything but the hotbar into the chests around a waypoint.
             - sort_chests (waypoint): sorts what is in them.
+            - transfer_storage (waypoint, storage = another waypoint): moves everything in the chests around waypoint to those around storage.
             - farm (waypoint): harvests everything ripe around a waypoint (wheat, carrots, potatoes, beetroots, nether wart, cocoa, berries, \
             sugar cane, melons, pumpkins), plants it again and picks up what falls.
             - build_starter_home (waypoint, storage or null): builds a small house at a waypoint and gets what it takes by itself.

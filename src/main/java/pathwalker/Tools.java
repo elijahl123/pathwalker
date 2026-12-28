@@ -58,11 +58,16 @@ final class Tools {
         Toolbox tools = new Toolbox(player, false);
         for (int slot = 0; slot < STORAGE_SLOTS; slot++) {
             ItemStack stack = player.getInventory().getItem(slot);
-            if (dropsFrom(stack, state) && tools.speed(stack, state) > 0 && !(common && hasSilkTouch(player, stack))) {
+            if (dropsFrom(stack, state) && tools.speed(stack, state) > 0 && !isCargo(player, stack) && !(common && hasSilkTouch(player, stack))) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** Whether it is a tool or weapon that the player only carries from one place to another. */
+    private static boolean isCargo(LocalPlayer player, ItemStack stack) {
+        return stack.isDamageableItem() && Walker.isCargo(player, stack);
     }
 
     /** The slot with the fastest tool among those that give what is wanted, if there are any. */
@@ -82,7 +87,7 @@ final class Tools {
     }
 
     private static double score(Toolbox tools, LocalPlayer player, ItemStack stack, BlockState state, Want want) {
-        double speed = tools.speed(stack, state);
+        double speed = isCargo(player, stack) ? 0 : tools.speed(stack, state);
         boolean gives = dropsFrom(stack, state) && (want != Want.COMMON_DROPS || !hasSilkTouch(player, stack));
         return want != Want.NOTHING && gives ? speed * 1000 : speed;
     }
@@ -112,7 +117,7 @@ final class Tools {
         for (int slot = 0; slot < STORAGE_SLOTS; slot++) {
             ItemStack stack = inventory.getItem(slot);
             if (!stack.is(ItemTags.SWORDS) && !(axes && stack.is(ItemTags.AXES))
-                    || stack.isDamageableItem() && stack.getMaxDamage() - stack.getDamageValue() <= SPARE_USES) {
+                    || stack.isDamageableItem() && stack.getMaxDamage() - stack.getDamageValue() <= SPARE_USES || isCargo(player, stack)) {
                 continue;
             }
             double damage = strength(player, stack, Attributes.ATTACK_DAMAGE)

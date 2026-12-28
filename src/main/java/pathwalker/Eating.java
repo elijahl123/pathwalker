@@ -171,7 +171,7 @@ final class Eating {
         List<Meals.Food> foods = new ArrayList<>(STORAGE_SLOTS);
         for (int slot = 0; slot < STORAGE_SLOTS; slot++) {
             ItemStack stack = player.getInventory().getItem(slot);
-            FoodProperties food = isSafe(stack) ? stack.get(DataComponents.FOOD) : null;
+            FoodProperties food = isSafe(stack) && !Walker.isCargo(player, stack) ? stack.get(DataComponents.FOOD) : null;
             foods.add(food == null ? null : new Meals.Food(food.nutrition(), food.saturation()));
         }
         return foods;

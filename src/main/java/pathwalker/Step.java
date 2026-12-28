@@ -26,7 +26,7 @@ import net.minecraft.world.item.Item;
  * @param amount   how many the player should have in the end, or how many to hunt or catch
  * @param counting other items that count towards the amount
  * @param waypoint where the chests or the site are, or an empty text
- * @param storage  a second waypoint, with materials to build with, or an empty text
+ * @param storage  a second waypoint, with materials to build with or where things are moved to, or an empty text
  * @param block    the kind of block to do something with, in its full form, or an empty text
  * @param at       where that block is, or null for the nearest
  * @param slot     which slot, by its name or number, or an empty text
@@ -47,7 +47,7 @@ record Step(Action action, String what, int amount, List<Item> counting, String 
 
     enum Action {
         CHECK_CHESTS, TAKE, MINE, CRAFT, HUNT, FISH, GOTO_WAYPOINT, GOTO_BLOCK, GOTO_MOB, GOTO_STRUCTURE, GOTO_BIOME, GOTO_POSITION,
-        PUT_AWAY, SORT_CHESTS, FARM, BUILD_STARTER_HOME, BUILD_SCHEMATIC,
+        PUT_AWAY, SORT_CHESTS, TRANSFER_STORAGE, FARM, BUILD_STARTER_HOME, BUILD_SCHEMATIC,
         OPEN, PUT_IN, TAKE_OUT, REPLACE, PLACE, BREAK, USE_BLOCK, USE_ON_MOB, USE_ITEM, EQUIP, TAKE_OFF, DROP, WAIT,
         /** Tells ChatGPT how things stand by then and asks how to go on. */
         DECIDE_NEXT;
@@ -107,13 +107,13 @@ record Step(Action action, String what, int amount, List<Item> counting, String 
             case PLACE, BREAK, USE_BLOCK, USE_ON_MOB, USE_ITEM -> isGiven(object, "amount") ? amount(object, action, MAX_TIMES) : 1;
             default -> 0;
         }, action == Action.TAKE || action == Action.MINE || action == Action.CRAFT ? counting(object) : List.of(), switch (action) {
-            case CHECK_CHESTS, TAKE, PUT_AWAY, SORT_CHESTS -> waypoint(text(object, "waypoint"), client, waypoints, true);
+            case CHECK_CHESTS, TAKE, PUT_AWAY, SORT_CHESTS, TRANSFER_STORAGE -> waypoint(text(object, "waypoint"), client, waypoints, true);
             case CRAFT -> text(object, "waypoint").isEmpty() ? "" : waypoint(text(object, "waypoint"), client, waypoints, true);
             case GOTO_WAYPOINT, FARM, BUILD_STARTER_HOME, BUILD_SCHEMATIC -> waypoint(text(object, "waypoint"), client, waypoints, false);
             case OPEN, PUT_IN, TAKE_OUT, REPLACE, PLACE, BREAK, USE_BLOCK -> text(object, "waypoint").isEmpty() ? ""
                     : waypoint(text(object, "waypoint"), client, waypoints, false);
             default -> "";
-        }, (action == Action.BUILD_STARTER_HOME || action == Action.BUILD_SCHEMATIC) && !text(object, "storage").isEmpty()
+        }, action == Action.TRANSFER_STORAGE || (action == Action.BUILD_STARTER_HOME || action == Action.BUILD_SCHEMATIC) && !text(object, "storage").isEmpty()
                 ? waypoint(text(object, "storage"), client, waypoints, true) : "", block, at, switch (action) {
             case PUT_IN, TAKE_OUT, REPLACE -> slot.isEmpty() ? "" : matching(slot, CONTAINER_SLOTS, "no slot of a container");
             case EQUIP, TAKE_OFF -> slot.isEmpty() ? "" : matching(slot, String.join("|", WORN.keySet()), "no place to wear something");
@@ -260,6 +260,7 @@ record Step(Action action, String what, int amount, List<Item> counting, String 
             case GOTO_POSITION -> "goto " + (what.split(" ").length == 3 ? "pos " : "xz ") + what;
             case PUT_AWAY -> "putaway" + from;
             case SORT_CHESTS -> "sortchests" + from;
+            case TRANSFER_STORAGE -> "transferstorage" + from + " " + storage;
             case FARM -> "farm" + from;
             case BUILD_STARTER_HOME -> "build starter_home" + from + stored;
             case BUILD_SCHEMATIC -> "build schematic " + BuildCommand.quoted(what) + from + stored;
@@ -331,6 +332,7 @@ record Step(Action action, String what, int amount, List<Item> counting, String 
             case GOTO_BLOCK, GOTO_MOB, GOTO_STRUCTURE, GOTO_BIOME, GOTO_POSITION -> "Go to " + kind;
             case PUT_AWAY -> "Put everything but your hotbar into " + chests;
             case SORT_CHESTS -> "Sort " + chests;
+            case TRANSFER_STORAGE -> "Move everything in " + chests + " to those around " + storage;
             case FARM -> "Harvest and replant the crops around " + waypoint;
             case BUILD_STARTER_HOME -> "Build a starter home at " + waypoint + stored;
             case BUILD_SCHEMATIC -> "Build " + what + " at " + waypoint + stored;

@@ -10,7 +10,7 @@ import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.commands.arguments.StringArgument;
 
-/** The /putaway and /sortchests commands. */
+/** The /putaway, /sortchests and /transferstorage commands. */
 final class ChestCommands {
     private final Config config;
     private final Walker walker;
@@ -30,6 +30,12 @@ final class ChestCommands {
         dispatcher.register(literal("sortchests")
                 .then(literal("stop").executes(c -> GotoCommand.stop(c, walker)))
                 .then(WaypointCommand.name(waypoints).executes(commands::sort)));
+        dispatcher.register(literal("transferstorage")
+                .executes(c -> GotoCommand.usage(c.getSource(), "Moves everything in the chests around one waypoint to those around another. For example:",
+                        "/transferstorage cave home  from cave to home. Both need a protected area, see /wp protect",
+                        "/transferstorage stop  take back control"))
+                .then(literal("stop").executes(c -> GotoCommand.stop(c, walker)))
+                .then(WaypointCommand.name(waypoints, "from").then(WaypointCommand.name(waypoints, "to").executes(commands::transfer))));
     }
 
     private int putAway(CommandContext<FabricClientCommandSource> context) {
@@ -55,6 +61,21 @@ final class ChestCommands {
         String name = StringArgument.getString(context, "name");
         walker.start(context.getSource().getClient(), new SortJob(walker, name, waypoint));
         return tell(context.getSource(), "Sorting the chests around " + name + ". Use /sortchests stop to take back control.");
+    }
+
+    private int transfer(CommandContext<FabricClientCommandSource> context) {
+        FabricClientCommandSource source = context.getSource();
+        String from = StringArgument.getString(context, "from"), to = StringArgument.getString(context, "to");
+        if (from.equals(to)) {
+            return fail(source, "Those are the same waypoint. Say where from and where to, such as /transferstorage cave home.");
+        }
+        Waypoints.Waypoint origin = area(context, waypoints, "from"), destination = origin == null ? null : area(context, waypoints, "to");
+        if (destination == null) {
+            return 0;
+        }
+        walker.start(source.getClient(), new TransferJob(walker, config, from, origin, to, destination));
+        return tell(source, "Moving everything in the chests around " + from + " to those around " + to
+                + ". Use /transferstorage stop to take back control.");
     }
 
     /** The waypoint named in the command. Tells the player and returns null when its chests can't be used. */

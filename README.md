@@ -52,6 +52,8 @@ The `mods` folder is in `%appdata%\.minecraft` on Windows and `~/Library/Applica
 | `/expose` | List what is lit up |
 | `/putaway home` | Put everything but your hotbar into the chests and barrels in the protected area around `home` |
 | `/sortchests home` | Sort what is in those chests and barrels |
+| `/transferstorage cave home` | Move everything in the chests and barrels around `cave` to those around `home` |
+| `/transferstorage stop` | Take back control |
 | `/craft stone_pickaxe` | Craft an item. Gets the materials that are missing, or tells you which it can't get |
 | `/craft ladder 9` | Craft at least 9 |
 | `/craft ladder 9 home` | The same, using the materials in the chests and barrels around the waypoint `home` first |
@@ -326,16 +328,17 @@ travelling or working, while a screen is open, and
 `/hunt` has its own way of fighting. It does not reach archers further away or stop creepers from exploding. Many servers
 ban automatic attacks.
 
-## Putting things away and sorting chests
+## Putting things away, sorting chests and moving a storage
 
-Both use the chests and barrels in the protected area of a waypoint, so set that first, for example with `/wp add home` and
+These use the chests and barrels in the protected area of a waypoint, so set that first, for example with `/wp add home` and
 `/wp protect home 10`.
 
 | Command | What it does |
 |---|---|
 | `/putaway home` | Puts everything in your inventory into those chests and barrels, except for your hotbar, armor and offhand |
 | `/sortchests home` | Sorts what is in those chests and barrels |
-| `/putaway stop`, `/sortchests stop` | Take back control |
+| `/transferstorage cave home` | Moves everything in the chests and barrels around `cave` to those around `home`. Both need a protected area |
+| `/putaway stop`, `/sortchests stop`, `/transferstorage stop` | Take back control |
 
 `/putaway` first puts things where there are such items already, then wherever there is room. It says so when the chests are full.
 
@@ -343,6 +346,17 @@ Both use the chests and barrels in the protected area of a waypoint, so set that
 together, and similar items come next to each other, in the order of the game's own list. It carries things from chest to
 chest in the empty slots of your inventory, so it needs at least one and is faster with more. Your own things are left alone.
 When you stop it halfway, it puts what it can back into the open chest and tells you what you are still carrying.
+
+`/transferstorage` goes back and forth with as much as fits in the empty slots of your inventory until everything has moved.
+
+- Only what is inside moves. The chests and barrels themselves stay where they are, so there have to be some at the other end.
+- Things go to where there are such items already, then wherever there is room. `/sortchests` tidies up afterwards.
+- What you had with you stays with you. Tools, weapons and food out of the chests aren't used on the way.
+- When the chests at the other end are full, it brings back what didn't fit and tells you how much is left.
+- When the two waypoints are at least 30 blocks apart, it packs things into empty shulker boxes without a name, yours or those in the
+  chests, and unpacks them at the other end. Over 110 blocks and with three boxes, that took less than half the time. Boxes that have something in them move as they are.
+- When you stop it halfway, it tells you what you are still carrying. Give the command again to go on with the rest.
+- Both waypoints have to be in the same dimension.
 
 They use normal and copper chests, barrels and shulker boxes that stand there, up to 20 blocks above or below the waypoint. Not
 trapped chests or ender chests. Those that it can't get to without digging, and chests that can't be opened because something is on top, are left as
@@ -365,6 +379,7 @@ down next to you, moves things in or out, breaks it and takes it along again. Th
 | `/mine` | Packs what it mined into your boxes when your inventory is full, and goes on. What is in the boxes counts for the amount |
 | `/putaway` | Empties boxes into the chests if everything fits, and puts the empty box away as well. Not those in your hotbar |
 | `/sortchests` | Puts each box next to the things it holds most of. What is inside stays inside |
+| `/transferstorage` | Packs things into empty boxes when it is at least 30 blocks, and empties them at the other end. Full boxes move as they are |
 
 - Only boxes without a name are packed: empty ones, and those that hold the same thing already. `/putaway` doesn't empty a box with
   a name either. So give a box a name in an anvil to keep it as it is. Materials in it are still used for building and crafting.
@@ -384,7 +399,7 @@ sees what you take out and put in by hand. It only sees inside a chest when you 
 
 - `/craft ... home` and `/procedure` go straight to the chests that hold what they need. When every chest is known and
   something isn't there, they don't go home just to look.
-- `/build` with a storage area, `/putaway` and `/sortchests` don't open chests that they know already without a reason.
+- `/build` with a storage area, `/putaway`, `/sortchests` and `/transferstorage` don't open chests that they know already without a reason.
 - Crafting and smelting go back to a crafting table or furnace in a protected area up to 300 blocks away
   (`/goto set homerange`), unless there is one within 64 blocks or you carry one. If it can't be reached, a new one is made.
 

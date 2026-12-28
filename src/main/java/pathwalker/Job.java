@@ -6,6 +6,7 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.state.BlockState;
 import pathwalker.core.Pos;
 
@@ -42,6 +43,11 @@ interface Job {
 
     /** How many of these that the player carries must not be used up by placing them on the way. */
     default int reserved(Item item) {
+        return 0;
+    }
+
+    /** How many of just these the player only carries from one place to another, so that they must not be eaten, worn out or used in another way. */
+    default int cargo(ItemStack stack) {
         return 0;
     }
 

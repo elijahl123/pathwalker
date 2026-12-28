@@ -124,7 +124,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             // Last, because they end far from where the others take place.
             elytraScenarios();
         }
-        if (selected("ride terrain") || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("horseback terrain part " + i)) || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("elytra terrain part " + i)) || selected("engine terrain") || selected("ocean terrain") || selected("dig terrain") || selected("walk terrain") || selected("deep terrain") || selected("far terrain") || selected("craft terrain") || selected("mine terrain") || WOODS.stream().anyMatch(b -> selected("wood terrain " + b) || selected("chest terrain " + b)) || selected("expose terrain")
+        if (selected("transfer terrain") || selected("ride terrain") || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("horseback terrain part " + i)) || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("elytra terrain part " + i)) || selected("engine terrain") || selected("ocean terrain") || selected("dig terrain") || selected("walk terrain") || selected("deep terrain") || selected("far terrain") || selected("craft terrain") || selected("mine terrain") || WOODS.stream().anyMatch(b -> selected("wood terrain " + b) || selected("chest terrain " + b)) || selected("expose terrain")
                 || java.util.stream.IntStream.rangeClosed(1, 3).anyMatch(i -> selected("plenty terrain part " + i))
                 || selected("build terrain") || selected("hunt terrain") || selected("fish terrain") || selectsPlaces() || selectsBench()) {
             runTerrain();
@@ -164,6 +164,9 @@ public class WalkerGameTest implements FabricClientGameTest {
                         bench(task, place);
                     }
                 }
+            }
+            if (selected("transfer terrain")) {
+                transferTerrain();
             }
             if (selected("ride terrain")) {
                 rideTerrain();
@@ -1530,6 +1533,7 @@ public class WalkerGameTest implements FabricClientGameTest {
         stress3();
         stress4();
         shulkers();
+        transferring();
 
         scenario("craft from chests at a waypoint", () -> {
             depot("craft-stock");
@@ -3923,7 +3927,7 @@ public class WalkerGameTest implements FabricClientGameTest {
             Commands.registerVanillaCommands(game, Commands.CommandSelection.ALL, Commands.createValidationContext());
             List<String> builtIn = game.getRoot().getChildren().stream().map(node -> node.getName()).toList();
             check("none of the " + builtIn.size() + " built-in commands has the same name",
-                    builtIn.contains("waypoint") && List.of("goto", "mine", "wp", "craft", "build", "hunt", "guard", "putaway", "sortchests", "fish", "farm", "expose", "procedure", "pause",
+                    builtIn.contains("waypoint") && List.of("goto", "mine", "wp", "craft", "build", "hunt", "guard", "putaway", "sortchests", "transferstorage", "fish", "farm", "expose", "procedure", "pause",
                             "resume").stream().noneMatch(builtIn::contains));
             for (String[] c : new String[][] {{"goto", "block", "waypoint"}, {"goto protect", "add"}, {"goto place", "add", "list"}, {"guard", "on", "off", "radius"},
                     {"mine", "stop", "minecraft:stone"}, {"craft", "stop", "minecraft:ladder"},
@@ -7996,9 +8000,9 @@ public class WalkerGameTest implements FabricClientGameTest {
         });
         scenario("hard: stopping when nothing is going on", () -> {
             for (String c : List.of("goto stop", "mine stop", "craft stop", "build stop", "hunt stop", "fish stop", "farm stop", "putaway stop",
-                    "sortchests stop", "procedure stop", "pause", "resume", "expose off", "expose", "wp list", "goto set", "goto protect list",
+                    "sortchests stop", "transferstorage stop", "transferstorage", "procedure stop", "pause", "resume", "expose off", "expose", "wp list", "goto set", "goto protect list",
                     "goto place list", "build schematics", "procedure", "guard off", "wp remove nothing", "wp protect nothing 5",
-                    "wp chests nothing", "goto waypoint nothing", "farm nothing", "putaway nothing", "sortchests nothing",
+                    "wp chests nothing", "goto waypoint nothing", "farm nothing", "putaway nothing", "sortchests nothing", "transferstorage nothing nothing", "transferstorage nothing nowhere",
                     "build starter_home nothing", "craft nothing_at_all", "mine nothing_at_all 3", "hunt nothing_at_all 3", "goto nothing_at_all",
                     "goto structure nothing_at_all", "goto biome nothing_at_all", "build materials nothing.schem", "build schematic nothing.schem nothing")) {
                 command(c);
@@ -8557,6 +8561,340 @@ public class WalkerGameTest implements FabricClientGameTest {
             command("wp remove home");
             quiet("after blocks were turned down");
         });
+    }
+
+    // Moving a storage
+
+    private static final int[][] CELLAR = {{-13, 1, -4}, {-13, 1, -3}, {-13, 1, -1}, {-13, 1, 0}, {-13, 1, 2}, {-13, 1, 3}};
+
+    /** Three large chests around a waypoint called cellar, on the other side of the arena from the depot. */
+    private void cellar() {
+        for (int i = 0; i < CELLAR.length; i++) {
+            server("setblock -13 101 " + CELLAR[i][2] + " minecraft:chest[facing=east,type=" + (i % 2 == 0 ? "left" : "right") + "]");
+        }
+        command("wp add cellar -9 101 0");
+        command("wp protect cellar 5");
+        context.waitTicks(5);
+    }
+
+    private Map<String, Integer> storedIn(int[][] chests) {
+        Map<String, Integer> all = new TreeMap<>();
+        for (int[] chest : chests) {
+            stored(chest[0], chest[1], chest[2]).forEach((kind, count) -> all.merge(kind, count, Integer::sum));
+        }
+        return all;
+    }
+
+    /** What the player has, slot by slot in no order. */
+    private List<String> belongings() {
+        return world.getServer().computeOnServer(server -> server.getPlayerList().getPlayers().get(0).getInventory().getNonEquipmentItems().stream()
+                .filter(stack -> !stack.isEmpty()).map(stack -> stack + " " + stack.getComponentsPatch()).sorted().toList());
+    }
+
+    private static Map<String, Integer> sum(Map<String, Integer> a, Map<String, Integer> b) {
+        Map<String, Integer> all = new TreeMap<>(a);
+        b.forEach((kind, count) -> all.merge(kind, count, Integer::sum));
+        return all;
+    }
+
+    /** Runs a command and returns everything that was said in the chat. */
+    private String said(Runnable what) {
+        StringBuilder said = new StringBuilder();
+        context.runOnClient(c -> Walker.heard = line -> said.append(line).append('\n'));
+        what.run();
+        context.runOnClient(c -> Walker.heard = null);
+        PathwalkerClient.LOGGER.info("SAID {}", said.toString().replace('\n', '|'));
+        return said.toString();
+    }
+
+    private void noCellar() {
+        command("wp remove cellar");
+        command("wp remove depot");
+    }
+
+    /** Between two places in ordinary generated terrain that can't be seen from each other. */
+    private void transferTerrain() {
+        server("gamemode survival @p");
+        server("difficulty peaceful");
+        server("time set noon");
+        context.waitTicks(100);
+        BlockPos start = context.computeOnClient(c -> c.player.blockPosition());
+        int[][] places = {{start.getX() + 12, 0}, {start.getX() + 230, 1}};
+        List<int[][]> chests = new ArrayList<>();
+        for (int[] place : places) {
+            int x = place[0], z = start.getZ();
+            server("forceload add " + (x - 8) + " " + (z - 8) + " " + (x + 8) + " " + (z + 8));
+            context.waitTicks(40);
+            int y = world.getServer().computeOnServer(s -> s.overworld().getChunk(x >> 4, z >> 4)
+                    .getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, x & 15, z & 15));
+            server("fill " + (x - 4) + " " + y + " " + (z - 4) + " " + (x + 4) + " " + y + " " + (z + 4) + " minecraft:stone");
+            server("fill " + (x - 4) + " " + (y + 1) + " " + (z - 4) + " " + (x + 4) + " " + (y + 5) + " " + (z + 4) + " minecraft:air");
+            int[][] four = {{x - 3, y + 1 - Y, z - 3}, {x, y + 1 - Y, z - 3}, {x - 3, y + 1 - Y, z + 3}, {x, y + 1 - Y, z + 3}};
+            for (int[] at : four) {
+                server("setblock " + at[0] + " " + (Y + at[1]) + " " + at[2] + " minecraft:chest");
+            }
+            chests.add(four);
+            String name = place[1] == 0 ? "near" : "distant";
+            command("wp add " + name + " " + x + " " + (y + 1) + " " + z);
+            command("wp protect " + name + " 6");
+        }
+        String[] kinds = {"cobblestone", "oak_log", "diamond", "iron_ingot", "bread", "dirt", "iron_pickaxe", "wheat"};
+        for (int i = 0; i < 90; i++) {
+            int[] at = chests.get(0)[i / 27];
+            store(at[0], at[1], at[2], i % 27, kinds[i % kinds.length], i % kinds.length == 6 ? 1 : 64);
+        }
+        server("item replace entity @p hotbar.1 with minecraft:blue_shulker_box");
+        server("item replace entity @p hotbar.2 with minecraft:dirt 40");
+        context.waitTicks(10);
+        Map<String, Integer> all = storedIn(chests.get(0));
+        run("transfer terrain", "transferstorage near distant", 12000);
+        caughtUp(() -> storedIn(chests.get(1)).equals(all));
+        check("everything is there: " + storedIn(chests.get(1)) + " of " + all + ", left " + storedIn(chests.get(0)), storedIn(chests.get(1)).equals(all));
+        check("the player carries nothing of it: " + belongings(), boxes() == 1 && carried("diamond") == 0 && carried("iron_pickaxe") == 0 && carried("bread") == 0);
+        PathwalkerClient.LOGGER.info("TRANSFER in terrain, 218 blocks: {} ticks", lastTicks);
+        command("wp remove near");
+        command("wp remove distant");
+    }
+
+    private void transferring() {
+        scenario("transfers a storage", () -> {
+            depot("transfer");
+            cellar();
+            Map<String, Integer> all = mess(110);
+            store(-13, 1, 0, 5, "bread", 3);
+            server("item replace entity @p hotbar.0 with minecraft:iron_pickaxe[damage=20]");
+            server("item replace entity @p hotbar.4 with minecraft:bread 5");
+            server("item replace entity @p inventory.2 with minecraft:cobblestone 30");
+            server("item replace entity @p inventory.7 with minecraft:iron_sword");
+            context.waitTicks(5);
+            List<String> before = belongings();
+            String said = said(() -> go("transfers a storage", "transferstorage depot cellar", 6000));
+            caughtUp(() -> storedInDepot().isEmpty());
+            Map<String, Integer> there = storedIn(CELLAR);
+            check("everything has moved: " + there + " of " + all + ", left " + storedInDepot(), storedInDepot().isEmpty() && there.equals(sum(all, Map.of("bread", 3))));
+            check("the player has the same as before " + belongings(), belongings().equals(before));
+            check("says how much: " + said, said.contains("Moved " + total(all) + " items from depot to cellar."));
+            inStep("transfers a storage");
+            said = said(() -> check("nothing more to do, without opening any", opened("transfers nothing", "transferstorage depot cellar", 600) == 0));
+            check("says that there is nothing: " + said, said.contains("nothing to move"));
+            go("transfers it back", "transferstorage cellar depot", 6000);
+            caughtUp(() -> storedIn(CELLAR).isEmpty());
+            check("everything is back", storedIn(CELLAR).isEmpty() && storedInDepot().equals(there));
+            check("the player still has the same", belongings().equals(before));
+            noCellar();
+        });
+
+        scenario("transfers until the chests are full", () -> {
+            depot("transfer-full");
+            command("wp add cellar -9 101 0");
+            command("wp protect cellar 5");
+            server("setblock -13 101 0 minecraft:chest[facing=east]");
+            int[][] small = {{-13, 1, 0}};
+            for (int i = 0; i < 20; i++) {
+                store(-13, 1, 0, i, "stone", 64);
+            }
+            for (int i = 0; i < 12; i++) {
+                store(6, 1, 5, i, "dirt", 64);
+                store(6, 1, -5, i, "oak_log", 64);
+            }
+            context.waitTicks(5);
+            String said = said(() -> run("transfers until full", "transferstorage depot cellar", 3000));
+            context.waitTicks(10);
+            Map<String, Integer> left = storedInDepot(), there = storedIn(small);
+            check("7 stacks fit: " + there, total(there) == 27 * 64 && there.get("stone") == 1280);
+            check("the rest is back where it was: " + left + ", " + belongings(), sum(left, there).equals(Map.of("stone", 1280, "dirt", 768, "oak_log", 768)) && filled() == 0);
+            check("says so: " + said, said.contains("are full. Moved 448 items, and 1088 are still at depot."));
+            // Now that it is known how much room there is, only that much is taken along.
+            server("item replace block -13 101 0 container.3 with minecraft:air");
+            server("item replace block -13 101 0 container.4 with minecraft:air");
+            command("wp chests cellar forget");
+            opened("look into the cellar", "sortchests cellar", 600);
+            int[] most = new int[1];
+            watch = () -> most[0] = Math.max(most[0], (int) filled());
+            run("transfers what fits", "transferstorage depot cellar", 2000);
+            watch = null;
+            context.waitTicks(10);
+            check("two stacks taken, two put there, " + most[0], most[0] == 2 && total(storedIn(small)) == 27 * 64 && total(storedInDepot()) == 1088 - 128 && filled() == 0);
+            inStep("transfers until full");
+            noCellar();
+        });
+
+        scenario("transfers with little room and a shut chest", () -> {
+            depot("transfer-tight");
+            cellar();
+            barrels();
+            store(6, 1, -5, 3, "diamond", 40);
+            store(6, 1, 5, 3, "emerald", 40);
+            store(6, 1, 5, 9, "emerald", 40);
+            store(9, 1, 0, 9, "saddle", 1);
+            store(9, 1, -1, 2, "potion", 1);
+            // Nothing can be got out of this one.
+            server("setblock 6 102 5 minecraft:stone");
+            clutter(26);
+            for (int i = 0; i < 9; i++) {
+                server("item replace entity @p hotbar." + i + " with minecraft:stone 5");
+            }
+            context.waitTicks(5);
+            List<String> before = belongings();
+            String said = said(() -> run("transfers with one slot", "transferstorage depot cellar", 3000));
+            caughtUp(() -> total(storedIn(CELLAR)) == 42);
+            check("what could be got at has moved: " + storedIn(CELLAR), storedIn(CELLAR).equals(Map.of("diamond", 40, "saddle", 1, "potion", 1)));
+            check("the player has the same as before", belongings().equals(before));
+            check("says that one chest was shut: " + said, said.contains("get to or open 1 of the chests around depot"));
+            server("setblock 6 102 5 minecraft:air");
+            server("item replace entity @p inventory.0 with minecraft:stick");
+            context.waitTicks(5);
+            said = said(() -> run("transfers without a slot", "transferstorage depot cellar", 600));
+            check("needs a slot: " + said, said.contains("at least one empty slot") && stored(6, 1, 5).getOrDefault("emerald", 0) == 80);
+            noCellar();
+        });
+
+        scenario("transfers that can't be", () -> {
+            depot("transfer-wrong");
+            String said = said(() -> {
+                command("transferstorage depot depot");
+                command("transferstorage depot nowhere");
+                command("transferstorage");
+                command("transferstorage stop");
+            });
+            command("wp add cellar -9 101 0");
+            command("transferstorage depot cellar");
+            context.waitTicks(2);
+            check("none of them starts", context.computeOnClient(c -> !PathwalkerClient.walker.active()));
+            command("wp protect cellar 3");
+            store(6, 1, 5, 3, "emerald", 40);
+            said = said(() -> run("transfers to nowhere", "transferstorage depot cellar", 600));
+            check("there are no chests: " + said, said.contains("no chests") && said.contains("around cellar") && stored(6, 1, 5).getOrDefault("emerald", 0) == 40);
+            said = said(() -> run("transfers from nowhere", "transferstorage cellar depot", 600));
+            check("there are no chests: " + said, said.contains("no chests") && said.contains("around cellar"));
+            command("wp protect cellar 40");
+            said = said(() -> run("transfers within one place", "transferstorage depot cellar", 600));
+            check("they are the same: " + said, said.contains("as well") && stored(6, 1, 5).getOrDefault("emerald", 0) == 40);
+            check("offers waypoints", suggestions("transferstorage ").containsAll(List.of("depot", "cellar", "stop")) && suggestions("transferstorage depot ").contains("cellar"));
+            quiet("after transfers that can't be");
+            noCellar();
+        });
+
+        scenario("transfers with pauses", () -> {
+            depot("transfer-pauses");
+            cellar();
+            Map<String, Integer> all = mess(80);
+            server("item replace entity @p hotbar.0 with minecraft:iron_pickaxe");
+            context.waitTicks(5);
+            List<String> before = belongings();
+            pauses = 60;
+            try {
+                go("transfers with pauses", "transferstorage depot cellar", 4000);
+            } finally {
+                pauses = PAUSES;
+            }
+            caughtUp(() -> storedInDepot().isEmpty());
+            check("nothing is lost: " + storedIn(CELLAR) + ", left " + storedInDepot(), storedIn(CELLAR).equals(all));
+            check("the player has the same as before", belongings().equals(before));
+            for (int ticks : new int[] {25, 60, 100, 150}) {
+                begin("transferstorage cellar depot", ticks);
+                command("transferstorage stop");
+                context.waitTicks(15);
+                Map<String, Integer> hands = world.getServer().computeOnServer(server -> {
+                    Map<String, Integer> found = new TreeMap<>();
+                    server.getPlayerList().getPlayers().get(0).getInventory().getNonEquipmentItems().stream().filter(stack -> !stack.isEmpty())
+                            .forEach(stack -> found.merge(BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath(), stack.getCount(), Integer::sum));
+                    return found;
+                });
+                hands.remove("iron_pickaxe");
+                check("nothing is lost when stopped after " + ticks + ", in hand " + hands, sum(sum(storedIn(CELLAR), storedInDepot()), hands).equals(all));
+                quiet("after stopping a transfer");
+                if (!hands.isEmpty()) {
+                    run("puts the rest away", "putaway depot", 900);
+                }
+            }
+            noCellar();
+        });
+
+        for (boolean used : new boolean[] {true, false}) {
+            scenario("transfers from far away" + (used ? " in shulker boxes" : " without shulker boxes"), () -> {
+                int distance = 110;
+                meadow();
+                farStorage(distance);
+                cellar();
+                int[][] far = {{distance, 1, -4}, {distance - 1, 1, -4}, {distance, 1, 4}, {distance + 1, 1, 4}};
+                String[] kinds = {"cobblestone", "oak_log", "diamond", "iron_ingot", "bread", "dirt", "oak_planks", "wheat", "bone"};
+                for (int i = 0; i < 100; i++) {
+                    store(far[i / 27][0], 1, far[i / 27][2], i % 27, kinds[i % kinds.length], 64);
+                }
+                store(distance + 1, 1, 4, 19, "diamond_pickaxe", 1);
+                store(distance + 1, 1, 4, 20, "diamond_sword", 1);
+                server("item replace block " + (distance + 1) + " 101 4 container.22 with minecraft:" + boxOf("red_shulker_box", "treasure", "emerald 9", "gold_ingot 3"));
+                server("item replace block " + (distance + 1) + " 101 4 container.24 with minecraft:shulker_box");
+                server("item replace block " + (distance + 1) + " 101 4 container.25 with minecraft:shulker_box");
+                context.waitTicks(5);
+                Map<String, Integer> all = storedIn(far);
+                server("item replace entity @p hotbar.0 with minecraft:stone_pickaxe");
+                server("item replace entity @p hotbar.1 with minecraft:blue_shulker_box");
+                server("item replace entity @p hotbar.2 with minecraft:dirt 20");
+                hunger(12);
+                command("goto set shulkers " + used);
+                List<String> before = belongings();
+                go("transfers from far away", "transferstorage depot cellar", 20000);
+                PathwalkerClient.LOGGER.info("TRANSFER {} blocks, {}: {} ticks", distance, used ? "with boxes" : "without", lastTicks);
+                command("goto set shulkers true");
+                caughtUp(() -> storedIn(CELLAR).equals(all));
+                check("everything has moved: " + storedIn(CELLAR) + " of " + all, storedIn(CELLAR).equals(all));
+                // The player's own pickaxe breaks the boxes, not the better one that is being carried.
+                check("the player has the same as before " + belongings(), belongings().stream().map(b -> b.replaceAll(" \\{.*damage.*", " {}")).toList().equals(before));
+                check("the boxes are empty, except for the one with a name", world.getServer().computeOnServer(server -> {
+                    int empty = 0, full = 0;
+                    for (int[] at : CELLAR) {
+                        var chest = (Container) server.overworld().getBlockEntity(new BlockPos(at[0], Y + 1, at[2]));
+                        for (int i = 0; i < chest.getContainerSize(); i++) {
+                            ItemStack stack = chest.getItem(i);
+                            empty += Boxes.isBox(stack) && Boxes.isEmpty(stack) ? 1 : 0;
+                            full += Boxes.isBox(stack) && Boxes.isNamed(stack) && Boxes.contents(stack).stream().mapToInt(ItemStack::getCount).sum() == 12 ? 1 : 0;
+                        }
+                    }
+                    return empty == 2 && full == 1;
+                }));
+                boxesAreBack("transfers", 1);
+                inStep("transfers from far away");
+                noFarStorage(distance);
+                command("wp remove cellar");
+            });
+        }
+
+        scenario("transfers shulker boxes with pauses", () -> {
+            meadow();
+            farStorage(60);
+            cellar();
+            int[][] far = {{60, 1, -4}, {59, 1, -4}, {60, 1, 4}, {61, 1, 4}};
+            for (int i = 0; i < 70; i++) {
+                store(far[i / 27][0], 1, far[i / 27][2], i % 27, i % 2 == 0 ? "oak_log" : "stone", 64);
+            }
+            server("item replace entity @p hotbar.1 with minecraft:blue_shulker_box");
+            server("tp @p " + 57 + " 101 0");
+            context.waitTicks(20);
+            pauses = 170;
+            try {
+                go("transfers shulker boxes with pauses", "transferstorage depot cellar", 6000);
+            } finally {
+                pauses = PAUSES;
+            }
+            caughtUp(() -> total(storedIn(CELLAR)) == 70 * 64);
+            check("everything has moved: " + storedIn(CELLAR) + " " + belongings(), storedIn(CELLAR).equals(Map.of("oak_log", 2240, "stone", 2240)) && filled() == 1);
+            boxesAreBack("transfers with pauses", 1);
+            noFarStorage(60);
+            command("wp remove cellar");
+        });
+
+        scenario("procedure that transfers a storage", () -> withChatGpt(openai -> {
+            depot("transfer-procedure");
+            cellar();
+            store(6, 1, 5, 3, "emerald", 40);
+            openai.answers.add(plan(step("transfer_storage", null, "\"waypoint\":\"depot\",\"storage\":\"cellar\"")));
+            go("procedure that transfers", "procedure move it all to the cellar", 2000);
+            caughtUp(() -> storedIn(CELLAR).equals(Map.of("emerald", 40)));
+            check("they have moved", storedIn(CELLAR).equals(Map.of("emerald", 40)));
+            noCellar();
+        }));
     }
 
     // Shulker boxes
