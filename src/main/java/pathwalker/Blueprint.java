@@ -12,14 +12,20 @@ import java.util.Set;
 import java.util.TreeMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.tags.BlockTags;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.CarpetBlock;
 import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.DoorBlock;
+import net.minecraft.world.level.block.FenceGateBlock;
 import net.minecraft.world.level.block.FlowerPotBlock;
 import net.minecraft.world.level.block.MultifaceBlock;
+import net.minecraft.world.level.block.TrapDoorBlock;
 import net.minecraft.world.level.block.VineBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BedPart;
@@ -108,6 +114,11 @@ final class Blueprint {
         return high;
     }
 
+    /** From the lowest layer of the schematic to the highest block, which can be well below the top of the schematic. */
+    int height() {
+        return columns.values().stream().mapToInt(range -> range[1]).max().orElse(low.getY()) - low.getY() + 1;
+    }
+
     boolean fills(BlockPos pos) {
         return filled.containsKey(pos);
     }
@@ -117,7 +128,7 @@ final class Blueprint {
         return columns.get(column(pos.getX(), pos.getZ()));
     }
 
-    /** Whether a free place has nothing but blocks of the building around it, so that nobody gets there in the end other than by a door. */
+    /** Whether a free place has nothing but blocks of the building around it, without a door or anything else to get through, so that nobody gets there in the end. */
     boolean encloses(BlockPos pos) {
         if (open == null) {
             open = new HashSet<>();
@@ -129,7 +140,7 @@ final class Blueprint {
                 for (Direction d : Direction.values()) {
                     BlockPos next = p.relative(d);
                     if (next.getX() >= from.getX() && next.getX() <= to.getX() && next.getY() >= from.getY() && next.getY() <= to.getY()
-                            && next.getZ() >= from.getZ() && next.getZ() <= to.getZ() && !fills(next) && open.add(next)) {
+                            && next.getZ() >= from.getZ() && next.getZ() <= to.getZ() && isWay(next) && open.add(next)) {
                         queue.add(next);
                     }
                 }
@@ -137,6 +148,19 @@ final class Blueprint {
         }
         return pos.getX() >= low.getX() && pos.getX() <= high.getX() && pos.getY() >= low.getY() && pos.getY() <= high.getY()
                 && pos.getZ() >= low.getZ() && pos.getZ() <= high.getZ() && !open.contains(pos);
+    }
+
+    /** Whether a player gets through this place once everything stands. */
+    private boolean isWay(BlockPos pos) {
+        BlockState state = filled.get(pos);
+        if (state == null || state.is(BlockTags.CLIMBABLE) || state.getBlock() instanceof CarpetBlock || state.getBlock() instanceof FenceGateBlock) {
+            return true;
+        }
+        if (state.getBlock() instanceof DoorBlock door) {
+            return door.type().canOpenByHand();
+        }
+        return state.getBlock() instanceof TrapDoorBlock ? !state.is(Blocks.IRON_TRAPDOOR)
+                : state.getCollisionShape(EmptyBlockGetter.INSTANCE, pos).isEmpty();
     }
 
     Set<Long> columns() {

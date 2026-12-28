@@ -87,6 +87,8 @@ final class SchematicJob implements Job, Zone {
     /** The same in a world of the player's own, where the answer is there on the next tick. */
     private static final int QUICK_TICKS = 2;
     private static final int AIM_TICKS = 2;
+    /** Ticks after which it looks again before the click. */
+    private static final int AIM_LASTS = 10;
     private static final int SNEAK_TICKS = 4;
     private static final int REFRESH_TICKS = 100;
     private static final int SIGN_TICKS = 40;
@@ -109,7 +111,17 @@ final class SchematicJob implements Job, Zone {
     /** And at how many places it has to have done so twice, since a high building takes many blocks to climb on. */
     private static final int MAX_AGAIN = 6;
     /** Trips in a row after which there was no less left to do. */
-    private static final int MAX_FRUITLESS = 80;
+    private static final int MAX_FRUITLESS = 40;
+    /** Up to how far from each other blocks it stood on are taken away together. */
+    private static final int HEAP_GAP = 2;
+    /** How far from those it may put up others to get to them: as far as the player reaches. */
+    private static final int BESIDE = 4;
+    /** Trips in a row that may fail before it leaves those for later. */
+    private static final int MAX_LOCAL_TROUBLE = 5;
+    /** How many places to look at for a way to the ground. */
+    private static final int EXIT_SEARCH = 6000;
+    /** How often it may set aside what led to that and go on with something else. */
+    private static final int MAX_SET_ASIDE = 5;
     private static final int MAX_IDLE = 100;
     private static final int MAX_DESCENTS = 6;
     private static final int MAX_CLEANUP = 80;
@@ -120,6 +132,8 @@ final class SchematicJob implements Job, Zone {
     private static final int LEAVES = 2;
     /** How near an open spot has to be to take away a block to stand on through it. */
     private static final int OPENING = 3;
+    /** How many of those it may take away for each that is there, since getting to one can take new ones. */
+    private static final int MAX_BURIED = 2;
     private static final int REACH = 6;
     /** How much to look for places to stand at a time. */
     private static final int SCAN_TASKS = 24;
@@ -215,6 +229,8 @@ final class SchematicJob implements Job, Zone {
     private final Map<BlockPos, Block> scaffold = new LinkedHashMap<>();
     /** How often each block to stand on was taken out of the building before it was closed. */
     private final Map<BlockPos, Integer> uncovered = new HashMap<>();
+    /** How many of those it may still take away before each layer. */
+    private final Map<Integer, Integer> buriedLeft = new HashMap<>();
     /** For each block that was put up to click on, the place of the building that it is there for. */
     private final Map<BlockPos, BlockPos> helperFor = new HashMap<>();
     /** Where the one goes that is being put up for a place, and all that have been tried for it. */
@@ -293,6 +309,7 @@ final class SchematicJob implements Job, Zone {
     private int leastLeft = Integer.MAX_VALUE;
     /** Trips since then. */
     private int fruitless;
+    private int setAside;
     private final Map<BlockPos, Integer> tries = new HashMap<>();
     /** What could not be done, and at what progress to try it again. */
     private final Map<BlockPos, Integer> later = new HashMap<>();
@@ -305,6 +322,9 @@ final class SchematicJob implements Job, Zone {
     private Item used;
     private int signPlaced = -SIGN_TICKS;
     private Task aimed;
+    /** Where the player stood when it turned to look the right way, and when that was. */
+    private BlockPos aimedFrom;
+    private int aimedAt;
     private Task sneaking;
     private BlockPos digging;
     private int digTicks;
@@ -322,6 +342,14 @@ final class SchematicJob implements Job, Zone {
     private final Set<BlockPos> leaves = new HashSet<>();
     private int cleanups;
     private boolean cleaning;
+    /** The blocks it stood on that it is taking away now, all close to each other. */
+    private Set<BlockPos> heap = Set.of();
+    /** Those that it could not get rid of that way. */
+    private final Set<BlockPos> notYet = new HashSet<>();
+    /** Where it may put up others for that, or null for anywhere. */
+    private Set<Long> columns;
+    /** Whether it may also put them up elsewhere, for those that it can't get to in any other way. */
+    private boolean spread;
     /** Blocks it stood on that it leaves where they are, since getting one always left another one behind. */
     private final Set<BlockPos> givenUp = new HashSet<>();
     /** How often each block to stand on was taken away in the end, since the way to one can take another. */
@@ -348,6 +376,8 @@ final class SchematicJob implements Job, Zone {
     private int descents;
     /** How often it didn't get down. */
     private int heldUp;
+    /** Whether it has already tried once more without breaking anything since there was a way out after all. */
+    private boolean foundExit;
     /** Whether to stand only where the player can get down from again. */
     private boolean grounded;
     /** Whether blocks high up may also be taken away from where there is only a bridge back. */
@@ -609,6 +639,7 @@ final class SchematicJob implements Job, Zone {
         Set<Item> spare = !open || !desperate || any ? Set.of() : blueprint.plan().values().stream().map(s -> s.getBlock().asItem()).distinct()
                 .filter(i -> have(player, i) > need.getOrDefault(i, 0)).collect(Collectors.toUnmodifiableSet());
         boolean last = desperate;
+        Set<Long> beside = stage == Stage.CLEAN_UP ? columns : null;
         return new Zone() {
             @Override
             public boolean contains(int x, int z) {
@@ -634,7 +665,7 @@ final class SchematicJob implements Job, Zone {
 
             @Override
             public boolean mayPlace(BlockPos p) {
-                return !none && !blueprint.fills(p) && (!ground || isWayDown(level, p, put::contains, dares) || canPillar(level, p.above()));
+                return !none && !blueprint.fills(p) && (beside == null || isBeside(level, beside, p, put::contains)) && (!ground || isWayDown(level, p, put::contains, dares) || canPillar(level, p.above()));
             }
 
             @Override
@@ -703,9 +734,15 @@ final class SchematicJob implements Job, Zone {
     }
 
     @Override
+    public boolean mayLeap() {
+        // It would have to put up a bridge to get back.
+        return stage != Stage.CLEAN_UP;
+    }
+
+    @Override
     public boolean mayPlace(BlockPos p) {
         Level level = Minecraft.getInstance().level;
-        return !(sparing && !heading.isEmpty()) && !blueprint.fills(p) && (!grounded || isWayDown(level, p) || canPillar(level, p.above()));
+        return !(sparing && !heading.isEmpty()) && !blueprint.fills(p) && (stage != Stage.CLEAN_UP || columns == null || isBeside(level, columns, p, scaffold::containsKey)) && (!grounded || isWayDown(level, p) || canPillar(level, p.above()));
     }
 
     @Override
@@ -2207,9 +2244,20 @@ final class SchematicJob implements Job, Zone {
         Status.step(client, "Placing blocks");
         Status.progress(client, "Built " + (total - left()) + " of " + total + " blocks");
         if (fruitless > MAX_FRUITLESS && stage.ordinal() < Stage.COME_DOWN.ordinal()) {
-            PathwalkerClient.LOGGER.info("Nothing gets done at {}: stage {}, layer {}, {} left, was at {}", player.position(), stage, layer, left(), visits);
-            trouble = MAX_TROUBLE + 1;
+            PathwalkerClient.LOGGER.info("Nothing gets done at {}: stage {}, layer {}, {} left, was after {}", player.position(), stage, layer, left(), errand);
             fruitless = 0;
+            if (++setAside > MAX_SET_ASIDE) {
+                trouble = MAX_TROUBLE + 1;
+            } else {
+                // One thing that doesn't work out must not keep it from all the others.
+                errand.forEach(t -> {
+                    putOff(t.pos);
+                    if (t.state == null) {
+                        uncovered.put(t.pos, MAX_REMOVALS);
+                    }
+                });
+                errand = List.of();
+            }
         }
         if (trouble > MAX_TROUBLE) {
             if (Lag.DEBUG) {
@@ -2343,6 +2391,11 @@ final class SchematicJob implements Job, Zone {
             return false;
         }
         // Through the building only when there was no other way down, since each block of it that goes has to be put back.
+        // One that was held up on a roof may since have come to where a door leads out.
+        if (heldUp > 0 && !foundExit && hasExit(player, feet, null)) {
+            heldUp = 0;
+            foundExit = true;
+        }
         relaxed = heldUp % 2 == 1;
         desperate = heldUp > 2;
         grounded = descents > 1;
@@ -2366,7 +2419,16 @@ final class SchematicJob implements Job, Zone {
             leastLeft = Integer.MAX_VALUE;
             visits.clear();
         }
-        int most = MAX_IN_VAIN * (blueprint.high().getY() - blueprint.low().getY() + 1) + RETRY_AFTER;
+        int most = MAX_IN_VAIN * blueprint.height() + RETRY_AFTER;
+        if (!spread && (inVain > most || trouble > MAX_LOCAL_TROUBLE)) {
+            // Not this one, at least not from close by.
+            inVain = 0;
+            trouble = 0;
+            unreachable = 0;
+            visits.clear();
+            notYet.addAll(heap);
+            heap = Set.of();
+        }
         if (inVain > most && scaffold.size() <= fewest && removals.values().stream().filter(n -> n > 1).count() >= MAX_AGAIN || inVain > 4 * most) {
             inVain = 0;
             // Not yet those in a closed room, which it can still break into.
@@ -2389,12 +2451,30 @@ final class SchematicJob implements Job, Zone {
             attempt(client, player, shut, () -> opened = true);
             return;
         }
-        List<Task> tasks = scaffold.keySet().stream().filter(p -> isLeftover(level, p) && isDue(p) && removals.getOrDefault(p, 0) < MAX_REMOVALS)
+        Set<BlockPos> due = scaffold.keySet().stream().filter(p -> isLeftover(level, p) && isDue(p) && removals.getOrDefault(p, 0) < MAX_REMOVALS)
+                .collect(Collectors.toSet());
+        if (!spread) {
+            // One heap after the other. Going up beside one to walk to another leaves a new heap behind every time.
+            due.removeAll(notYet);
+            due = heap(player, due);
+        }
+        List<Task> tasks = due.stream()
                 // First those that nothing else rests on, since the others are the way down.
                 .sorted(Comparator.comparing((BlockPos p) -> !level.getBlockState(p.below()).isAir())
                         .thenComparingInt(p -> -p.getY()).thenComparingDouble(p -> p.distSqr(player.blockPosition()))).map(Task::dig).toList();
         if (!tasks.isEmpty() && ++cleanups <= MAX_CLEANUP + 3 * total) {
             attempt(client, player, tasks, () -> { });
+        } else if (!spread) {
+            // What is left can only be reached from further away.
+            spread = true;
+            PathwalkerClient.LOGGER.info("Goes for the last {} blocks it stood on from anywhere", scaffold.size());
+            inVain = 0;
+            heap = Set.of();
+            columns = null;
+            later.clear();
+            refusals.clear();
+            badStands.clear();
+            visits.clear();
         } else if (!daring && tasks.isEmpty() && scaffold.keySet().stream().anyMatch(p -> isLeftover(level, p) && !isTower(p))) {
             daring = true;
             later.clear();
@@ -2452,6 +2532,70 @@ final class SchematicJob implements Job, Zone {
                 finish(client, player);
             }
         }
+    }
+
+    /**
+     * Those of these blocks that stand together with the ones it is taking away already, or with the nearest one when that is done.
+     * Until then it puts up others only beside them, so that they go on the way down.
+     */
+    private Set<BlockPos> heap(LocalPlayer player, Set<BlockPos> due) {
+        Set<BlockPos> grown = grow(heap);
+        if (due.stream().noneMatch(grown::contains)) {
+            // Whatever is left of that one couldn't be reached.
+            notYet.addAll(grown);
+            due.removeAll(grown);
+            trouble = 0;
+            unreachable = 0;
+            visits.clear();
+            grown = grow(due.stream().min(Comparator.comparingDouble(p -> p.distSqr(player.blockPosition()))).map(Set::of).orElse(Set.of()));
+        }
+        heap = grown;
+        Set<Long> beside = new HashSet<>();
+        for (BlockPos p : heap) {
+            for (int x = -BESIDE; x <= BESIDE; x++) {
+                for (int z = -BESIDE; z <= BESIDE; z++) {
+                    beside.add(BlockPos.asLong(p.getX() + x, 0, p.getZ() + z));
+                }
+            }
+        }
+        columns = beside;
+        return due.stream().filter(heap::contains).collect(Collectors.toSet());
+    }
+
+    /** These and all blocks it stood on that are next to them, or next to those and so on. */
+    private Set<BlockPos> grow(Set<BlockPos> from) {
+        Set<BlockPos> grown = new HashSet<>();
+        Deque<BlockPos> queue = new ArrayDeque<>();
+        from.stream().filter(scaffold::containsKey).forEach(p -> {
+            grown.add(p);
+            queue.add(p);
+        });
+        while (!queue.isEmpty()) {
+            BlockPos p = queue.poll();
+            for (BlockPos near : BlockPos.betweenClosed(p.offset(-HEAP_GAP, -HEAP_GAP, -HEAP_GAP), p.offset(HEAP_GAP, HEAP_GAP, HEAP_GAP))) {
+                if (scaffold.containsKey(near) && !grown.contains(near)) {
+                    BlockPos next = near.immutable();
+                    grown.add(next);
+                    queue.add(next);
+                }
+            }
+        }
+        return grown;
+    }
+
+    /**
+     * Whether a block to stand on may go here while it takes away the others: near them, and above the ground. On a roof
+     * or a floor it would stay behind when the player gets down on the outside.
+     */
+    private boolean isBeside(Level level, Set<Long> columns, BlockPos p, Predicate<BlockPos> scaffold) {
+        if (!columns.contains(BlockPos.asLong(p.getX(), 0, p.getZ()))) {
+            return false;
+        }
+        BlockPos below = p.below();
+        while (below.getY() > waypoint.y() - DEPTH && !blueprint.fills(below) && (scaffold.test(below) || level.getBlockState(below).canBeReplaced())) {
+            below = below.below();
+        }
+        return !blueprint.fills(below);
     }
 
     /** Doors, gates and trapdoors that are in place but closed, and open in the plan. */
@@ -2529,8 +2673,13 @@ final class SchematicJob implements Job, Zone {
             return;
         }
         List<Task> inside = buried(player.level(), y);
+        if (!inside.isEmpty() && buriedLeft.computeIfAbsent(y, key -> MAX_BURIED * buried(player.level(), y).size() + RETRY_AFTER) <= 0) {
+            // It keeps putting up as many again. They can wait for the end.
+            inside = List.of();
+        }
         if (!inside.isEmpty()) {
-            attempt(client, player, inside, () -> inside.forEach(t -> uncovered.put(t.pos, MAX_REMOVALS)));
+            List<Task> dirt = inside;
+            attempt(client, player, dirt, () -> dirt.forEach(t -> uncovered.put(t.pos, MAX_REMOVALS)));
             return;
         }
         List<Task> tasks = tasks(player, row, false);
@@ -2788,7 +2937,8 @@ final class SchematicJob implements Job, Zone {
         if (now && isUnder(player, task.pos) || s.feet.below().equals(task.pos)) {
             return scaffold.containsKey(task.pos) && isSafeBelow(player.level(), task.pos) && walker.canAim(player, s.eye, task.pos);
         }
-        return walker.canAim(player, s.eye, task.pos);
+        return walker.canAim(player, s.eye, task.pos) && (stage != Stage.CLEAN_UP || task.state != null || daring || breakingIn
+                || !scaffold.containsKey(task.pos) || !hasExit(player, s.feet, null) || hasExit(player, s.feet, task.pos));
     }
 
     private static Placement.Click click(LocalPlayer player, Stand s, Task task, boolean now, Placement.Wish wish) {
@@ -2808,6 +2958,63 @@ final class SchematicJob implements Job, Zone {
                 && s.feet.getY() >= p.getY() && p.getY() - waypoint.y() > SAFE_FALL && scaffold.containsKey(p.below())
                 && !isTower(p.below()) && towers.height() > spareScaffolding(Minecraft.getInstance().player) + standing()
                 && !blueprint.encloses(p.below()) && !later.containsKey(p) && blueprint.plan().containsKey(p);
+    }
+
+    /** Whether the player can walk, drop or dig down from here to the ground without putting up anything, and without this block. */
+    private boolean hasExit(LocalPlayer player, BlockPos feet, BlockPos without) {
+        WorldView view = walker.look(player);
+        Deque<BlockPos> queue = new ArrayDeque<>(List.of(feet));
+        Set<BlockPos> seen = new HashSet<>(queue);
+        while (!queue.isEmpty() && seen.size() < EXIT_SEARCH) {
+            BlockPos p = queue.poll();
+            if (!isInside(p) && p.getY() <= waypoint.y() + 1 && !scaffold.containsKey(p.below())) {
+                return true;
+            }
+            List<BlockPos> steps = new ArrayList<>();
+            for (Direction d : Direction.Plane.HORIZONTAL) {
+                BlockPos next = p.relative(d);
+                if (isRoom(view, next, without) && isRoom(view, next.above(), without)) {
+                    steps.add(landing(view, next, without));
+                } else if (isRoom(view, p.above(2), without) && isRoom(view, next.above(), without) && isRoom(view, next.above(2), without)) {
+                    steps.add(next.above());
+                }
+            }
+            if (scaffold.containsKey(p.below())) {
+                // It digs itself down.
+                steps.add(landing(view, p.below(), without));
+            } else if (view.now(p.getX(), p.getY() - 1, p.getZ()).climbable()) {
+                steps.add(p.below());
+            }
+            if (view.now(p.getX(), p.getY(), p.getZ()).climbable() && isRoom(view, p.above(2), without)) {
+                steps.add(p.above());
+            }
+            for (BlockPos next : steps) {
+                if (next != null && seen.add(next)) {
+                    queue.add(next);
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Where someone who steps here comes to stand, or null when that is too far down. */
+    private BlockPos landing(WorldView view, BlockPos p, BlockPos without) {
+        for (int i = 0; i <= SAFE_FALL; i++) {
+            BlockPos floor = p.below(i + 1);
+            Cell cell = view.now(floor.getX(), floor.getY(), floor.getZ());
+            if (cell.danger()) {
+                return null;
+            }
+            if (!isRoom(view, floor, without) || cell.climbable() || cell.water()) {
+                return p.below(i);
+            }
+        }
+        return null;
+    }
+
+    private static boolean isRoom(WorldView view, BlockPos p, BlockPos without) {
+        Cell cell = view.now(p.getX(), p.getY(), p.getZ());
+        return p.equals(without) || cell.passable() || cell.door();
     }
 
     private static boolean isUnder(LocalPlayer player, BlockPos p) {
@@ -2871,6 +3078,10 @@ final class SchematicJob implements Job, Zone {
                     }
                 }
                 uncovered.merge(digging, 1, Integer::sum);
+                if (stage == Stage.LAYER) {
+                    Integer y = missing.ceilingKey(layer);
+                    buriedLeft.computeIfPresent(y == null ? layer : y, (key, count) -> count - 1);
+                }
             }
             wrong.remove(digging);
             pause = stage == Stage.CLEAN_UP ? 2 * PLACE_TICKS : 1;
@@ -2912,9 +3123,11 @@ final class SchematicJob implements Job, Zone {
             pause = SNEAK_TICKS;
             return;
         }
-        if (Blueprint.dependsOnLook(task.state) && !task.equals(aimed)) {
-            // The server has to know which way the player looks before the click.
+        if (Blueprint.dependsOnLook(task.state) && !(task.equals(aimed) && here.feet.equals(aimedFrom) && ticks - aimedAt <= AIM_LASTS)) {
+            // The server has to know which way the player looks before the click. After walking elsewhere it has to look again.
             aimed = task;
+            aimedFrom = here.feet;
+            aimedAt = ticks;
             pause = AIM_TICKS;
             return;
         }
@@ -2995,6 +3208,7 @@ final class SchematicJob implements Job, Zone {
             leastLeft = left;
             visits.clear();
             fruitless = 0;
+            setAside = 0;
         }
         badStands.clear();
         refusals.clear();
@@ -3188,7 +3402,9 @@ final class SchematicJob implements Job, Zone {
                 arrived = false;
                 fruitless++;
                 idle = 0;
-                sparing = !floating && stage.ordinal() < Stage.COME_DOWN.ordinal() && progress >= sparingFrom && !bases(client.player).isEmpty();
+                // While it takes them away, first by ladders and stairs, since every block it puts up is one more to get.
+                sparing = !floating && progress >= sparingFrom && (stage == Stage.CLEAN_UP
+                        || stage.ordinal() < Stage.COME_DOWN.ordinal() && !bases(client.player).isEmpty());
                 walker.travel(client, new Target.Perch("a place to build from", goal(found)));
                 return;
             }
@@ -3235,12 +3451,15 @@ final class SchematicJob implements Job, Zone {
             }
             // From the outside if possible, or the player has to climb out in the end.
             places.sort(Comparator.comparing((BlockPos p) -> task.state != null && isInside(p) && p.getY() < task.pos.getY())
+                    // Not from one of its own blocks where the building itself will do.
+                    .thenComparing(p -> stage == Stage.CLEAN_UP && scaffold.containsKey(p.below()))
                     .thenComparingDouble(p -> p.distSqr(from)));
             all += places.size();
             for (BlockPos p : places) {
                 double top = floating ? 1 : view.now(p.getX(), p.getY() - 1, p.getZ()).top();
                 Vec3 feet = new Vec3(p.getX() + 0.5, p.getY() - 1 + top, p.getZ() + 0.5);
-                if ((grounded || stage == Stage.CLEAN_UP) && !breakingIn && !isWayDown(player.level(), p) && !(floating && canPillar(player.level(), p))) {
+                if ((grounded || stage == Stage.CLEAN_UP) && !breakingIn && !isWayDown(player.level(), p) && !(floating && canPillar(player.level(), p))
+                        && !(stage == Stage.CLEAN_UP && !floating && !scaffold.containsKey(p.below()))) {
                     noWay++;
                     continue;
                 }

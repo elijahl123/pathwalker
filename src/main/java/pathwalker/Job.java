@@ -113,4 +113,9 @@ interface Job {
 
     /** Called when the job ends for any reason. */
     void close();
+
+    /** Whether to jump over gaps on the way, which may leave the player where there is no way back. */
+    default boolean mayLeap() {
+        return true;
+    }
 }

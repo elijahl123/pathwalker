@@ -1501,7 +1501,7 @@ final class Walker {
     }
 
     boolean canParkour(LocalPlayer player) {
-        return config.parkour && config.sprint && !player.isMobilityRestricted()
+        return config.parkour && config.sprint && (job == null || job.mayLeap()) && !player.isMobilityRestricted()
                 && (player.getFoodData().hasEnoughFood() || player.getAbilities().mayfly)
                 && !player.hasEffect(MobEffects.SLOW_FALLING) && !player.hasEffect(MobEffects.LEVITATION)
                 && Motion.walkSpeed(player) > 0.0999 && player.getAttributeValue(Attributes.JUMP_STRENGTH) > 0.4199;
@@ -2193,9 +2193,10 @@ final class Walker {
         double x = to.x() + 0.5, z = to.z() + 0.5;
         BlockState landing = level.getBlockState(new BlockPos(to.x(), to.y(), to.z()));
         if (to.y() < from.y() && landing.getBlock() instanceof LadderBlock) {
-            // Keep clear of the ladder's top edge, which is just wide enough to stand on.
-            x += landing.getValue(LadderBlock.FACING).getStepX() * 0.15;
-            z += landing.getValue(LadderBlock.FACING).getStepZ() * 0.15;
+            // Keep clear of the ladder's top edge, which is just wide enough to stand on, and of the floor on the other side.
+            // There are 0.21 blocks between the two, and steering stops up to 0.08 short.
+            x += landing.getValue(LadderBlock.FACING).getStepX() * 0.09;
+            z += landing.getValue(LadderBlock.FACING).getStepZ() * 0.09;
         }
         double distance = flatDistance(player, to);
         boolean water = player.isInWater();
@@ -2258,6 +2259,11 @@ final class Walker {
             }
             case DROP -> {
                 careful = distance < 0.7 || !ground;
+                if (!ground && player.onClimbable() && player.getY() > from.y() + 0.15 && !view.now(to.x(), from.y() + 2, to.z()).passable()) {
+                    // The head is still beside the ceiling there. Pushing against it would only lead up the ladder again.
+                    x = player.getX();
+                    z = player.getZ();
+                }
                 sneak = water && !ground && player.getY() > to.y() + 0.2;
             }
             case DIG_DOWN -> careful = true;

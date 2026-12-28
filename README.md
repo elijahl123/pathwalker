@@ -709,6 +709,8 @@ work: open such a file in WorldEdit and save it again. A name with a folder or a
    the end. The chests stay. Doors, gates and trapdoors that are open in the schematic are opened once everything
    stands, and stay open when it walks through them later. If a block it stood on ends up in a room without a way in,
    it takes out a block of the building, gets it, and puts the block back from outside.
+   Rooms with a door, a ladder or another way in keep their dirt until the end. Then it takes away one heap after the other
+   and puts up new blocks only right beside them, so it doesn't leave a new heap behind.
    If there is no other way to a spot, it may go through the building once and put those blocks back. It does that again only
    when more has been built since. Something it can't get done after many tries it leaves out, and tells you at the end.
 

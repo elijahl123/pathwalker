@@ -2797,6 +2797,8 @@ public class WalkerGameTest implements FabricClientGameTest {
             SchematicFiles.write("test/cottage.schem", cottage);
             command("wp add home 2 101 -4");
             go("schematic turned", "build schematic \"test/cottage.schem\" home rotate 90", 12000);
+            // Time to close the door behind it.
+            context.waitTicks(40);
             lookFrom(9, 5, 6, 2, 3, -4);
             photo("schematic-turned");
             built("turned", cottage, "test/cottage.schem", 90, 2, 1, -4);
@@ -8578,6 +8580,72 @@ public class WalkerGameTest implements FabricClientGameTest {
             built("garden and walls", house, "test/garden.schem", 0, 0, 1, 0);
             command("goto set range unlimited");
             command("wp remove home");
+        });
+        scenario("hard: a house with doors and two floors", () -> {
+            // Rooms with a door counted as sealed. Before every layer it took the dirt out of them, and put up as much again to get there.
+            // In the end it climbed over the roof from one heap to the next and left a new one behind every time.
+            meadow();
+            SchematicFiles.Design house = new SchematicFiles.Design().box(0, 0, 0, 16, 10, 12, "oak_planks").box(1, 1, 1, 7, 4, 11, "air").box(9, 1, 1, 15, 4, 11, "air")
+                    .box(1, 6, 1, 7, 9, 11, "air").box(9, 6, 1, 15, 9, 11, "air").box(8, 1, 6, 8, 2, 6, "air").box(8, 6, 6, 8, 7, 6, "air")
+                    .box(1, 1, 1, 1, 5, 1, "ladder[facing=south]").at(4, 1, 12, "oak_door[facing=north,half=lower]").at(4, 2, 12, "oak_door[facing=north,half=upper]")
+                    .at(8, 1, 6, "oak_door[facing=east,half=lower]").at(8, 2, 6, "oak_door[facing=east,half=upper]").box(0, 11, 0, 16, 11, 0, "oak_planks").box(0, 11, 12, 16, 11, 12, "oak_planks");
+            house.blocks.values().removeIf(BlockState::isAir);
+            SchematicFiles.write("test/floors.schem", house);
+            supply(house);
+            server("give @p minecraft:dirt 128");
+            server("give @p minecraft:iron_axe");
+            server("give @p minecraft:iron_shovel");
+            command("wp add home 0 101 0");
+            command("goto set range 40");
+            repeats("a house with doors and two floors", "build schematic \"test/floors.schem\" home", 30000, 8);
+            built("floors", house, "test/floors.schem", 0, 0, 1, 0);
+            long left = blocks("dirt", -14, 1, -14, 14, 16, 14);
+            check("no dirt stays behind, " + left + " left", left == 0);
+            command("goto set range unlimited");
+            command("wp remove home");
+        });
+        scenario("hard: a high hall with a door", () -> {
+            // The pillars and beams inside can only be reached from dirt, which has to stay until the layers above are done.
+            meadow();
+            SchematicFiles.Design hall = new SchematicFiles.Design().box(0, 0, 0, 18, 10, 18, "oak_planks").box(1, 1, 1, 17, 9, 17, "air")
+                    .at(9, 1, 18, "oak_door[facing=north,half=lower]").at(9, 2, 18, "oak_door[facing=north,half=upper]");
+            for (int x = 5; x <= 13; x += 4) {
+                for (int z = 5; z <= 13; z += 4) {
+                    hall.box(x, 1, z, x, 9, z, "oak_planks");
+                }
+            }
+            hall.box(5, 5, 5, 13, 5, 5, "oak_planks").box(5, 7, 9, 13, 7, 9, "oak_planks").box(5, 9, 13, 13, 9, 13, "oak_planks");
+            hall.blocks.values().removeIf(BlockState::isAir);
+            SchematicFiles.write("test/hall.schem", hall);
+            supply(hall);
+            server("give @p minecraft:dirt 256");
+            server("give @p minecraft:iron_axe");
+            server("give @p minecraft:iron_shovel");
+            command("wp add home 0 101 0");
+            command("goto set range 40");
+            Blueprint blueprint = new Blueprint(read("test/hall.schem"), new BlockPos(0, Y + 1, 0));
+            check("a hall with a door is not sealed", !blueprint.encloses(new BlockPos(2, Y + 4, 2)));
+            repeats("a high hall with a door", "build schematic \"test/hall.schem\" home", 30000, 6);
+            built("hall", hall, "test/hall.schem", 0, 0, 1, 0);
+            long left = blocks("dirt", -14, 1, -14, 14, 16, 14);
+            check("no dirt stays behind in the hall, " + left + " left", left == 0);
+            command("goto set range unlimited");
+            command("wp remove home");
+        });
+        scenario("hard: down a ladder through a floor", () -> {
+            fill(-6, 0, -6, 6, 0, 6, "bedrock");
+            fill(-6, 6, -6, 6, 6, 6, "bedrock");
+            fill(0, 1, -1, 0, 6, -1, "bedrock");
+            fill(0, 1, 0, 0, 6, 0, "ladder[facing=south]");
+            command("goto set engine classic");
+            for (int x = -1; x <= 1; x++) {
+                // From the side it stopped 0.03 blocks short of falling, and once on the ladder it pushed against the ceiling and went up again.
+                server("tp @p " + (2.5 * x + 0.5) + " 107 " + (x == 0 ? 3.5 : 0.5));
+                context.waitTicks(10);
+                go("down a ladder", "goto pos 4 101 " + x, 400);
+                at("down a ladder", 4, Y + 1, x);
+            }
+            command("goto set engine baritone");
         });
         scenario("hard: no block goes where the player would stand", () -> {
             // The player is far away, which is when the game itself doesn't notice.

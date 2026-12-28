@@ -19,6 +19,7 @@ import baritone.api.process.IBaritoneProcess;
 import baritone.api.process.PathingCommand;
 import baritone.api.process.PathingCommandType;
 import baritone.api.utils.BetterBlockPos;
+import baritone.api.utils.input.Input;
 import baritone.behavior.PathingBehavior;
 import baritone.pathing.movement.Movement;
 import baritone.pathing.movement.movements.MovementAscend;
@@ -28,6 +29,7 @@ import baritone.pathing.movement.movements.MovementDownward;
 import baritone.pathing.movement.movements.MovementFall;
 import baritone.pathing.movement.movements.MovementParkour;
 import baritone.pathing.movement.movements.MovementPillar;
+import baritone.pathing.movement.movements.MovementTraverse;
 import baritone.pathing.path.PathExecutor;
 import baritone.utils.BlockStateInterface;
 import baritone.utils.PathingCommandContext;
@@ -77,6 +79,12 @@ final class Pilot {
     private static final int LETTING_GO_TICKS = 60;
     /** How many steps before a block has to be placed to have one in the hotbar. */
     private static final int READY_STEPS = 6;
+    /** From how far before the middle of the first block of a bridge to look out for the edge. */
+    private static final double NEAR_EDGE = 1.2;
+    /** Blocks per tick at which it stops in time by itself. */
+    private static final double SLOW = 0.08;
+    /** How many steps before a bridge at the foot of a slope to stop running. */
+    private static final int SLOW_STEPS = 6;
     private static final int BUCKET_FALL = 100;
     /** How many times longer breaking a block takes while swimming, and the longest to wait for that, in ticks. */
     private static final int AFLOAT = 5;
@@ -202,6 +210,9 @@ final class Pilot {
             public void onTick(TickEvent event) {
                 Gate.open();
                 turn = false;
+                if (isBeforeGap()) {
+                    baritone.getInputOverrideHandler().setInputForceState(Input.SNEAK, true);
+                }
             }
 
             @Override
@@ -247,6 +258,29 @@ final class Pilot {
         // Not asking the behavior, which calls a run made of jumps unsafe from its beginning to its end.
         List<IMovement> movements = now.getPath().movements();
         return isInAir() || now.getPosition() < movements.size() && !movements.get(now.getPosition()).safeToCancel();
+    }
+
+    /**
+     * Whether the player comes to the edge from which a bridge is to be put up with too much speed to stop there. That happens on the
+     * way down a slope, and on stairs and slabs, where Baritone only begins to hold on once it is over the edge.
+     */
+    private boolean isBeforeGap() {
+        PathExecutor now = goal == null ? null : behavior.getCurrent();
+        LocalPlayer player = baritone.getPlayerContext().player();
+        if (now == null || player == null) {
+            return false;
+        }
+        List<IMovement> movements = now.getPath().movements();
+        int at = now.getPosition();
+        for (int i = at; i <= Math.min(at + 1, movements.size() - 1); i++) {
+            BetterBlockPos edge = movements.get(i).getSrc(), beyond = movements.get(i).getDest();
+            double left = Math.max(Math.abs(player.getX() - beyond.x - 0.5), Math.abs(player.getZ() - beyond.z - 0.5));
+            if (movements.get(i) instanceof MovementTraverse && left < NEAR_EDGE && player.getY() < edge.y + 0.6 && player.getY() > edge.y - 0.6
+                    && player.getDeltaMovement().horizontalDistance() > SLOW && player.level().getBlockState(beyond.below()).canBeReplaced()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Letting go of the keys there would mean coming down somewhere else. Baritone itself doesn't mind. */
@@ -532,9 +566,15 @@ final class Pilot {
 
     // What it does to blocks
 
-    /** Sees to it that there is a block in the hotbar, which is where Baritone looks, in time for a step that needs one. */
+    /** Sees to it that there is a block in the hotbar, which is where Baritone looks, in time for a step that needs one, and that it goes slowly enough. */
     private void prepare(Minecraft client, LocalPlayer player) {
         List<Step> steps = path.steps();
+        // Coming down a slope at a run it would go over the edge before the first block of a bridge is there.
+        boolean running = true;
+        for (int i = index + 1; i < Math.min(steps.size(), index + SLOW_STEPS); i++) {
+            running &= steps.get(i).move() != Move.BRIDGE || steps.get(i - 1).move() != Move.DROP;
+        }
+        BaritoneAPI.getSettings().allowSprint.value = config.sprint && running;
         boolean needed = false;
         for (int i = index + 1; i < Math.min(steps.size(), index + READY_STEPS); i++) {
             needed |= steps.get(i).move().places();
